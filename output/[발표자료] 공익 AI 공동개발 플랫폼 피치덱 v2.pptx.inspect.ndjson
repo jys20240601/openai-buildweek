@@ -1,0 +1,158 @@
+{"kind":"deck","id":"pr/q7hvg3","name":"Deck"}
+{"kind":"layout","layoutId":"1f11995d-26fc-4fec-b0fa-7d36d6c6b0ff","name":"Master","type":"master"}
+{"kind":"layout","layoutId":"11e01ac6-2f93-4270-b36b-a63e32df52c1","name":"Title Slide","type":"title"}
+{"kind":"slide","id":"sl/2mk4ba","slide":1,"title":"공익 AI 공동개발 플랫폼 · OPENAI BUILD WEEK","textShapes":4}
+{"kind":"textbox","id":"sh/re5oby9o","slide":1,"text":"공익 AI 공동개발 플랫폼 · OPENAI BUILD WEEK","textPreview":"공익 AI 공동개발 플랫폼 · OPENAI BUILD WEEK","textChars":34,"textLines":1,"bbox":[41,42,760,28]}
+{"kind":"textbox","id":"sh/sfepk3a9","slide":1,"text":"세상을 바꿀 문제에\n별을 누르세요.","textPreview":"세상을 바꿀 문제에 | 별을 누르세요.","textChars":19,"textLines":2,"bbox":[41,170,1040,250]}
+{"kind":"shape","id":"sh/dg76d8ru","slide":1,"bbox":[41,466,1197,0.01]}
+{"kind":"textbox","id":"sh/ehg7mdsf","slide":1,"text":"사람들이 각자의 AI 개발팀을 데리고 모여,\n함께 실제 제품으로 완성합니다.","textPreview":"사람들이 각자의 AI 개발팀을 데리고 모여, | 함께 실제 제품으로 완성합니다.","textChars":42,"textLines":2,"bbox":[41,506,890,92]}
+{"kind":"shape","id":"sh/zipofi90","slide":1,"bbox":[1000,514,200,72]}
+{"kind":"textbox","id":"sh/0jypo3al","slide":1,"text":"★  사람×AI  →","textPreview":"★  사람×AI  →","textChars":11,"textLines":1,"bbox":[1015,536,170,30]}
+{"kind":"notes","id":"nt/2mk4ba","slide":1,"text":""}
+{"kind":"slide","id":"sl/yylyif","slide":2,"title":"문제를 아는 사람과 만들 수 있는 사람이 서로 만나지 못합니다","textShapes":12}
+{"kind":"textbox","id":"sh/ojyh4jql","slide":2,"text":"문제를 아는 사람과 만들 수 있는 사람이 서로 만나지 못합니다","textPreview":"문제를 아는 사람과 만들 수 있는 사람이 서로 만나지 못합니다","textChars":34,"textLines":1,"bbox":[41,34,1160,118]}
+{"kind":"textbox","id":"sh/nip0vep0","slide":2,"text":"02","textPreview":"02","textChars":2,"textLines":1,"bbox":[1184,660,54,24]}
+{"kind":"textbox","id":"sh/mhgz298f","slide":2,"text":"문제를 아는 사람","textPreview":"문제를 아는 사람","textChars":9,"textLines":1,"bbox":[41,205,350,36]}
+{"kind":"textbox","id":"sh/x8ri1872","slide":2,"text":"현장 경험과\n해결 아이디어","textPreview":"현장 경험과 | 해결 아이디어","textChars":14,"textLines":2,"bbox":[41,294,350,110]}
+{"kind":"shape","id":"sh/w7ih83qh","slide":2,"bbox":[41,430,350,0.01]}
+{"kind":"textbox","id":"sh/b690zypw","slide":2,"text":"무엇이 불편한지는 알지만\n개발팀·예산·기술이 없습니다.","textPreview":"무엇이 불편한지는 알지만 | 개발팀·예산·기술이 없습니다.","textChars":30,"textLines":2,"bbox":[41,458,350,82]}
+{"kind":"textbox","id":"sh/a50z6t8b","slide":2,"text":"만들 수 있는 사람","textPreview":"만들 수 있는 사람","textChars":10,"textLines":1,"bbox":[453,205,350,36]}
+{"kind":"textbox","id":"sh/dcny547y","slide":2,"text":"전문성과\n각자의 AI","textPreview":"전문성과 | 각자의 AI","textChars":11,"textLines":2,"bbox":[453,294,350,110]}
+{"kind":"shape","id":"sh/cbehwzqd","slide":2,"bbox":[453,430,350,0.01]}
+{"kind":"textbox","id":"sh/epo7uxg3","slide":2,"text":"빠르게 만들 수 있지만\n풀 가치가 있는 현장 문제를 모릅니다.","textPreview":"빠르게 만들 수 있지만 | 풀 가치가 있는 현장 문제를 모릅니다.","textChars":34,"textLines":2,"bbox":[453,458,350,82]}
+{"kind":"textbox","id":"sh/zqx832ho","slide":2,"text":"지금의 플랫폼","textPreview":"지금의 플랫폼","textChars":7,"textLines":1,"bbox":[865,205,350,36]}
+{"kind":"textbox","id":"sh/0b6pw7y9","slide":2,"text":"목소리 또는\n코드에서 시작","textPreview":"목소리 또는 | 코드에서 시작","textChars":14,"textLines":2,"bbox":[865,294,350,110]}
+{"kind":"shape","id":"sh/1cfq5czu","slide":2,"bbox":[865,430,350,0.01]}
+{"kind":"textbox","id":"sh/mdo7yhgf","slide":2,"text":"청원은 답변을 기다리고\nGitHub는 이미 시작된 개발을 돕습니다.","textPreview":"청원은 답변을 기다리고 | GitHub는 이미 시작된 개발을 돕습니다.","textChars":37,"textLines":2,"bbox":[865,458,350,82]}
+{"kind":"shape","id":"sh/nex87mhk","slide":2,"bbox":[41,568,1199,64]}
+{"kind":"textbox","id":"sh/of690ry5","slide":2,"text":"AI 시대의 희소자원은 코드가 아니라, 풀 가치가 있는 문제와 함께할 사람입니다.","textPreview":"AI 시대의 희소자원은 코드가 아니라, 풀 가치가 있는 문제와 함께할 사람입니다.","textChars":45,"textLines":1,"bbox":[70,585,1140,34]}
+{"kind":"notes","id":"nt/yylyif","slide":2,"text":""}
+{"kind":"slide","id":"sl/ahyrcz","slide":3,"title":"문제가 올라오면, 각자의 AI를 가진 사람들이 합류합니다","textShapes":16}
+{"kind":"textbox","id":"sh/za50vmls","slide":3,"text":"문제가 올라오면, 각자의 AI를 가진 사람들이 합류합니다","textPreview":"문제가 올라오면, 각자의 AI를 가진 사람들이 합류합니다","textChars":31,"textLines":1,"bbox":[41,34,1160,118]}
+{"kind":"textbox","id":"sh/kbehormd","slide":3,"text":"03","textPreview":"03","textChars":2,"textLines":1,"bbox":[1184,660,54,24]}
+{"kind":"shape","id":"sh/lcnixw3y","slide":3,"bbox":[430,206,150,115]}
+{"kind":"shape","id":"sh/mdwzq14j","slide":3,"bbox":[430,321,150,0.01]}
+{"kind":"shape","id":"sh/7ep0z6lo","slide":3,"bbox":[430,321,150,115]}
+{"kind":"shape","id":"sh/8fyhsbm9","slide":3,"bbox":[418,309,24,24]}
+{"kind":"shape","id":"sh/9g7i1g3u","slide":3,"bbox":[41,196,377,250]}
+{"kind":"textbox","id":"sh/2hczeh4z","slide":3,"text":"PUBLIC PROBLEM","textPreview":"PUBLIC PROBLEM","textChars":14,"textLines":1,"bbox":[73,226,220,26]}
+{"kind":"textbox","id":"sh/3ilgn25k","slide":3,"text":"해결해야 할\n사회문제와\n미완성 아이디어","textPreview":"해결해야 할 | 사회문제와 | 미완성 아이디어","textChars":21,"textLines":3,"bbox":[73,278,300,118]}
+{"kind":"textbox","id":"sh/z650bids","slide":3,"text":"★ Problem Star  ·  현장 증거","textPreview":"★ Problem Star  ·  현장 증거","textChars":24,"textLines":1,"bbox":[73,405,280,24]}
+{"kind":"shape","id":"sh/e5wj2dc7","slide":3,"bbox":[580,153,658,92]}
+{"kind":"textbox","id":"sh/187idsvi","slide":3,"text":"EVIDENCE","textPreview":"EVIDENCE","textChars":8,"textLines":1,"bbox":[606,171,150,20]}
+{"kind":"textbox","id":"sh/07e14nux","slide":3,"text":"현장 전문가 + 조사 AI","textPreview":"현장 전문가 + 조사 AI","textChars":14,"textLines":1,"bbox":[606,197,330,28]}
+{"kind":"textbox","id":"sh/r2507idg","slide":3,"text":"문제 근거 · 당사자 경험 · 성공 조건","textPreview":"문제 근거 · 당사자 경험 · 성공 조건","textChars":22,"textLines":1,"bbox":[925,188,280,38]}
+{"kind":"shape","id":"sh/q1wzydcv","slide":3,"bbox":[580,268,658,92]}
+{"kind":"textbox","id":"sh/d4ni98vm","slide":3,"text":"EXPERIENCE","textPreview":"EXPERIENCE","textChars":10,"textLines":1,"bbox":[606,286,150,20]}
+{"kind":"textbox","id":"sh/c3e103u1","slide":3,"text":"디자이너 + 디자인 AI","textPreview":"디자이너 + 디자인 AI","textChars":13,"textLines":1,"bbox":[606,312,330,28]}
+{"kind":"textbox","id":"sh/3yl03ydk","slide":3,"text":"사용 흐름 · 프로토타입 · 접근성","textPreview":"사용 흐름 · 프로토타입 · 접근성","textChars":19,"textLines":1,"bbox":[925,303,280,38]}
+{"kind":"shape","id":"sh/2xczutcz","slide":3,"bbox":[580,383,658,92]}
+{"kind":"textbox","id":"sh/69cj6tgr","slide":3,"text":"BUILD","textPreview":"BUILD","textChars":5,"textLines":1,"bbox":[606,401,150,20]}
+{"kind":"textbox","id":"sh/7alkfyxc","slide":3,"text":"개발자 + Codex","textPreview":"개발자 + Codex","textChars":11,"textLines":1,"bbox":[606,427,330,28]}
+{"kind":"textbox","id":"sh/svu183yx","slide":3,"text":"구현 · 테스트 · 오픈소스 패치","textPreview":"구현 · 테스트 · 오픈소스 패치","textChars":18,"textLines":1,"bbox":[925,418,280,38]}
+{"kind":"shape","id":"sh/tw32h8fi","slide":3,"bbox":[41,530,1197,90]}
+{"kind":"textbox","id":"sh/uxcjadgn","slide":3,"text":"중앙 AI가 대신 만드는 서비스가 아닙니다.","textPreview":"중앙 AI가 대신 만드는 서비스가 아닙니다.","textChars":24,"textLines":1,"bbox":[70,550,530,30]}
+{"kind":"textbox","id":"sh/fylkjyx8","slide":3,"text":"사람이 문제와 판단을 맡고, AI는 각 참여자의 실행력을 키웁니다.","textPreview":"사람이 문제와 판단을 맡고, AI는 각 참여자의 실행력을 키웁니다.","textChars":37,"textLines":1,"bbox":[620,550,588,48]}
+{"kind":"notes","id":"nt/ahyrcz","slide":3,"text":""}
+{"kind":"slide","id":"sl/eqw9qt","slide":4,"title":"별은 풀 문제를 찾고, Solution Room은 해결안을 합칩니다","textShapes":19}
+{"kind":"textbox","id":"sh/ru18j2ds","slide":4,"text":"별은 풀 문제를 찾고, Solution Room은 해결안을 합칩니다","textPreview":"별은 풀 문제를 찾고, Solution Room은 해결안을 합칩니다","textChars":37,"textLines":1,"bbox":[41,34,1160,112]}
+{"kind":"textbox","id":"sh/cvups7ud","slide":4,"text":"04","textPreview":"04","textChars":2,"textLines":1,"bbox":[1184,660,54,24]}
+{"kind":"shape","id":"sh/dw3qlcvi","slide":4,"bbox":[88,334,1102,0.01]}
+{"kind":"shape","id":"sh/yxc7uxc3","slide":4,"bbox":[41,180,210,128]}
+{"kind":"textbox","id":"sh/zil8n2to","slide":4,"text":"01","textPreview":"01","textChars":2,"textLines":1,"bbox":[59,198,54,22]}
+{"kind":"textbox","id":"sh/0jupw7u9","slide":4,"text":"문제 공개","textPreview":"문제 공개","textChars":5,"textLines":1,"bbox":[59,238,174,34]}
+{"kind":"shape","id":"sh/lk3qpcbu","slide":4,"bbox":[137,325,18,18]}
+{"kind":"textbox","id":"sh/u187idcz","slide":4,"text":"당사자 경험·근거·\n원하는 결과를 올립니다.","textPreview":"당사자 경험·근거· | 원하는 결과를 올립니다.","textChars":24,"textLines":2,"bbox":[41,376,210,70]}
+{"kind":"shape","id":"sh/fmhobidk","slide":4,"bbox":[283,180,210,128]}
+{"kind":"textbox","id":"sh/bexo3axw","slide":4,"text":"02","textPreview":"02","textChars":2,"textLines":1,"bbox":[301,198,54,22]}
+{"kind":"textbox","id":"sh/adonu5gb","slide":4,"text":"Problem Star","textPreview":"Problem Star","textChars":12,"textLines":1,"bbox":[301,238,174,34]}
+{"kind":"shape","id":"sh/xgf65kfm","slide":4,"bbox":[379,325,18,18]}
+{"kind":"textbox","id":"sh/wf65wfy1","slide":4,"text":"공감과 수요로\n풀 문제를 발견합니다.","textPreview":"공감과 수요로 | 풀 문제를 발견합니다.","textChars":20,"textLines":2,"bbox":[283,376,210,70]}
+{"kind":"shape","id":"sh/nadozqxk","slide":4,"bbox":[525,180,210,128]}
+{"kind":"textbox","id":"sh/294nqlgz","slide":4,"text":"03","textPreview":"03","textChars":2,"textLines":1,"bbox":[543,198,54,22]}
+{"kind":"textbox","id":"sh/9cv610fq","slide":4,"text":"준비도 확인","textPreview":"준비도 확인","textChars":6,"textLines":1,"bbox":[543,238,174,34]}
+{"kind":"shape","id":"sh/obm5svy5","slide":4,"bbox":[621,325,18,18]}
+{"kind":"textbox","id":"sh/fmdovqxo","slide":4,"text":"성공 조건·책임자·\n안전 기준을 갖춥니다.","textPreview":"성공 조건·책임자· | 안전 기준을 갖춥니다.","textChars":23,"textLines":2,"bbox":[525,376,210,70]}
+{"kind":"shape","id":"sh/el4nmlg3","slide":4,"bbox":[767,180,210,128]}
+{"kind":"textbox","id":"sh/ihk7el0v","slide":4,"text":"04","textPreview":"04","textChars":2,"textLines":1,"bbox":[785,198,54,22]}
+{"kind":"textbox","id":"sh/3ito7q1g","slide":4,"text":"Solution Room","textPreview":"Solution Room","textChars":13,"textLines":1,"bbox":[785,238,174,34]}
+{"kind":"shape","id":"sh/4j2pgvi1","slide":4,"bbox":[863,325,18,18]}
+{"kind":"textbox","id":"sh/5kb69gjm","slide":4,"text":"사람들이 각자의 AI로\n해결안을 공개합니다.","textPreview":"사람들이 각자의 AI로 | 해결안을 공개합니다.","textChars":24,"textLines":2,"bbox":[767,376,210,70]}
+{"kind":"shape","id":"sh/qlk7il0r","slide":4,"bbox":[1009,180,210,128]}
+{"kind":"textbox","id":"sh/rmdobqhc","slide":4,"text":"05","textPreview":"05","textChars":2,"textLines":1,"bbox":[1027,198,54,22]}
+{"kind":"textbox","id":"sh/s7mpkvix","slide":4,"text":"함께 출시","textPreview":"함께 출시","textChars":5,"textLines":1,"bbox":[1027,238,174,34]}
+{"kind":"shape","id":"sh/d8v6d0zi","slide":4,"bbox":[1105,325,18,18]}
+{"kind":"textbox","id":"sh/e947m503","slide":4,"text":"검증된 기여를 조합해\n오픈소스로 내놓습니다.","textPreview":"검증된 기여를 조합해 | 오픈소스로 내놓습니다.","textChars":24,"textLines":2,"bbox":[1009,376,210,70]}
+{"kind":"shape","id":"sh/fadofaho","slide":4,"bbox":[41,512,1197,105]}
+{"kind":"textbox","id":"sh/94fa54jq","slide":4,"text":"좋은 해결책은 한 AI의 답변이 아닙니다.","textPreview":"좋은 해결책은 한 AI의 답변이 아닙니다.","textChars":23,"textLines":1,"bbox":[72,535,470,30]}
+{"kind":"textbox","id":"sh/o369cz25","slide":4,"text":"여러 사람이 낸 아이디어·설계·코드·검증을 조합한 공동 결과입니다.","textPreview":"여러 사람이 낸 아이디어·설계·코드·검증을 조합한 공동 결과입니다.","textChars":37,"textLines":1,"bbox":[535,535,670,50]}
+{"kind":"notes","id":"nt/eqw9qt","slide":4,"text":""}
+{"kind":"slide","id":"sl/n65siv","slide":5,"title":"청원은 목소리를 모으고, GitHub는 저장소에서 시작합니다","textShapes":20}
+{"kind":"textbox","id":"sh/zah872pk","slide":5,"text":"청원은 목소리를 모으고, GitHub는 저장소에서 시작합니다","textPreview":"청원은 목소리를 모으고, GitHub는 저장소에서 시작합니다","textChars":33,"textLines":1,"bbox":[41,34,1160,112]}
+{"kind":"textbox","id":"sh/0vq907q5","slide":5,"text":"05","textPreview":"05","textChars":2,"textLines":1,"bbox":[1184,660,54,24]}
+{"kind":"textbox","id":"sh/1wzq9c7q","slide":5,"text":"우리는 해결할 문제에서 시작해, 함께 만든 제품으로 끝납니다.","textPreview":"우리는 해결할 문제에서 시작해, 함께 만든 제품으로 끝납니다.","textChars":34,"textLines":1,"bbox":[42,126,1080,42]}
+{"kind":"shape","id":"sh/mx8r2h8b","slide":5,"bbox":[42,206,300,62]}
+{"kind":"textbox","id":"sh/ny18bmpw","slide":5,"text":"서비스","textPreview":"서비스","textChars":3,"textLines":1,"bbox":[56,224,272,28]}
+{"kind":"shape","id":"sh/oza947qh","slide":5,"bbox":[342,206,260,62]}
+{"kind":"textbox","id":"sh/90jqdc72","slide":5,"text":"시작점","textPreview":"시작점","textChars":3,"textLines":1,"bbox":[356,224,232,28]}
+{"kind":"shape","id":"sh/21o7qd87","slide":5,"bbox":[602,206,300,62]}
+{"kind":"textbox","id":"sh/32x8zips","slide":5,"text":"누가 해결하나","textPreview":"누가 해결하나","textChars":7,"textLines":1,"bbox":[616,224,272,28]}
+{"kind":"shape","id":"sh/rix0zi1g","slide":5,"bbox":[902,206,336,62]}
+{"kind":"textbox","id":"sh/qhoj6dkv","slide":5,"text":"끝나는 지점","textPreview":"끝나는 지점","textChars":6,"textLines":1,"bbox":[916,224,308,28]}
+{"kind":"shape","id":"sh/dkfi18jm","slide":5,"bbox":[42,268,300,100]}
+{"kind":"textbox","id":"sh/sj6183i1","slide":5,"text":"청원·아이디어 플랫폼","textPreview":"청원·아이디어 플랫폼","textChars":11,"textLines":1,"bbox":[56,290,272,58]}
+{"kind":"shape","id":"sh/3ud0vy1k","slide":5,"bbox":[342,268,260,100]}
+{"kind":"textbox","id":"sh/it4j2tkz","slide":5,"text":"시민의 목소리","textPreview":"시민의 목소리","textChars":7,"textLines":1,"bbox":[356,290,232,58]}
+{"kind":"shape","id":"sh/5wvix8ja","slide":5,"bbox":[602,268,300,100]}
+{"kind":"textbox","id":"sh/4vm1432p","slide":5,"text":"기관·운영자","textPreview":"기관·운영자","textChars":6,"textLines":1,"bbox":[616,290,272,58]}
+{"kind":"shape","id":"sh/vqd0re18","slide":5,"bbox":[902,268,336,100]}
+{"kind":"textbox","id":"sh/upkzytkn","slide":5,"text":"답변·공감·우선순위","textPreview":"답변·공감·우선순위","textChars":10,"textLines":1,"bbox":[916,290,308,58]}
+{"kind":"shape","id":"sh/ylkja94f","slide":5,"bbox":[42,368,300,100]}
+{"kind":"textbox","id":"sh/zmtk3el0","slide":5,"text":"GitHub","textPreview":"GitHub","textChars":6,"textLines":1,"bbox":[56,390,272,58]}
+{"kind":"shape","id":"sh/kn21cjml","slide":5,"bbox":[342,368,260,100]}
+{"kind":"textbox","id":"sh/lob25o36","slide":5,"text":"저장소와 이슈","textPreview":"저장소와 이슈","textChars":7,"textLines":1,"bbox":[356,390,232,58]}
+{"kind":"shape","id":"sh/mpkjet4r","slide":5,"bbox":[602,368,300,100]}
+{"kind":"textbox","id":"sh/7qdk7ylc","slide":5,"text":"개발자·코딩 에이전트","textPreview":"개발자·코딩 에이전트","textChars":11,"textLines":1,"bbox":[616,390,272,58]}
+{"kind":"shape","id":"sh/8rm1g3mx","slide":5,"bbox":[902,368,336,100]}
+{"kind":"textbox","id":"sh/9sv29832","slide":5,"text":"PR·병합된 코드","textPreview":"PR·병합된 코드","textChars":9,"textLines":1,"bbox":[916,390,308,58]}
+{"kind":"shape","id":"sh/ut4jit4n","slide":5,"bbox":[42,468,300,100]}
+{"kind":"textbox","id":"sh/vudkbyl8","slide":5,"text":"공익 AI 공동개발","textPreview":"공익 AI 공동개발","textChars":10,"textLines":1,"bbox":[56,490,272,58]}
+{"kind":"shape","id":"sh/5ofmhcna","slide":5,"bbox":[342,468,260,100]}
+{"kind":"textbox","id":"sh/4n658765","slide":5,"text":"공익 문제·미완성 아이디어","textPreview":"공익 문제·미완성 아이디어","textChars":14,"textLines":1,"bbox":[356,490,232,58]}
+{"kind":"shape","id":"sh/3mx4f25k","slide":5,"bbox":[602,468,300,100]}
+{"kind":"textbox","id":"sh/ilon6xoz","slide":5,"text":"여러 사람+각자의 AI","textPreview":"여러 사람+각자의 AI","textChars":12,"textLines":1,"bbox":[616,490,272,58]}
+{"kind":"shape","id":"sh/dczmlcnm","slide":5,"bbox":[902,468,336,100]}
+{"kind":"textbox","id":"sh/sbq5c761","slide":5,"text":"공개 제품·기여·현장 결과","textPreview":"공개 제품·기여·현장 결과","textChars":14,"textLines":1,"bbox":[916,490,308,58]}
+{"kind":"textbox","id":"sh/rah4j25g","slide":5,"text":"Sources: 청원24 · Citizens Foundation Your Priorities · GitHub Agent HQ","textPreview":"Sources: 청원24 · Citizens Foundation Your Priorities · GitHub Agent HQ","textChars":69,"textLines":1,"bbox":[41,676,1080,18]}
+{"kind":"notes","id":"nt/n65siv","slide":5,"text":""}
+{"kind":"slide","id":"sl/7smh8c","slide":6,"title":"해결 과정이 쌓이면 다음 문제에 다시 쓸 수 있습니다","textShapes":11}
+{"kind":"textbox","id":"sh/0jedsreh","slide":6,"text":"해결 과정이 쌓이면 다음 문제에 다시 쓸 수 있습니다","textPreview":"해결 과정이 쌓이면 다음 문제에 다시 쓸 수 있습니다","textChars":29,"textLines":1,"bbox":[41,34,1160,112]}
+{"kind":"textbox","id":"sh/fi5cjmxc","slide":6,"text":"06","textPreview":"06","textChars":2,"textLines":1,"bbox":[1184,660,54,24]}
+{"kind":"textbox","id":"sh/ehwvqhwr","slide":6,"text":"Solution Blueprint","textPreview":"Solution Blueprint","textChars":18,"textLines":1,"bbox":[41,188,520,38]}
+{"kind":"textbox","id":"sh/dgnuxcf6","slide":6,"text":"아이디어·명세·코드·테스트가\n검색 가능한 해결 단위로 남습니다.","textPreview":"아이디어·명세·코드·테스트가 | 검색 가능한 해결 단위로 남습니다.","textChars":35,"textLines":2,"bbox":[41,244,520,62]}
+{"kind":"shape","id":"sh/sfeto7el","slide":6,"bbox":[41,326,520,0.01]}
+{"kind":"textbox","id":"sh/relcv2x0","slide":6,"text":"Impact Reputation","textPreview":"Impact Reputation","textChars":17,"textLines":1,"bbox":[657,188,520,38]}
+{"kind":"textbox","id":"sh/qdcbmhwf","slide":6,"text":"좋아요가 아니라 채택·검증·\n현장 효과에 기여를 귀속합니다.","textPreview":"좋아요가 아니라 채택·검증· | 현장 효과에 기여를 귀속합니다.","textChars":33,"textLines":2,"bbox":[657,244,520,62]}
+{"kind":"shape","id":"sh/5c3utcfu","slide":6,"bbox":[657,326,520,0.01]}
+{"kind":"textbox","id":"sh/4rutk7ep","slide":6,"text":"Solution Fork","textPreview":"Solution Fork","textChars":13,"textLines":1,"bbox":[41,388,520,38]}
+{"kind":"textbox","id":"sh/6pc36pgr","slide":6,"text":"비슷한 해결책을 포크하고\n새로운 차이만 개발합니다.","textPreview":"비슷한 해결책을 포크하고 | 새로운 차이만 개발합니다.","textChars":28,"textLines":2,"bbox":[41,444,520,62]}
+{"kind":"textbox","id":"sh/7ql4zuxc","slide":6,"text":"Open Solution Graph","textPreview":"Open Solution Graph","textChars":19,"textLines":1,"bbox":[657,388,520,38]}
+{"kind":"textbox","id":"sh/srul8zyx","slide":6,"text":"문제·기여·결과·재사용 이력을\n공개 연결망으로 축적합니다.","textPreview":"문제·기여·결과·재사용 이력을 | 공개 연결망으로 축적합니다.","textChars":32,"textLines":2,"bbox":[657,444,520,62]}
+{"kind":"shape","id":"sh/tsnm14f2","slide":6,"bbox":[41,584,1197,54]}
+{"kind":"textbox","id":"sh/i1c32pgf","slide":6,"text":"토큰 절감은 목표가 아니라, 공개된 해결책을 다시 쓰면서 생기는 결과입니다.","textPreview":"토큰 절감은 목표가 아니라, 공개된 해결책을 다시 쓰면서 생기는 결과입니다.","textChars":42,"textLines":1,"bbox":[68,599,1145,30]}
+{"kind":"notes","id":"nt/7smh8c","slide":6,"text":""}
+{"kind":"slide","id":"sl/dxp9ft","slide":7,"title":"FIRST DEMO","textShapes":11}
+{"kind":"textbox","id":"sh/98nu1gz2","slide":7,"text":"FIRST DEMO","textPreview":"FIRST DEMO","textChars":10,"textLines":1,"bbox":[41,42,260,28]}
+{"kind":"textbox","id":"sh/m5wv6lgb","slide":7,"text":"한 문제에 세 사람이\n각자의 AI와 모입니다.","textPreview":"한 문제에 세 사람이 | 각자의 AI와 모입니다.","textChars":25,"textLines":2,"bbox":[41,142,1020,188]}
+{"kind":"shape","id":"sh/n65cz6hw","slide":7,"bbox":[41,380,1197,0.01]}
+{"kind":"textbox","id":"sh/wvydcvyt","slide":7,"text":"현장 전문가 + AI","textPreview":"현장 전문가 + AI","textChars":11,"textLines":1,"bbox":[41,430,290,30]}
+{"kind":"textbox","id":"sh/xw7u50ze","slide":7,"text":"문제·근거·성공 조건","textPreview":"문제·근거·성공 조건","textChars":11,"textLines":1,"bbox":[41,475,290,40]}
+{"kind":"textbox","id":"sh/atgvalgn","slide":7,"text":"디자이너 + AI","textPreview":"디자이너 + AI","textChars":9,"textLines":1,"bbox":[365,430,290,30]}
+{"kind":"textbox","id":"sh/bupc3qh8","slide":7,"text":"해결안·경험·프로토타입","textPreview":"해결안·경험·프로토타입","textChars":12,"textLines":1,"bbox":[365,475,290,40]}
+{"kind":"textbox","id":"sh/czut0ry9","slide":7,"text":"개발자 + Codex","textPreview":"개발자 + Codex","textChars":11,"textLines":1,"bbox":[689,430,290,30]}
+{"kind":"textbox","id":"sh/d03utwzu","slide":7,"text":"구현·테스트·공개 저장소","textPreview":"구현·테스트·공개 저장소","textChars":13,"textLines":1,"bbox":[689,475,290,40]}
+{"kind":"textbox","id":"sh/l0bqxk3m","slide":7,"text":"→","textPreview":"→","textChars":1,"textLines":1,"bbox":[994,450,48,46]}
+{"kind":"shape","id":"sh/0z294zm1","slide":7,"bbox":[1050,420,188,106]}
+{"kind":"textbox","id":"sh/zyt8vulg","slide":7,"text":"공개 해결책\n1개","textPreview":"공개 해결책 | 1개","textChars":9,"textLines":2,"bbox":[1070,445,148,58]}
+{"kind":"textbox","id":"sh/yxkr2p4v","slide":7,"text":"문제를 올리는 순간, 해결팀 모집이 시작됩니다.","textPreview":"문제를 올리는 순간, 해결팀 모집이 시작됩니다.","textChars":26,"textLines":1,"bbox":[41,585,1050,42]}
+{"kind":"notes","id":"nt/dxp9ft","slide":7,"text":""}
