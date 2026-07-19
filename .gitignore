@@ -1,0 +1,56 @@
+node_modules/
+.next/
+.next-*/
+*.tsbuildinfo
+.data/
+.env
+.env.*
+!.env.example
+playwright-report/
+test-results/
+*.log
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Local design imports and superseded prototypes
+.design-import-*/
+.design-office-import-*/
+03. prototype/
+
+# Curated reproducibility scripts; machine-specific experiments stay local
+scripts/*
+!scripts/buildweek-multi-post-loop.mjs
+!scripts/classroom-status.ps1
+!scripts/export-buildweek-evidence.mjs
+!scripts/inspect-site.cjs
+!scripts/mcp-call.mjs
+!scripts/mcp-smoke.mjs
+!scripts/summarize-buildweek-loops.mjs
+
+# Keep only the runtime artwork used by the submitted app
+public/assets/*
+!public/assets/agents/
+!public/assets/office/
+public/assets/agents/*
+!public/assets/agents/wedig-office-moles-v1/
+!public/assets/agents/wedig-office-moles-v1/**
+public/assets/office/*
+!public/assets/office/mine-office-v1.png
+
+# Curated judge evidence only; local intermediates remain on disk
+02. output/*
+!02. output/collaboration-evidence/
+!02. output/collaboration-evidence/**
+!02. output/buildweek-loop-final-review.json
+!02. output/buildweek-loop-final-review.md
+!02. output/buildweek-loop-manifest.json
+!02. output/buildweek-loop-report-*.json
+!02. output/buildweek-final-verification-v2.md
+!02. output/claude-buildweek-final-review.md
+!02. output/codex-buildweek-final-review.md
+!02. output/devpost-submission-draft.md
+!02. output/devpost-thumbnail.png
+!02. output/final-mine-office-public.png
+!02. output/final-mine-office-public-mobile.png
+!02. output/repo-submission-readiness.md

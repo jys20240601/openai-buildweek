@@ -1,0 +1,47 @@
+import { authenticate,decodeBase64Artifact,MAX_ARTIFACT_BYTES,type RoomAuth } from "@/lib/collab-store";
+
+export const fail=(error:string,status:number)=>Response.json({error},{status});
+export async function body(request:Request,max=16*1024){
+  const declared=Number(request.headers.get("content-length")||0);
+  if(declared>max) throw new Error("PAYLOAD_TOO_LARGE");
+  const raw=await request.text();
+  if(Buffer.byteLength(raw)>max) throw new Error("PAYLOAD_TOO_LARGE");
+  if(!raw.trim()) return {} as Record<string,unknown>;
+  const value:unknown=JSON.parse(raw);
+  if(!value||typeof value!=="object"||Array.isArray(value)) throw new Error("INVALID_JSON");
+  return value as Record<string,unknown>;
+}
+export function text(input:Record<string,unknown>,key:string,max:number,required=true){
+  const value=input[key];
+  if(value===undefined&&!required)return "";
+  if(typeof value!=="string"||(required&&!value.trim())||value.length>max)throw new Error("INVALID_INPUT");
+  return value.trim();
+}
+export function authorize(request:Request,code:string):RoomAuth|Response{
+  const normalized=code.toUpperCase();
+  if(!/^[A-Z0-9]{6}$/.test(normalized))return fail("Room not found",404);
+  const auth=authenticate(request,normalized);
+  return auth||fail("Unauthorized",401);
+}
+export function decodeContent(input:Record<string,unknown>){
+  const encoding=text(input,"encoding",10);
+  const content=input.content;
+  if(typeof content!=="string")throw new Error("INVALID_ARTIFACT");
+  if(encoding==="utf8"){
+    const bytes=Buffer.from(content,"utf8");
+    if(bytes.length>MAX_ARTIFACT_BYTES)return (()=>{throw new Error("PAYLOAD_TOO_LARGE")})();
+    return bytes;
+  }
+  if(encoding!=="base64"||content.length>MAX_ARTIFACT_BYTES*2)throw new Error("INVALID_ARTIFACT");
+  const bytes=decodeBase64Artifact(content);
+  if(!bytes.length||bytes.length>MAX_ARTIFACT_BYTES)throw new Error("INVALID_ARTIFACT");
+  return bytes;
+}
+export function caught(error:unknown){
+  const message=error instanceof Error?error.message:"";
+  if(message==="PAYLOAD_TOO_LARGE")return fail("Payload too large",413);
+  if(message==="FORBIDDEN"||message==="FORBIDDEN_TASK")return fail("Forbidden",403);
+  if(message==="IDEMPOTENCY_CONFLICT")return fail("Idempotency key reused with different content",409);
+  if(["INVALID_INPUT","INVALID_JSON","INVALID_MEMBER","INVALID_FILENAME","INVALID_PATH","INVALID_ARTIFACT"].includes(message))return fail("Invalid input",400);
+  return fail("Request failed",500);
+}

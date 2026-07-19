@@ -1,0 +1,26 @@
+{
+  "source": "Design improvement request.zip / WeDig Office Playground.dc.html",
+  "pixelSize": 8,
+  "sprites": {
+    "yellow-helmet": {
+      "map": ["....hhhh....", "..hhhhhhhh..", ".qqqqqqqqqq.", ".dbbbbbbbbd.", "dbbeebbeebbd", "dbbeebbeebbd", "dbbffnnffbbd", ".dbffnnffbd.", ".dbffffffbd.", "..ddbbbbdd..", "...cc..cc..."],
+      "palette": { "d": "#3A2A1B", "e": "#1D2922", "n": "#E4756B", "c": "#D8C49A", "b": "#8A5A33", "f": "#C89B6E", "h": "#F2C21F", "q": "#C79A12" }
+    },
+    "orange-lamp": {
+      "map": ["....hhhh....", "..hhhLLhhh..", ".qqqqqqqqqq.", ".dbbbbbbbbd.", "dbbeebbeebbd", "dbbeebbeebbd", "dbbffnnffbbd", ".dbffnnffbd.", ".dbffffffbd.", "..ddbbbbdd..", "...cc..cc..."],
+      "palette": { "d": "#2E2B26", "e": "#1D2922", "n": "#E4756B", "c": "#D8C49A", "b": "#7D7A70", "f": "#B9B6A8", "h": "#E07A3F", "q": "#B35A28", "L": "#FFF3C4" }
+    },
+    "bandana": {
+      "map": ["....dddd....", "..ddbbbbdd..", ".dbbbbbbbbd.", ".dbbbbbbbbd.", "dbbeebbeebbd", "dbbeebbeebbd", "dbbfttttfbbd", ".dbffttffbd.", ".dbffttffbd.", "..ddbbbbdd..", "...cc..cc..."],
+      "palette": { "d": "#4A3521", "e": "#1D2922", "n": "#E4756B", "c": "#D8C49A", "b": "#A9743F", "f": "#D9B98A", "t": "#9D413B" }
+    },
+    "green-scarf": {
+      "map": ["....dddd....", "..ddbbbbdd..", ".dbbbbbbbbd.", ".dbbbbbbbbd.", "dbbeebbeebbd", "dbbeebbeebbd", ".ssssssssss.", ".dbffnnffbd.", ".dbffffffbd.", "..ddbbbbdd..", "...cc..cc..."],
+      "palette": { "d": "#3A2A1B", "e": "#1D2922", "n": "#E4756B", "c": "#D8C49A", "b": "#5C4632", "f": "#C89B6E", "s": "#C8F169" }
+    },
+    "headphones": {
+      "map": ["..gggggggg..", ".g..dddd..g.", ".gddbbbbddg.", "ggbbbbbbbbgg", "gbbeebbeebbg", "dbbeebbeebbd", "dbbffnnffbbd", ".dbffnnffbd.", ".dbffffffbd.", "..ddbbbbdd..", "...cc..cc..."],
+      "palette": { "d": "#3A2A1B", "e": "#1D2922", "n": "#E4756B", "c": "#D8C49A", "b": "#C89B6E", "f": "#E8D0A8", "g": "#183C2D" }
+    }
+  }
+}

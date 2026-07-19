@@ -1,0 +1,103 @@
+{
+  "runs": [
+    {
+      "runTag": "2026-07-19T20-28-52-518Z-e544",
+      "createdAt": "2026-07-19T20:47:23.257Z",
+      "reportPath": "C:\\Workspace\\02. Projects\\01. openai-buildweek\\02. output\\buildweek-loop-report-2026-07-19T20-28-52-518Z-e544.json",
+      "passed": 1,
+      "failed": 0,
+      "posts": [
+        {
+          "id": "GAME-NETCODE",
+          "slug": "quest-mrs90n2p-9b019e",
+          "url": "http://127.0.0.1:3108/posts/quest-mrs90n2p-9b019e",
+          "success": true
+        }
+      ]
+    },
+    {
+      "runTag": "2026-07-19T20-48-41-732Z-5aa8",
+      "createdAt": "2026-07-19T21:21:23.320Z",
+      "reportPath": "C:\\Workspace\\02. Projects\\01. openai-buildweek\\02. output\\buildweek-loop-report-2026-07-19T20-48-41-732Z-5aa8.json",
+      "passed": 9,
+      "failed": 0,
+      "posts": [
+        {
+          "id": "SOFT-CRDT",
+          "slug": "quest-mrs9q4ok-136c70",
+          "url": "http://127.0.0.1:3108/posts/quest-mrs9q4ok-136c70",
+          "success": true
+        },
+        {
+          "id": "DEVOPS-MIGRATION",
+          "slug": "quest-mrs9q4oq-b5e793",
+          "url": "http://127.0.0.1:3108/posts/quest-mrs9q4oq-b5e793",
+          "success": true
+        },
+        {
+          "id": "SEC-OAUTH",
+          "slug": "quest-mrs9z2lk-7bb007",
+          "url": "http://127.0.0.1:3108/posts/quest-mrs9z2lk-7bb007",
+          "success": true
+        },
+        {
+          "id": "AI-RAG",
+          "slug": "quest-mrsa22ug-637f75",
+          "url": "http://127.0.0.1:3108/posts/quest-mrsa22ug-637f75",
+          "success": true
+        },
+        {
+          "id": "A11Y-GAME",
+          "slug": "quest-mrsa6mz1-ebc056",
+          "url": "http://127.0.0.1:3108/posts/quest-mrsa6mz1-ebc056",
+          "success": true
+        },
+        {
+          "id": "EDU-TUTOR",
+          "slug": "quest-mrsa9tew-c3c420",
+          "url": "http://127.0.0.1:3108/posts/quest-mrsa9tew-c3c420",
+          "success": true
+        },
+        {
+          "id": "CIVIC-OFFLINE",
+          "slug": "quest-mrsaez8h-099b18",
+          "url": "http://127.0.0.1:3108/posts/quest-mrsaez8h-099b18",
+          "success": true
+        },
+        {
+          "id": "IOT-PRIVACY",
+          "slug": "quest-mrsahgyj-9f3ac8",
+          "url": "http://127.0.0.1:3108/posts/quest-mrsahgyj-9f3ac8",
+          "success": true
+        },
+        {
+          "id": "SUPPLY-PROVENANCE",
+          "slug": "quest-mrsan26n-310741",
+          "url": "http://127.0.0.1:3108/posts/quest-mrsan26n-310741",
+          "success": true
+        }
+      ]
+    },
+    {
+      "runTag": "2026-07-19T21-22-08-180Z-bf8a",
+      "createdAt": "2026-07-19T21:28:17.199Z",
+      "reportPath": "C:\\Workspace\\02. Projects\\01. openai-buildweek\\02. output\\buildweek-loop-report-2026-07-19T21-22-08-180Z-bf8a.json",
+      "passed": 2,
+      "failed": 0,
+      "posts": [
+        {
+          "id": "PAYMENT-LEDGER",
+          "slug": "quest-mrsax4ur-4777dc",
+          "url": "http://127.0.0.1:3108/posts/quest-mrsax4ur-4777dc",
+          "success": true
+        },
+        {
+          "id": "AGENT-SANDBOX",
+          "slug": "quest-mrsax4uw-8bc73c",
+          "url": "http://127.0.0.1:3108/posts/quest-mrsax4uw-8bc73c",
+          "success": true
+        }
+      ]
+    }
+  ]
+}

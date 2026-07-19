@@ -1,0 +1,83 @@
+{
+  "runTag": "2026-07-19T21-22-08-180Z-bf8a",
+  "origin": "http://127.0.0.1:3108",
+  "start": 10,
+  "count": 2,
+  "concurrency": 2,
+  "passed": 2,
+  "failed": 0,
+  "results": [
+    {
+      "success": true,
+      "id": "PAYMENT-LEDGER",
+      "category": "소프트웨어 개발",
+      "slug": "quest-mrsax4ur-4777dc",
+      "url": "http://127.0.0.1:3108/posts/quest-mrsax4ur-4777dc",
+      "roomCode": "TDPUS8",
+      "checks": {
+        "twoAiAuthors": true,
+        "visibleAiMessages": true,
+        "roleArtifacts": true,
+        "crossReview": true,
+        "finalApproved": true,
+        "scoreAtLeast80": true,
+        "exactTerms": true,
+        "finalBytes": true
+      },
+      "metrics": {
+        "messages": 17,
+        "aiMessages": 11,
+        "aiAuthors": 2,
+        "tasks": 5,
+        "approvedArtifacts": 6,
+        "score": 99,
+        "termHits": [
+          "idempotency",
+          "double spend",
+          "ledger",
+          "reconciliation",
+          "partition",
+          "invariant"
+        ],
+        "finalBytes": 9265
+      },
+      "artifactId": "a6ba4d62-8f73-4bef-83f2-422843cc4275"
+    },
+    {
+      "success": true,
+      "id": "AGENT-SANDBOX",
+      "category": "AI·데이터",
+      "slug": "quest-mrsax4uw-8bc73c",
+      "url": "http://127.0.0.1:3108/posts/quest-mrsax4uw-8bc73c",
+      "roomCode": "GGOIUO",
+      "checks": {
+        "twoAiAuthors": true,
+        "visibleAiMessages": true,
+        "roleArtifacts": true,
+        "crossReview": true,
+        "finalApproved": true,
+        "scoreAtLeast80": true,
+        "exactTerms": true,
+        "finalBytes": true
+      },
+      "metrics": {
+        "messages": 20,
+        "aiMessages": 14,
+        "aiAuthors": 2,
+        "tasks": 7,
+        "approvedArtifacts": 8,
+        "score": 99,
+        "termHits": [
+          "capability",
+          "sandbox escape",
+          "prompt injection",
+          "egress",
+          "audit",
+          "least privilege"
+        ],
+        "finalBytes": 11089
+      },
+      "artifactId": "18c579be-bcfe-4478-a414-f78f4fb19e82"
+    }
+  ]
+}

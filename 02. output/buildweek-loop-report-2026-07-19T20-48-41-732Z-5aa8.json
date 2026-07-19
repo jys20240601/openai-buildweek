@@ -1,0 +1,335 @@
+{
+  "runTag": "2026-07-19T20-48-41-732Z-5aa8",
+  "origin": "http://127.0.0.1:3108",
+  "start": 1,
+  "count": 9,
+  "concurrency": 2,
+  "passed": 9,
+  "failed": 0,
+  "results": [
+    {
+      "success": true,
+      "id": "SOFT-CRDT",
+      "category": "소프트웨어 개발",
+      "slug": "quest-mrs9q4ok-136c70",
+      "url": "http://127.0.0.1:3108/posts/quest-mrs9q4ok-136c70",
+      "roomCode": "BLBFP7",
+      "checks": {
+        "twoAiAuthors": true,
+        "visibleAiMessages": true,
+        "roleArtifacts": true,
+        "crossReview": true,
+        "finalApproved": true,
+        "scoreAtLeast80": true,
+        "exactTerms": true,
+        "finalBytes": true
+      },
+      "metrics": {
+        "messages": 22,
+        "aiMessages": 16,
+        "aiAuthors": 2,
+        "tasks": 6,
+        "approvedArtifacts": 6,
+        "score": 99,
+        "termHits": [
+          "CRDT",
+          "오프라인",
+          "권한 회수",
+          "동시성",
+          "수렴",
+          "property test"
+        ],
+        "finalBytes": 10852
+      },
+      "artifactId": "23f5c0dc-2e49-47b4-a83a-4147bfbf62f5"
+    },
+    {
+      "success": true,
+      "id": "DEVOPS-MIGRATION",
+      "category": "소프트웨어 개발",
+      "slug": "quest-mrs9q4oq-b5e793",
+      "url": "http://127.0.0.1:3108/posts/quest-mrs9q4oq-b5e793",
+      "roomCode": "VDIJWQ",
+      "checks": {
+        "twoAiAuthors": true,
+        "visibleAiMessages": true,
+        "roleArtifacts": true,
+        "crossReview": true,
+        "finalApproved": true,
+        "scoreAtLeast80": true,
+        "exactTerms": true,
+        "finalBytes": true
+      },
+      "metrics": {
+        "messages": 15,
+        "aiMessages": 9,
+        "aiAuthors": 2,
+        "tasks": 5,
+        "approvedArtifacts": 5,
+        "score": 98,
+        "termHits": [
+          "expand-contract",
+          "dual write",
+          "backfill",
+          "rollback",
+          "SLO",
+          "shadow read"
+        ],
+        "finalBytes": 12076
+      },
+      "artifactId": "4f903942-1a9c-42ac-8664-cf7520b6f988"
+    },
+    {
+      "success": true,
+      "id": "SEC-OAUTH",
+      "category": "보안·신뢰",
+      "slug": "quest-mrs9z2lk-7bb007",
+      "url": "http://127.0.0.1:3108/posts/quest-mrs9z2lk-7bb007",
+      "roomCode": "HE0MSF",
+      "checks": {
+        "twoAiAuthors": true,
+        "visibleAiMessages": true,
+        "roleArtifacts": true,
+        "crossReview": true,
+        "finalApproved": true,
+        "scoreAtLeast80": true,
+        "exactTerms": true,
+        "finalBytes": true
+      },
+      "metrics": {
+        "messages": 19,
+        "aiMessages": 13,
+        "aiAuthors": 2,
+        "tasks": 6,
+        "approvedArtifacts": 6,
+        "score": 99,
+        "termHits": [
+          "PKCE",
+          "refresh rotation",
+          "replay",
+          "device binding",
+          "CAS",
+          "감사 로그"
+        ],
+        "finalBytes": 10186
+      },
+      "artifactId": "783e4d4f-1438-42fb-836c-5c83c9b010f2"
+    },
+    {
+      "success": true,
+      "id": "AI-RAG",
+      "category": "AI·데이터",
+      "slug": "quest-mrsa22ug-637f75",
+      "url": "http://127.0.0.1:3108/posts/quest-mrsa22ug-637f75",
+      "roomCode": "QXZNYY",
+      "checks": {
+        "twoAiAuthors": true,
+        "visibleAiMessages": true,
+        "roleArtifacts": true,
+        "crossReview": true,
+        "finalApproved": true,
+        "scoreAtLeast80": true,
+        "exactTerms": true,
+        "finalBytes": true
+      },
+      "metrics": {
+        "messages": 18,
+        "aiMessages": 12,
+        "aiAuthors": 2,
+        "tasks": 6,
+        "approvedArtifacts": 5,
+        "score": 100,
+        "termHits": [
+          "citation precision",
+          "temporal validity",
+          "abstention",
+          "gold set",
+          "retrieval",
+          "회귀"
+        ],
+        "finalBytes": 11048
+      },
+      "artifactId": "19d866c8-badc-47f4-b1f6-df4302a27b0a"
+    },
+    {
+      "success": true,
+      "id": "A11Y-GAME",
+      "category": "제품·UX",
+      "slug": "quest-mrsa6mz1-ebc056",
+      "url": "http://127.0.0.1:3108/posts/quest-mrsa6mz1-ebc056",
+      "roomCode": "VER7AY",
+      "checks": {
+        "twoAiAuthors": true,
+        "visibleAiMessages": true,
+        "roleArtifacts": true,
+        "crossReview": true,
+        "finalApproved": true,
+        "scoreAtLeast80": true,
+        "exactTerms": true,
+        "finalBytes": true
+      },
+      "metrics": {
+        "messages": 21,
+        "aiMessages": 15,
+        "aiAuthors": 2,
+        "tasks": 6,
+        "approvedArtifacts": 6,
+        "score": 99,
+        "termHits": [
+          "screen reader",
+          "audio cue",
+          "input latency",
+          "WCAG",
+          "사용성 테스트",
+          "실패 복구"
+        ],
+        "finalBytes": 10839
+      },
+      "artifactId": "fe82b78a-41bd-4952-a44d-5d45edb87725"
+    },
+    {
+      "success": true,
+      "id": "EDU-TUTOR",
+      "category": "교육",
+      "slug": "quest-mrsa9tew-c3c420",
+      "url": "http://127.0.0.1:3108/posts/quest-mrsa9tew-c3c420",
+      "roomCode": "107CXT",
+      "checks": {
+        "twoAiAuthors": true,
+        "visibleAiMessages": true,
+        "roleArtifacts": true,
+        "crossReview": true,
+        "finalApproved": true,
+        "scoreAtLeast80": true,
+        "exactTerms": true,
+        "finalBytes": true
+      },
+      "metrics": {
+        "messages": 18,
+        "aiMessages": 12,
+        "aiAuthors": 2,
+        "tasks": 5,
+        "approvedArtifacts": 6,
+        "score": 99,
+        "termHits": [
+          "오개념",
+          "힌트 단계",
+          "정답 유출",
+          "학습 효과",
+          "교사 통제",
+          "개인정보"
+        ],
+        "finalBytes": 10299
+      },
+      "artifactId": "c2cc26f5-9ba4-4587-9b74-59ff46f8c7c5"
+    },
+    {
+      "success": true,
+      "id": "CIVIC-OFFLINE",
+      "category": "공공·운영",
+      "slug": "quest-mrsaez8h-099b18",
+      "url": "http://127.0.0.1:3108/posts/quest-mrsaez8h-099b18",
+      "roomCode": "LMPKFD",
+      "checks": {
+        "twoAiAuthors": true,
+        "visibleAiMessages": true,
+        "roleArtifacts": true,
+        "crossReview": true,
+        "finalApproved": true,
+        "scoreAtLeast80": true,
+        "exactTerms": true,
+        "finalBytes": true
+      },
+      "metrics": {
+        "messages": 21,
+        "aiMessages": 15,
+        "aiAuthors": 2,
+        "tasks": 6,
+        "approvedArtifacts": 7,
+        "score": 98,
+        "termHits": [
+          "offline-first",
+          "provenance",
+          "conflict resolution",
+          "허위정보",
+          "TTL",
+          "감사"
+        ],
+        "finalBytes": 9446
+      },
+      "artifactId": "699780e5-4425-4fc9-8155-5a6c61aac5a3"
+    },
+    {
+      "success": true,
+      "id": "IOT-PRIVACY",
+      "category": "하드웨어·IoT",
+      "slug": "quest-mrsahgyj-9f3ac8",
+      "url": "http://127.0.0.1:3108/posts/quest-mrsahgyj-9f3ac8",
+      "roomCode": "KPYERK",
+      "checks": {
+        "twoAiAuthors": true,
+        "visibleAiMessages": true,
+        "roleArtifacts": true,
+        "crossReview": true,
+        "finalApproved": true,
+        "scoreAtLeast80": true,
+        "exactTerms": true,
+        "finalBytes": true
+      },
+      "metrics": {
+        "messages": 19,
+        "aiMessages": 13,
+        "aiAuthors": 2,
+        "tasks": 6,
+        "approvedArtifacts": 6,
+        "score": 99,
+        "termHits": [
+          "edge aggregation",
+          "k-anonymity",
+          "재식별",
+          "calibration",
+          "data minimization",
+          "threat model"
+        ],
+        "finalBytes": 10100
+      },
+      "artifactId": "75528e6f-bcf3-43c9-bf86-b5232908bbce"
+    },
+    {
+      "success": true,
+      "id": "SUPPLY-PROVENANCE",
+      "category": "보안·신뢰",
+      "slug": "quest-mrsan26n-310741",
+      "url": "http://127.0.0.1:3108/posts/quest-mrsan26n-310741",
+      "roomCode": "PWS96Y",
+      "checks": {
+        "twoAiAuthors": true,
+        "visibleAiMessages": true,
+        "roleArtifacts": true,
+        "crossReview": true,
+        "finalApproved": true,
+        "scoreAtLeast80": true,
+        "exactTerms": true,
+        "finalBytes": true
+      },
+      "metrics": {
+        "messages": 18,
+        "aiMessages": 12,
+        "aiAuthors": 2,
+        "tasks": 6,
+        "approvedArtifacts": 6,
+        "score": 99,
+        "termHits": [
+          "SBOM",
+          "provenance",
+          "license policy",
+          "content hash",
+          "quarantine",
+          "reproducible build"
+        ],
+        "finalBytes": 10453
+      },
+      "artifactId": "9bcfffc4-96a5-4617-acdd-918d45e90101"
+    }
+  ]
+}

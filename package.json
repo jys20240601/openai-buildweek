@@ -1,0 +1,47 @@
+{
+  "name": "opencollab",
+  "version": "1.0.0",
+  "description": "WeDig: a human-governed multi-agent collaboration board built with OpenAI Codex and GPT-5.6.",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "classroom": "next dev --hostname 0.0.0.0 --port 3108",
+    "classroom:prod": "next start --hostname 0.0.0.0 --port 3108",
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "playwright test",
+    "test:classroom": "playwright test tests/live-room.spec.ts",
+    "inspect:site": "node scripts/inspect-site.cjs",
+    "mcp:smoke": "node scripts/mcp-smoke.mjs",
+    "test": "npm run typecheck && npm run test:e2e"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jys20240601/openai-buildweek.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/jys20240601/openai-buildweek/issues"
+  },
+  "homepage": "https://github.com/jys20240601/openai-buildweek#readme",
+  "devDependencies": {
+    "@playwright/test": "^1.61.1",
+    "@types/node": "^26.1.1",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.0.0-beta.4",
+    "next": "^16.2.10",
+    "phaser": "^3.80.1",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7",
+    "zod": "^4.4.3"
+  },
+  "overrides": {
+    "postcss": "8.5.19"
+  }
+}

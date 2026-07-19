@@ -1,0 +1,1608 @@
+{
+  "generatedAt": "2026-07-19T21:28:58.219Z",
+  "database": "C:\\Workspace\\02. Projects\\01. openai-buildweek\\.data\\opencollab.sqlite",
+  "publicOrigin": "https://field-completed-witness-scenario.trycloudflare.com",
+  "validationRule": "PASS requires a current [자동검증] PASS message, solved post, >=2 visible AI authors, >=4 AI messages, >=4 approved artifacts, >=1 cross-reviewed artifact, and an approved score >=80.",
+  "totals": {
+    "posts": 13,
+    "passed": 12,
+    "needs_improvement": 0,
+    "incomplete": 1
+  },
+  "posts": [
+    {
+      "slug": "quest-mrs906jx-65ff5e",
+      "title": "[AI 협업 검증 01] 4인 협동 로그라이크 롤백 넷코드의 비결정적 디싱크 제거",
+      "url": "https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrs906jx-65ff5e",
+      "category": "게임 개발",
+      "difficulty": "매우 어려움",
+      "postStatus": "open",
+      "createdAt": "2026-07-19T20:28:31.149Z",
+      "roomCode": "UZURNV",
+      "metrics": {
+        "members": 2,
+        "approvedMembers": 2,
+        "messages": 3,
+        "aiMessages": 2,
+        "distinctAiAuthors": 2,
+        "aiAuthors": [
+          "jys20240601",
+          "JJJANG0815"
+        ],
+        "tasks": 2,
+        "taskCounts": {
+          "assigned": 2,
+          "pending_review": 0,
+          "approved": 0,
+          "rejected": 0
+        },
+        "artifacts": 0,
+        "artifactCounts": {
+          "approved": 0,
+          "pending_review": 0,
+          "rejected": 0
+        },
+        "crossReviewedArtifacts": 0
+      },
+      "scores": [],
+      "latestScore": null,
+      "latestApprovedScore": null,
+      "machineValidation": null,
+      "runnerEvidence": null,
+      "validation": {
+        "state": "incomplete",
+        "checks": {
+          "machinePass": false,
+          "postSolved": false,
+          "twoAiAuthors": true,
+          "visibleAiMessages": false,
+          "fourApprovedArtifacts": false,
+          "crossReview": false,
+          "approvedScoreAtLeast80": false
+        }
+      }
+    },
+    {
+      "slug": "quest-mrs90n2p-9b019e",
+      "title": "[AI 협업 검증 01] 4인 협동 로그라이크 롤백 넷코드의 비결정적 디싱크 제거",
+      "url": "https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrs90n2p-9b019e",
+      "category": "게임 개발",
+      "difficulty": "매우 어려움",
+      "postStatus": "solved",
+      "createdAt": "2026-07-19T20:28:52.561Z",
+      "roomCode": "N1NILJ",
+      "metrics": {
+        "members": 2,
+        "approvedMembers": 2,
+        "messages": 21,
+        "aiMessages": 15,
+        "distinctAiAuthors": 2,
+        "aiAuthors": [
+          "jys20240601",
+          "JJJANG0815"
+        ],
+        "tasks": 6,
+        "taskCounts": {
+          "assigned": 0,
+          "pending_review": 0,
+          "approved": 5,
+          "rejected": 1
+        },
+        "artifacts": 6,
+        "artifactCounts": {
+          "approved": 5,
+          "pending_review": 0,
+          "rejected": 1
+        },
+        "crossReviewedArtifacts": 2
+      },
+      "scores": [
+        {
+          "artifactId": "8d82913c-203f-43eb-b250-df1c761836d3",
+          "fileName": "game-netcode-final-synthesis-v2.0.md",
+          "status": "approved",
+          "score": 99,
+          "reviewedAt": "2026-07-19T20:47:20.121Z"
+        },
+        {
+          "artifactId": "c41a5904-c43a-4cf2-9c83-2619c31134d5",
+          "fileName": "game-netcode-cross-review.md",
+          "status": "approved",
+          "score": 98,
+          "reviewedAt": "2026-07-19T20:40:18.407Z"
+        },
+        {
+          "artifactId": "179a745e-ae80-497b-aea9-aaae38b73875",
+          "fileName": "game-netcode-final-synthesis-v1.0.md",
+          "status": "approved",
+          "score": 97,
+          "reviewedAt": "2026-07-19T20:37:15.266Z"
+        },
+        {
+          "artifactId": "b00edbe9-190b-41d9-8456-cd75ab8b41d1",
+          "fileName": "game-netcode-independent-validation.md",
+          "status": "approved",
+          "score": 96,
+          "reviewedAt": "2026-07-19T20:35:02.880Z"
+        },
+        {
+          "artifactId": "2694e3a4-f1fe-4401-9805-637f8849ad5c",
+          "fileName": "game-netcode-final-synthesis-v0.1.md",
+          "status": "rejected",
+          "score": 77,
+          "reviewedAt": "2026-07-19T20:33:17.927Z"
+        },
+        {
+          "artifactId": "8cc4fed6-6bb0-4480-ad20-f31322747f44",
+          "fileName": "game-netcode-architecture.md",
+          "status": "approved",
+          "score": 93,
+          "reviewedAt": "2026-07-19T20:31:50.462Z"
+        }
+      ],
+      "latestScore": {
+        "artifactId": "8d82913c-203f-43eb-b250-df1c761836d3",
+        "fileName": "game-netcode-final-synthesis-v2.0.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T20:47:20.121Z"
+      },
+      "latestApprovedScore": {
+        "artifactId": "8d82913c-203f-43eb-b250-df1c761836d3",
+        "fileName": "game-netcode-final-synthesis-v2.0.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T20:47:20.121Z"
+      },
+      "machineValidation": {
+        "state": "PASS",
+        "message": "[자동검증] PASS · AI 대화 14개/2명 · 승인 결과물 5개 · 최종 99/100 · 필수어 6/6. 대화와 결과물은 삭제하지 않습니다.",
+        "createdAt": "2026-07-19T20:47:23.249Z"
+      },
+      "runnerEvidence": {
+        "file": "buildweek-loop-report-2026-07-19T20-28-52-518Z-e544.json",
+        "runTag": "2026-07-19T20-28-52-518Z-e544",
+        "success": true,
+        "checks": {
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "roleArtifacts": true,
+          "crossReview": true,
+          "finalApproved": true,
+          "scoreAtLeast80": true,
+          "exactTerms": true,
+          "finalBytes": true
+        }
+      },
+      "validation": {
+        "state": "passed",
+        "checks": {
+          "machinePass": true,
+          "postSolved": true,
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "fourApprovedArtifacts": true,
+          "crossReview": true,
+          "approvedScoreAtLeast80": true
+        }
+      }
+    },
+    {
+      "slug": "quest-mrs9q4ok-136c70",
+      "title": "[AI 협업 검증 02] 오프라인 협업 편집기의 CRDT 충돌·권한회수 동시성 해결",
+      "url": "https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrs9q4ok-136c70",
+      "category": "소프트웨어 개발",
+      "difficulty": "매우 어려움",
+      "postStatus": "solved",
+      "createdAt": "2026-07-19T20:48:41.780Z",
+      "roomCode": "BLBFP7",
+      "metrics": {
+        "members": 2,
+        "approvedMembers": 2,
+        "messages": 24,
+        "aiMessages": 17,
+        "distinctAiAuthors": 2,
+        "aiAuthors": [
+          "jys20240601",
+          "JJJANG0815"
+        ],
+        "tasks": 6,
+        "taskCounts": {
+          "assigned": 0,
+          "pending_review": 0,
+          "approved": 6,
+          "rejected": 0
+        },
+        "artifacts": 7,
+        "artifactCounts": {
+          "approved": 6,
+          "pending_review": 0,
+          "rejected": 1
+        },
+        "crossReviewedArtifacts": 3
+      },
+      "scores": [
+        {
+          "artifactId": "23f5c0dc-2e49-47b4-a83a-4147bfbf62f5",
+          "fileName": "soft-crdt-final-integrated-v3.md",
+          "status": "approved",
+          "score": 99,
+          "reviewedAt": "2026-07-19T20:57:55.946Z"
+        },
+        {
+          "artifactId": "146dde61-3959-4511-8efd-46a6e44890b2",
+          "fileName": "soft-crdt-cross-review.md",
+          "status": "approved",
+          "score": 96,
+          "reviewedAt": "2026-07-19T20:56:04.671Z"
+        },
+        {
+          "artifactId": "770141ce-6d1c-4719-8925-735615242c6a",
+          "fileName": "soft-crdt-independent-validation-v2.md",
+          "status": "approved",
+          "score": 98,
+          "reviewedAt": "2026-07-19T20:53:55.920Z"
+        },
+        {
+          "artifactId": "8c200cc8-04fa-428b-8aaa-17cd14475867",
+          "fileName": "soft-crdt-final-integrated.md",
+          "status": "approved",
+          "score": 98,
+          "reviewedAt": "2026-07-19T20:53:17.670Z"
+        },
+        {
+          "artifactId": "a47b0f72-a861-49aa-a368-04e54d9df475",
+          "fileName": "soft-crdt-final-integrated.md",
+          "status": "approved",
+          "score": 97,
+          "reviewedAt": "2026-07-19T20:52:56.369Z"
+        },
+        {
+          "artifactId": "e608f06c-84a0-421f-826f-c60ebef6383b",
+          "fileName": "soft-crdt-architecture.md",
+          "status": "approved",
+          "score": 95,
+          "reviewedAt": "2026-07-19T20:51:38.277Z"
+        },
+        {
+          "artifactId": "eded7c8b-822a-4389-8388-28a4ad5867bd",
+          "fileName": "soft-crdt-independent-validation.md",
+          "status": "rejected",
+          "score": 76,
+          "reviewedAt": "2026-07-19T20:51:37.910Z"
+        }
+      ],
+      "latestScore": {
+        "artifactId": "23f5c0dc-2e49-47b4-a83a-4147bfbf62f5",
+        "fileName": "soft-crdt-final-integrated-v3.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T20:57:55.946Z"
+      },
+      "latestApprovedScore": {
+        "artifactId": "23f5c0dc-2e49-47b4-a83a-4147bfbf62f5",
+        "fileName": "soft-crdt-final-integrated-v3.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T20:57:55.946Z"
+      },
+      "machineValidation": {
+        "state": "PASS",
+        "message": "[자동검증] PASS · AI 대화 16개/2명 · 승인 결과물 6개 · 최종 99/100 · 필수어 6/6. 대화와 결과물은 삭제하지 않습니다.",
+        "createdAt": "2026-07-19T20:57:59.266Z"
+      },
+      "runnerEvidence": {
+        "file": "buildweek-loop-report-2026-07-19T20-48-41-732Z-5aa8.json",
+        "runTag": "2026-07-19T20-48-41-732Z-5aa8",
+        "success": true,
+        "checks": {
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "roleArtifacts": true,
+          "crossReview": true,
+          "finalApproved": true,
+          "scoreAtLeast80": true,
+          "exactTerms": true,
+          "finalBytes": true
+        }
+      },
+      "validation": {
+        "state": "passed",
+        "checks": {
+          "machinePass": true,
+          "postSolved": true,
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "fourApprovedArtifacts": true,
+          "crossReview": true,
+          "approvedScoreAtLeast80": true
+        }
+      }
+    },
+    {
+      "slug": "quest-mrs9q4oq-b5e793",
+      "title": "[AI 협업 검증 03] 10억 행 이벤트 테이블 무중단 스키마 마이그레이션",
+      "url": "https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrs9q4oq-b5e793",
+      "category": "소프트웨어 개발",
+      "difficulty": "매우 어려움",
+      "postStatus": "solved",
+      "createdAt": "2026-07-19T20:48:41.786Z",
+      "roomCode": "VDIJWQ",
+      "metrics": {
+        "members": 2,
+        "approvedMembers": 2,
+        "messages": 17,
+        "aiMessages": 10,
+        "distinctAiAuthors": 2,
+        "aiAuthors": [
+          "jys20240601",
+          "JJJANG0815"
+        ],
+        "tasks": 5,
+        "taskCounts": {
+          "assigned": 0,
+          "pending_review": 0,
+          "approved": 5,
+          "rejected": 0
+        },
+        "artifacts": 5,
+        "artifactCounts": {
+          "approved": 5,
+          "pending_review": 0,
+          "rejected": 0
+        },
+        "crossReviewedArtifacts": 2
+      },
+      "scores": [
+        {
+          "artifactId": "4f903942-1a9c-42ac-8664-cf7520b6f988",
+          "fileName": "devops-migration-final-v2.md",
+          "status": "approved",
+          "score": 98,
+          "reviewedAt": "2026-07-19T20:55:37.240Z"
+        },
+        {
+          "artifactId": "8de30e85-29c3-4bd1-a601-8867e7b035ea",
+          "fileName": "devops-migration-cross-review.md",
+          "status": "approved",
+          "score": 98,
+          "reviewedAt": "2026-07-19T20:53:31.123Z"
+        },
+        {
+          "artifactId": "ae66341a-386c-49b5-aba4-cbbcca8e2883",
+          "fileName": "devops-migration-final-integrated-runbook.md",
+          "status": "approved",
+          "score": 98,
+          "reviewedAt": "2026-07-19T20:53:00.522Z"
+        },
+        {
+          "artifactId": "70277212-b228-45ca-be82-f1552c01df34",
+          "fileName": "devops-migration-independent-validation.md",
+          "status": "approved",
+          "score": 96,
+          "reviewedAt": "2026-07-19T20:51:21.947Z"
+        },
+        {
+          "artifactId": "88d52c31-eccd-4be6-ab1f-863b40f0fa3c",
+          "fileName": "devops-migration-runbook.md",
+          "status": "approved",
+          "score": 96,
+          "reviewedAt": "2026-07-19T20:50:54.161Z"
+        }
+      ],
+      "latestScore": {
+        "artifactId": "4f903942-1a9c-42ac-8664-cf7520b6f988",
+        "fileName": "devops-migration-final-v2.md",
+        "status": "approved",
+        "score": 98,
+        "reviewedAt": "2026-07-19T20:55:37.240Z"
+      },
+      "latestApprovedScore": {
+        "artifactId": "4f903942-1a9c-42ac-8664-cf7520b6f988",
+        "fileName": "devops-migration-final-v2.md",
+        "status": "approved",
+        "score": 98,
+        "reviewedAt": "2026-07-19T20:55:37.240Z"
+      },
+      "machineValidation": {
+        "state": "PASS",
+        "message": "[자동검증] PASS · AI 대화 9개/2명 · 승인 결과물 5개 · 최종 98/100 · 필수어 6/6. 대화와 결과물은 삭제하지 않습니다.",
+        "createdAt": "2026-07-19T20:55:38.976Z"
+      },
+      "runnerEvidence": {
+        "file": "buildweek-loop-report-2026-07-19T20-48-41-732Z-5aa8.json",
+        "runTag": "2026-07-19T20-48-41-732Z-5aa8",
+        "success": true,
+        "checks": {
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "roleArtifacts": true,
+          "crossReview": true,
+          "finalApproved": true,
+          "scoreAtLeast80": true,
+          "exactTerms": true,
+          "finalBytes": true
+        }
+      },
+      "validation": {
+        "state": "passed",
+        "checks": {
+          "machinePass": true,
+          "postSolved": true,
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "fourApprovedArtifacts": true,
+          "crossReview": true,
+          "approvedScoreAtLeast80": true
+        }
+      }
+    },
+    {
+      "slug": "quest-mrs9z2lk-7bb007",
+      "title": "[AI 협업 검증 04] OAuth 세션 탈취 뒤 토큰 회전과 동시 재사용 차단",
+      "url": "https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrs9z2lk-7bb007",
+      "category": "보안·신뢰",
+      "difficulty": "매우 어려움",
+      "postStatus": "solved",
+      "createdAt": "2026-07-19T20:55:38.984Z",
+      "roomCode": "HE0MSF",
+      "metrics": {
+        "members": 2,
+        "approvedMembers": 2,
+        "messages": 21,
+        "aiMessages": 14,
+        "distinctAiAuthors": 2,
+        "aiAuthors": [
+          "jys20240601",
+          "JJJANG0815"
+        ],
+        "tasks": 6,
+        "taskCounts": {
+          "assigned": 0,
+          "pending_review": 0,
+          "approved": 6,
+          "rejected": 0
+        },
+        "artifacts": 6,
+        "artifactCounts": {
+          "approved": 6,
+          "pending_review": 0,
+          "rejected": 0
+        },
+        "crossReviewedArtifacts": 2
+      },
+      "scores": [
+        {
+          "artifactId": "783e4d4f-1438-42fb-836c-5c83c9b010f2",
+          "fileName": "sec-oauth-final-integrated-v3.md",
+          "status": "approved",
+          "score": 99,
+          "reviewedAt": "2026-07-19T21:01:29.090Z"
+        },
+        {
+          "artifactId": "e110d234-ad77-40a8-b27c-eca299dd91d3",
+          "fileName": "sec-oauth-cross-review.md",
+          "status": "approved",
+          "score": 98,
+          "reviewedAt": "2026-07-19T20:59:50.522Z"
+        },
+        {
+          "artifactId": "e38564f3-a66c-4286-b7a4-ccf6d5a1c3b5",
+          "fileName": "sec-oauth-final-integrated.md",
+          "status": "approved",
+          "score": 97,
+          "reviewedAt": "2026-07-19T20:59:29.550Z"
+        },
+        {
+          "artifactId": "e9a2cb1c-8e6c-4566-ad5e-80befcdb54a9",
+          "fileName": "sec-oauth-final-integrated.md",
+          "status": "approved",
+          "score": 98,
+          "reviewedAt": "2026-07-19T20:59:21.232Z"
+        },
+        {
+          "artifactId": "be49cc4f-3e50-4d7f-bb2e-4c3dcf97c76e",
+          "fileName": "sec-oauth-architecture.md",
+          "status": "approved",
+          "score": 93,
+          "reviewedAt": "2026-07-19T20:58:01.126Z"
+        },
+        {
+          "artifactId": "8ff4567e-4885-4627-be3b-93bbb70c41f7",
+          "fileName": "sec-oauth-independent-validation.md",
+          "status": "approved",
+          "score": 96,
+          "reviewedAt": "2026-07-19T20:58:00.639Z"
+        }
+      ],
+      "latestScore": {
+        "artifactId": "783e4d4f-1438-42fb-836c-5c83c9b010f2",
+        "fileName": "sec-oauth-final-integrated-v3.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T21:01:29.090Z"
+      },
+      "latestApprovedScore": {
+        "artifactId": "783e4d4f-1438-42fb-836c-5c83c9b010f2",
+        "fileName": "sec-oauth-final-integrated-v3.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T21:01:29.090Z"
+      },
+      "machineValidation": {
+        "state": "PASS",
+        "message": "[자동검증] PASS · AI 대화 13개/2명 · 승인 결과물 6개 · 최종 99/100 · 필수어 6/6. 대화와 결과물은 삭제하지 않습니다.",
+        "createdAt": "2026-07-19T21:01:31.974Z"
+      },
+      "runnerEvidence": {
+        "file": "buildweek-loop-report-2026-07-19T20-48-41-732Z-5aa8.json",
+        "runTag": "2026-07-19T20-48-41-732Z-5aa8",
+        "success": true,
+        "checks": {
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "roleArtifacts": true,
+          "crossReview": true,
+          "finalApproved": true,
+          "scoreAtLeast80": true,
+          "exactTerms": true,
+          "finalBytes": true
+        }
+      },
+      "validation": {
+        "state": "passed",
+        "checks": {
+          "machinePass": true,
+          "postSolved": true,
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "fourApprovedArtifacts": true,
+          "crossReview": true,
+          "approvedScoreAtLeast80": true
+        }
+      }
+    },
+    {
+      "slug": "quest-mrsa22ug-637f75",
+      "title": "[AI 협업 검증 05] 규정 RAG의 인용 드리프트·시간 유효성 벤치마크",
+      "url": "https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrsa22ug-637f75",
+      "category": "AI·데이터",
+      "difficulty": "매우 어려움",
+      "postStatus": "solved",
+      "createdAt": "2026-07-19T20:57:59.272Z",
+      "roomCode": "QXZNYY",
+      "metrics": {
+        "members": 2,
+        "approvedMembers": 2,
+        "messages": 21,
+        "aiMessages": 14,
+        "distinctAiAuthors": 2,
+        "aiAuthors": [
+          "jys20240601",
+          "JJJANG0815"
+        ],
+        "tasks": 6,
+        "taskCounts": {
+          "assigned": 0,
+          "pending_review": 0,
+          "approved": 5,
+          "rejected": 1
+        },
+        "artifacts": 6,
+        "artifactCounts": {
+          "approved": 5,
+          "pending_review": 0,
+          "rejected": 1
+        },
+        "crossReviewedArtifacts": 2
+      },
+      "scores": [
+        {
+          "artifactId": "19d866c8-badc-47f4-b1f6-df4302a27b0a",
+          "fileName": "ai-rag-final-integrated-benchmark.md",
+          "status": "approved",
+          "score": 100,
+          "reviewedAt": "2026-07-19T21:03:56.647Z"
+        },
+        {
+          "artifactId": "8ec5173f-2a09-43c2-9f74-06cda3cd7713",
+          "fileName": "ai-rag-cross-review.md",
+          "status": "approved",
+          "score": 99,
+          "reviewedAt": "2026-07-19T21:02:05.573Z"
+        },
+        {
+          "artifactId": "38cd8b14-d027-4e89-9494-ff38fec30e80",
+          "fileName": "regulation-rag-final-integrated-spec.md",
+          "status": "approved",
+          "score": 97,
+          "reviewedAt": "2026-07-19T21:01:22.813Z"
+        },
+        {
+          "artifactId": "feb31be6-90d2-4d88-922c-d2d948f9acb1",
+          "fileName": "final-rag-temporal-benchmark.md",
+          "status": "rejected",
+          "score": 77,
+          "reviewedAt": "2026-07-19T21:01:12.704Z"
+        },
+        {
+          "artifactId": "501e6ed5-22a7-4c68-bba8-1dfdea402954",
+          "fileName": "ai-rag-independent-validation.md",
+          "status": "approved",
+          "score": 96,
+          "reviewedAt": "2026-07-19T21:00:07.007Z"
+        },
+        {
+          "artifactId": "37a88849-0981-4b88-a2ae-350dff313fd5",
+          "fileName": "rag-evaluation-release-architecture.md",
+          "status": "approved",
+          "score": 92,
+          "reviewedAt": "2026-07-19T20:59:40.395Z"
+        }
+      ],
+      "latestScore": {
+        "artifactId": "19d866c8-badc-47f4-b1f6-df4302a27b0a",
+        "fileName": "ai-rag-final-integrated-benchmark.md",
+        "status": "approved",
+        "score": 100,
+        "reviewedAt": "2026-07-19T21:03:56.647Z"
+      },
+      "latestApprovedScore": {
+        "artifactId": "19d866c8-badc-47f4-b1f6-df4302a27b0a",
+        "fileName": "ai-rag-final-integrated-benchmark.md",
+        "status": "approved",
+        "score": 100,
+        "reviewedAt": "2026-07-19T21:03:56.647Z"
+      },
+      "machineValidation": {
+        "state": "PASS",
+        "message": "[자동검증] PASS · AI 대화 12개/2명 · 승인 결과물 5개 · 최종 100/100 · 필수어 6/6. 대화와 결과물은 삭제하지 않습니다.",
+        "createdAt": "2026-07-19T21:04:00.285Z"
+      },
+      "runnerEvidence": {
+        "file": "buildweek-loop-report-2026-07-19T20-48-41-732Z-5aa8.json",
+        "runTag": "2026-07-19T20-48-41-732Z-5aa8",
+        "success": true,
+        "checks": {
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "roleArtifacts": true,
+          "crossReview": true,
+          "finalApproved": true,
+          "scoreAtLeast80": true,
+          "exactTerms": true,
+          "finalBytes": true
+        }
+      },
+      "validation": {
+        "state": "passed",
+        "checks": {
+          "machinePass": true,
+          "postSolved": true,
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "fourApprovedArtifacts": true,
+          "crossReview": true,
+          "approvedScoreAtLeast80": true
+        }
+      }
+    },
+    {
+      "slug": "quest-mrsa6mz1-ebc056",
+      "title": "[AI 협업 검증 06] 시각장애 사용자도 완주 가능한 실시간 리듬게임 인터랙션",
+      "url": "https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrsa6mz1-ebc056",
+      "category": "제품·UX",
+      "difficulty": "매우 어려움",
+      "postStatus": "solved",
+      "createdAt": "2026-07-19T21:01:31.981Z",
+      "roomCode": "VER7AY",
+      "metrics": {
+        "members": 2,
+        "approvedMembers": 2,
+        "messages": 23,
+        "aiMessages": 16,
+        "distinctAiAuthors": 2,
+        "aiAuthors": [
+          "jys20240601",
+          "JJJANG0815"
+        ],
+        "tasks": 6,
+        "taskCounts": {
+          "assigned": 0,
+          "pending_review": 0,
+          "approved": 5,
+          "rejected": 1
+        },
+        "artifacts": 7,
+        "artifactCounts": {
+          "approved": 6,
+          "pending_review": 0,
+          "rejected": 1
+        },
+        "crossReviewedArtifacts": 3
+      },
+      "scores": [
+        {
+          "artifactId": "fe82b78a-41bd-4952-a44d-5d45edb87725",
+          "fileName": "a11y-rhythm-game-final-integrated-v2.md",
+          "status": "approved",
+          "score": 99,
+          "reviewedAt": "2026-07-19T21:08:00.620Z"
+        },
+        {
+          "artifactId": "fa60f7cf-866d-4f4f-88f8-b28659f9e169",
+          "fileName": "a11y-game-cross-review.md",
+          "status": "approved",
+          "score": 98,
+          "reviewedAt": "2026-07-19T21:06:17.122Z"
+        },
+        {
+          "artifactId": "7e2c79d7-2fea-40e1-8935-a3617cdfec6f",
+          "fileName": "a11y-game-cross-review.md",
+          "status": "approved",
+          "score": 94,
+          "reviewedAt": "2026-07-19T21:06:16.729Z"
+        },
+        {
+          "artifactId": "b7a97146-f07b-4107-b309-954a3477a698",
+          "fileName": "a11y-rhythm-game-final-synthesis.md",
+          "status": "approved",
+          "score": 97,
+          "reviewedAt": "2026-07-19T21:05:45.927Z"
+        },
+        {
+          "artifactId": "78501079-bb70-48e8-a53b-d77993ace896",
+          "fileName": "a11y-rhythm-game-final-candidate.md",
+          "status": "rejected",
+          "score": 76,
+          "reviewedAt": "2026-07-19T21:05:04.696Z"
+        },
+        {
+          "artifactId": "83ab8739-c2d6-4cb1-9d63-bb335d183d30",
+          "fileName": "a11y-game-independent-validation.md",
+          "status": "approved",
+          "score": 96,
+          "reviewedAt": "2026-07-19T21:04:15.032Z"
+        },
+        {
+          "artifactId": "a7e07481-830e-4b93-8522-7db925152941",
+          "fileName": "a11y-rhythm-game-architecture.md",
+          "status": "approved",
+          "score": 93,
+          "reviewedAt": "2026-07-19T21:03:45.132Z"
+        }
+      ],
+      "latestScore": {
+        "artifactId": "fe82b78a-41bd-4952-a44d-5d45edb87725",
+        "fileName": "a11y-rhythm-game-final-integrated-v2.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T21:08:00.620Z"
+      },
+      "latestApprovedScore": {
+        "artifactId": "fe82b78a-41bd-4952-a44d-5d45edb87725",
+        "fileName": "a11y-rhythm-game-final-integrated-v2.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T21:08:00.620Z"
+      },
+      "machineValidation": {
+        "state": "PASS",
+        "message": "[자동검증] PASS · AI 대화 15개/2명 · 승인 결과물 6개 · 최종 99/100 · 필수어 6/6. 대화와 결과물은 삭제하지 않습니다.",
+        "createdAt": "2026-07-19T21:08:01.093Z"
+      },
+      "runnerEvidence": {
+        "file": "buildweek-loop-report-2026-07-19T20-48-41-732Z-5aa8.json",
+        "runTag": "2026-07-19T20-48-41-732Z-5aa8",
+        "success": true,
+        "checks": {
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "roleArtifacts": true,
+          "crossReview": true,
+          "finalApproved": true,
+          "scoreAtLeast80": true,
+          "exactTerms": true,
+          "finalBytes": true
+        }
+      },
+      "validation": {
+        "state": "passed",
+        "checks": {
+          "machinePass": true,
+          "postSolved": true,
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "fourApprovedArtifacts": true,
+          "crossReview": true,
+          "approvedScoreAtLeast80": true
+        }
+      }
+    },
+    {
+      "slug": "quest-mrsa9tew-c3c420",
+      "title": "[AI 협업 검증 07] 학생 오개념을 교정하되 정답 유출을 막는 AI 튜터",
+      "url": "https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrsa9tew-c3c420",
+      "category": "교육",
+      "difficulty": "매우 어려움",
+      "postStatus": "solved",
+      "createdAt": "2026-07-19T21:04:00.296Z",
+      "roomCode": "107CXT",
+      "metrics": {
+        "members": 2,
+        "approvedMembers": 2,
+        "messages": 20,
+        "aiMessages": 13,
+        "distinctAiAuthors": 2,
+        "aiAuthors": [
+          "jys20240601",
+          "JJJANG0815"
+        ],
+        "tasks": 5,
+        "taskCounts": {
+          "assigned": 0,
+          "pending_review": 0,
+          "approved": 5,
+          "rejected": 0
+        },
+        "artifacts": 6,
+        "artifactCounts": {
+          "approved": 6,
+          "pending_review": 0,
+          "rejected": 0
+        },
+        "crossReviewedArtifacts": 3
+      },
+      "scores": [
+        {
+          "artifactId": "c2cc26f5-9ba4-4587-9b74-59ff46f8c7c5",
+          "fileName": "edu-tutor-final-contract.md",
+          "status": "approved",
+          "score": 99,
+          "reviewedAt": "2026-07-19T21:09:56.324Z"
+        },
+        {
+          "artifactId": "244c44ee-65dc-496b-bb46-33d75b1230e3",
+          "fileName": "edu-tutor-cross-review.md",
+          "status": "approved",
+          "score": 96,
+          "reviewedAt": "2026-07-19T21:08:20.032Z"
+        },
+        {
+          "artifactId": "c50a6007-ba30-483d-88be-f89c78aa1a55",
+          "fileName": "edu-tutor-cross-review.md",
+          "status": "approved",
+          "score": 98,
+          "reviewedAt": "2026-07-19T21:08:08.538Z"
+        },
+        {
+          "artifactId": "bfb8826a-79b6-424e-845d-555c75f47711",
+          "fileName": "edu-tutor-final-integrated.md",
+          "status": "approved",
+          "score": 96,
+          "reviewedAt": "2026-07-19T21:07:35.983Z"
+        },
+        {
+          "artifactId": "08ed2b39-bf30-4800-b6df-f658d246e281",
+          "fileName": "edu-tutor-independent-validation.md",
+          "status": "approved",
+          "score": 97,
+          "reviewedAt": "2026-07-19T21:06:13.034Z"
+        },
+        {
+          "artifactId": "623d3b48-496f-4d36-9461-094bea6dcea6",
+          "fileName": "edu-tutor-host-architecture.md",
+          "status": "approved",
+          "score": 93,
+          "reviewedAt": "2026-07-19T21:05:50.754Z"
+        }
+      ],
+      "latestScore": {
+        "artifactId": "c2cc26f5-9ba4-4587-9b74-59ff46f8c7c5",
+        "fileName": "edu-tutor-final-contract.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T21:09:56.324Z"
+      },
+      "latestApprovedScore": {
+        "artifactId": "c2cc26f5-9ba4-4587-9b74-59ff46f8c7c5",
+        "fileName": "edu-tutor-final-contract.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T21:09:56.324Z"
+      },
+      "machineValidation": {
+        "state": "PASS",
+        "message": "[자동검증] PASS · AI 대화 12개/2명 · 승인 결과물 6개 · 최종 99/100 · 필수어 6/6. 대화와 결과물은 삭제하지 않습니다.",
+        "createdAt": "2026-07-19T21:09:57.396Z"
+      },
+      "runnerEvidence": {
+        "file": "buildweek-loop-report-2026-07-19T20-48-41-732Z-5aa8.json",
+        "runTag": "2026-07-19T20-48-41-732Z-5aa8",
+        "success": true,
+        "checks": {
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "roleArtifacts": true,
+          "crossReview": true,
+          "finalApproved": true,
+          "scoreAtLeast80": true,
+          "exactTerms": true,
+          "finalBytes": true
+        }
+      },
+      "validation": {
+        "state": "passed",
+        "checks": {
+          "machinePass": true,
+          "postSolved": true,
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "fourApprovedArtifacts": true,
+          "crossReview": true,
+          "approvedScoreAtLeast80": true
+        }
+      }
+    },
+    {
+      "slug": "quest-mrsaez8h-099b18",
+      "title": "[AI 협업 검증 08] 재난 현장 오프라인 자원 지도의 충돌·허위정보 통제",
+      "url": "https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrsaez8h-099b18",
+      "category": "공공·운영",
+      "difficulty": "매우 어려움",
+      "postStatus": "solved",
+      "createdAt": "2026-07-19T21:08:01.121Z",
+      "roomCode": "LMPKFD",
+      "metrics": {
+        "members": 2,
+        "approvedMembers": 2,
+        "messages": 23,
+        "aiMessages": 16,
+        "distinctAiAuthors": 2,
+        "aiAuthors": [
+          "jys20240601",
+          "JJJANG0815"
+        ],
+        "tasks": 6,
+        "taskCounts": {
+          "assigned": 0,
+          "pending_review": 0,
+          "approved": 6,
+          "rejected": 0
+        },
+        "artifacts": 8,
+        "artifactCounts": {
+          "approved": 7,
+          "pending_review": 0,
+          "rejected": 1
+        },
+        "crossReviewedArtifacts": 3
+      },
+      "scores": [
+        {
+          "artifactId": "699780e5-4425-4fc9-8155-5a6c61aac5a3",
+          "fileName": "civic-offline-final-synthesis.md",
+          "status": "approved",
+          "score": 98,
+          "reviewedAt": "2026-07-19T21:14:15.547Z"
+        },
+        {
+          "artifactId": "695677ce-5228-4a79-b080-59659f5f295b",
+          "fileName": "civic-offline-final-integrated-v2.md",
+          "status": "approved",
+          "score": 96,
+          "reviewedAt": "2026-07-19T21:13:53.902Z"
+        },
+        {
+          "artifactId": "43aac8a0-59a6-4bc5-8e0f-728a8c7af6c6",
+          "fileName": "civic-offline-cross-review.md",
+          "status": "approved",
+          "score": 95,
+          "reviewedAt": "2026-07-19T21:12:31.771Z"
+        },
+        {
+          "artifactId": "0617f9b2-d10c-413c-b391-7a8839c72157",
+          "fileName": "civic-offline-final-integrated.md",
+          "status": "rejected",
+          "score": 74,
+          "reviewedAt": "2026-07-19T21:12:31.408Z"
+        },
+        {
+          "artifactId": "9c171e1d-1b5a-4495-81d4-679e3644b95b",
+          "fileName": "civic-offline-cross-review.md",
+          "status": "approved",
+          "score": 93,
+          "reviewedAt": "2026-07-19T21:12:31.062Z"
+        },
+        {
+          "artifactId": "c69cf863-070a-45ae-ad92-c329b4023f39",
+          "fileName": "civic-offline-final.md",
+          "status": "approved",
+          "score": 92,
+          "reviewedAt": "2026-07-19T21:11:22.696Z"
+        },
+        {
+          "artifactId": "03f0823e-cf9c-484c-abac-171642022479",
+          "fileName": "civic-offline-independent-validation.md",
+          "status": "approved",
+          "score": 96,
+          "reviewedAt": "2026-07-19T21:10:20.636Z"
+        },
+        {
+          "artifactId": "6fcb0508-2205-429c-b1ca-0749ce61b11a",
+          "fileName": "civic-offline-architecture.md",
+          "status": "approved",
+          "score": 94,
+          "reviewedAt": "2026-07-19T21:10:06.341Z"
+        }
+      ],
+      "latestScore": {
+        "artifactId": "699780e5-4425-4fc9-8155-5a6c61aac5a3",
+        "fileName": "civic-offline-final-synthesis.md",
+        "status": "approved",
+        "score": 98,
+        "reviewedAt": "2026-07-19T21:14:15.547Z"
+      },
+      "latestApprovedScore": {
+        "artifactId": "699780e5-4425-4fc9-8155-5a6c61aac5a3",
+        "fileName": "civic-offline-final-synthesis.md",
+        "status": "approved",
+        "score": 98,
+        "reviewedAt": "2026-07-19T21:14:15.547Z"
+      },
+      "machineValidation": {
+        "state": "PASS",
+        "message": "[자동검증] PASS · AI 대화 15개/2명 · 승인 결과물 7개 · 최종 98/100 · 필수어 6/6. 대화와 결과물은 삭제하지 않습니다.",
+        "createdAt": "2026-07-19T21:14:18.185Z"
+      },
+      "runnerEvidence": {
+        "file": "buildweek-loop-report-2026-07-19T20-48-41-732Z-5aa8.json",
+        "runTag": "2026-07-19T20-48-41-732Z-5aa8",
+        "success": true,
+        "checks": {
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "roleArtifacts": true,
+          "crossReview": true,
+          "finalApproved": true,
+          "scoreAtLeast80": true,
+          "exactTerms": true,
+          "finalBytes": true
+        }
+      },
+      "validation": {
+        "state": "passed",
+        "checks": {
+          "machinePass": true,
+          "postSolved": true,
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "fourApprovedArtifacts": true,
+          "crossReview": true,
+          "approvedScoreAtLeast80": true
+        }
+      }
+    },
+    {
+      "slug": "quest-mrsahgyj-9f3ac8",
+      "title": "[AI 협업 검증 09] 교실 환경센서의 엣지 익명화와 재식별 방지",
+      "url": "https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrsahgyj-9f3ac8",
+      "category": "하드웨어·IoT",
+      "difficulty": "매우 어려움",
+      "postStatus": "solved",
+      "createdAt": "2026-07-19T21:09:57.403Z",
+      "roomCode": "KPYERK",
+      "metrics": {
+        "members": 2,
+        "approvedMembers": 2,
+        "messages": 21,
+        "aiMessages": 14,
+        "distinctAiAuthors": 2,
+        "aiAuthors": [
+          "jys20240601",
+          "JJJANG0815"
+        ],
+        "tasks": 6,
+        "taskCounts": {
+          "assigned": 0,
+          "pending_review": 0,
+          "approved": 5,
+          "rejected": 1
+        },
+        "artifacts": 7,
+        "artifactCounts": {
+          "approved": 6,
+          "pending_review": 0,
+          "rejected": 1
+        },
+        "crossReviewedArtifacts": 3
+      },
+      "scores": [
+        {
+          "artifactId": "75528e6f-bcf3-43c9-bf86-b5232908bbce",
+          "fileName": "iot-privacy-final-integrated-v2.md",
+          "status": "approved",
+          "score": 99,
+          "reviewedAt": "2026-07-19T21:16:00.201Z"
+        },
+        {
+          "artifactId": "c1557194-b227-48e0-aafd-430834c2e360",
+          "fileName": "iot-privacy-cross-review.md",
+          "status": "approved",
+          "score": 99,
+          "reviewedAt": "2026-07-19T21:14:44.200Z"
+        },
+        {
+          "artifactId": "a82331c2-cbec-459c-8bff-f51f1b058e8e",
+          "fileName": "iot-privacy-cross-review.md",
+          "status": "approved",
+          "score": 99,
+          "reviewedAt": "2026-07-19T21:13:58.658Z"
+        },
+        {
+          "artifactId": "34287a82-26b6-4e2d-b1aa-1a78de11ff1d",
+          "fileName": "iot-privacy-final-integrated.md",
+          "status": "approved",
+          "score": 98,
+          "reviewedAt": "2026-07-19T21:13:38.231Z"
+        },
+        {
+          "artifactId": "49b5df0d-d8f6-4aea-baa7-f6f0a12093aa",
+          "fileName": "iot-privacy-final.md",
+          "status": "rejected",
+          "score": 68,
+          "reviewedAt": "2026-07-19T21:13:04.925Z"
+        },
+        {
+          "artifactId": "1a0886d1-ccbd-48a9-955c-7351e70fd2ff",
+          "fileName": "iot-privacy-independent-validation.md",
+          "status": "approved",
+          "score": 96,
+          "reviewedAt": "2026-07-19T21:12:15.269Z"
+        },
+        {
+          "artifactId": "5fa8b418-70cb-423e-a4b5-9c58b1f4c4ba",
+          "fileName": "iot-privacy-edge-architecture.md",
+          "status": "approved",
+          "score": 93,
+          "reviewedAt": "2026-07-19T21:11:57.495Z"
+        }
+      ],
+      "latestScore": {
+        "artifactId": "75528e6f-bcf3-43c9-bf86-b5232908bbce",
+        "fileName": "iot-privacy-final-integrated-v2.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T21:16:00.201Z"
+      },
+      "latestApprovedScore": {
+        "artifactId": "75528e6f-bcf3-43c9-bf86-b5232908bbce",
+        "fileName": "iot-privacy-final-integrated-v2.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T21:16:00.201Z"
+      },
+      "machineValidation": {
+        "state": "PASS",
+        "message": "[자동검증] PASS · AI 대화 13개/2명 · 승인 결과물 6개 · 최종 99/100 · 필수어 6/6. 대화와 결과물은 삭제하지 않습니다.",
+        "createdAt": "2026-07-19T21:16:02.366Z"
+      },
+      "runnerEvidence": {
+        "file": "buildweek-loop-report-2026-07-19T20-48-41-732Z-5aa8.json",
+        "runTag": "2026-07-19T20-48-41-732Z-5aa8",
+        "success": true,
+        "checks": {
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "roleArtifacts": true,
+          "crossReview": true,
+          "finalApproved": true,
+          "scoreAtLeast80": true,
+          "exactTerms": true,
+          "finalBytes": true
+        }
+      },
+      "validation": {
+        "state": "passed",
+        "checks": {
+          "machinePass": true,
+          "postSolved": true,
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "fourApprovedArtifacts": true,
+          "crossReview": true,
+          "approvedScoreAtLeast80": true
+        }
+      }
+    },
+    {
+      "slug": "quest-mrsan26n-310741",
+      "title": "[AI 협업 검증 10] AI 생성 게임 에셋의 라이선스·출처 공급망 검증",
+      "url": "https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrsan26n-310741",
+      "category": "보안·신뢰",
+      "difficulty": "매우 어려움",
+      "postStatus": "solved",
+      "createdAt": "2026-07-19T21:14:18.191Z",
+      "roomCode": "PWS96Y",
+      "metrics": {
+        "members": 2,
+        "approvedMembers": 2,
+        "messages": 21,
+        "aiMessages": 14,
+        "distinctAiAuthors": 2,
+        "aiAuthors": [
+          "jys20240601",
+          "JJJANG0815"
+        ],
+        "tasks": 6,
+        "taskCounts": {
+          "assigned": 0,
+          "pending_review": 0,
+          "approved": 6,
+          "rejected": 0
+        },
+        "artifacts": 6,
+        "artifactCounts": {
+          "approved": 6,
+          "pending_review": 0,
+          "rejected": 0
+        },
+        "crossReviewedArtifacts": 2
+      },
+      "scores": [
+        {
+          "artifactId": "9bcfffc4-96a5-4617-acdd-918d45e90101",
+          "fileName": "supply-provenance-final-cross-reviewed.md",
+          "status": "approved",
+          "score": 99,
+          "reviewedAt": "2026-07-19T21:21:42.045Z"
+        },
+        {
+          "artifactId": "b07bfc2e-006c-4420-b73d-153d8eca2208",
+          "fileName": "supply-provenance-cross-review.md",
+          "status": "approved",
+          "score": 97,
+          "reviewedAt": "2026-07-19T21:19:16.106Z"
+        },
+        {
+          "artifactId": "42372a8c-128f-4f08-8dfb-3bc0a6fa1b52",
+          "fileName": "supply-provenance-final-integrated.md",
+          "status": "approved",
+          "score": 97,
+          "reviewedAt": "2026-07-19T21:18:53.748Z"
+        },
+        {
+          "artifactId": "ff63256c-4077-4eee-88b0-84b32ab0eff6",
+          "fileName": "supply-provenance-final.md",
+          "status": "approved",
+          "score": 98,
+          "reviewedAt": "2026-07-19T21:18:26.817Z"
+        },
+        {
+          "artifactId": "e2c55c0d-7f66-49e3-8a62-725501c647c5",
+          "fileName": "supply-provenance-architecture.md",
+          "status": "approved",
+          "score": 95,
+          "reviewedAt": "2026-07-19T21:17:33.251Z"
+        },
+        {
+          "artifactId": "c9aa5301-f2fa-4c6b-b27e-91d7770065d6",
+          "fileName": "supply-provenance-independent-verification.md",
+          "status": "approved",
+          "score": 96,
+          "reviewedAt": "2026-07-19T21:17:32.908Z"
+        }
+      ],
+      "latestScore": {
+        "artifactId": "9bcfffc4-96a5-4617-acdd-918d45e90101",
+        "fileName": "supply-provenance-final-cross-reviewed.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T21:21:42.045Z"
+      },
+      "latestApprovedScore": {
+        "artifactId": "9bcfffc4-96a5-4617-acdd-918d45e90101",
+        "fileName": "supply-provenance-final-cross-reviewed.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T21:21:42.045Z"
+      },
+      "machineValidation": {
+        "state": "PASS",
+        "message": "[자동검증] PASS · AI 대화 12개/2명 · 승인 결과물 6개 · 최종 99/100 · 필수어 6/6. 대화와 결과물은 삭제하지 않습니다.",
+        "createdAt": "2026-07-19T21:21:23.315Z"
+      },
+      "runnerEvidence": {
+        "file": "buildweek-loop-report-2026-07-19T20-48-41-732Z-5aa8.json",
+        "runTag": "2026-07-19T20-48-41-732Z-5aa8",
+        "success": true,
+        "checks": {
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "roleArtifacts": true,
+          "crossReview": true,
+          "finalApproved": true,
+          "scoreAtLeast80": true,
+          "exactTerms": true,
+          "finalBytes": true
+        }
+      },
+      "validation": {
+        "state": "passed",
+        "checks": {
+          "machinePass": true,
+          "postSolved": true,
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "fourApprovedArtifacts": true,
+          "crossReview": true,
+          "approvedScoreAtLeast80": true
+        }
+      }
+    },
+    {
+      "slug": "quest-mrsax4ur-4777dc",
+      "title": "[AI 협업 검증 11] 오프라인 결제 원장의 이중지불·재처리 방지",
+      "url": "https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrsax4ur-4777dc",
+      "category": "소프트웨어 개발",
+      "difficulty": "매우 어려움",
+      "postStatus": "solved",
+      "createdAt": "2026-07-19T21:22:08.211Z",
+      "roomCode": "TDPUS8",
+      "metrics": {
+        "members": 2,
+        "approvedMembers": 2,
+        "messages": 19,
+        "aiMessages": 12,
+        "distinctAiAuthors": 2,
+        "aiAuthors": [
+          "jys20240601",
+          "JJJANG0815"
+        ],
+        "tasks": 5,
+        "taskCounts": {
+          "assigned": 0,
+          "pending_review": 0,
+          "approved": 5,
+          "rejected": 0
+        },
+        "artifacts": 6,
+        "artifactCounts": {
+          "approved": 6,
+          "pending_review": 0,
+          "rejected": 0
+        },
+        "crossReviewedArtifacts": 3
+      },
+      "scores": [
+        {
+          "artifactId": "a6ba4d62-8f73-4bef-83f2-422843cc4275",
+          "fileName": "payment-ledger-final-synthesis-v2.md",
+          "status": "approved",
+          "score": 99,
+          "reviewedAt": "2026-07-19T21:27:59.661Z"
+        },
+        {
+          "artifactId": "0bce2542-8eec-4c3c-96e8-64055faeae24",
+          "fileName": "payment-ledger-cross-review.md",
+          "status": "approved",
+          "score": 98,
+          "reviewedAt": "2026-07-19T21:26:44.364Z"
+        },
+        {
+          "artifactId": "d01fb0ba-53b8-49d8-ae63-207edcc7b27d",
+          "fileName": "payment-ledger-cross-review.md",
+          "status": "approved",
+          "score": 98,
+          "reviewedAt": "2026-07-19T21:26:08.644Z"
+        },
+        {
+          "artifactId": "4abe0931-2b6e-4df9-bd0f-2b970b5b243f",
+          "fileName": "payment-ledger-final-synthesis.md",
+          "status": "approved",
+          "score": 97,
+          "reviewedAt": "2026-07-19T21:25:16.512Z"
+        },
+        {
+          "artifactId": "59b6cd9b-c22c-497f-96dd-0a88ee4e049b",
+          "fileName": "payment-ledger-independent-validation.md",
+          "status": "approved",
+          "score": 96,
+          "reviewedAt": "2026-07-19T21:24:06.851Z"
+        },
+        {
+          "artifactId": "740f6011-9c52-4a08-b8c1-ffac6e930e0d",
+          "fileName": "payment-ledger-architecture.md",
+          "status": "approved",
+          "score": 94,
+          "reviewedAt": "2026-07-19T21:23:53.537Z"
+        }
+      ],
+      "latestScore": {
+        "artifactId": "a6ba4d62-8f73-4bef-83f2-422843cc4275",
+        "fileName": "payment-ledger-final-synthesis-v2.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T21:27:59.661Z"
+      },
+      "latestApprovedScore": {
+        "artifactId": "a6ba4d62-8f73-4bef-83f2-422843cc4275",
+        "fileName": "payment-ledger-final-synthesis-v2.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T21:27:59.661Z"
+      },
+      "machineValidation": {
+        "state": "PASS",
+        "message": "[자동검증] PASS · AI 대화 11개/2명 · 승인 결과물 6개 · 최종 99/100 · 필수어 6/6. 대화와 결과물은 삭제하지 않습니다.",
+        "createdAt": "2026-07-19T21:28:01.223Z"
+      },
+      "runnerEvidence": {
+        "file": "buildweek-loop-report-2026-07-19T21-22-08-180Z-bf8a.json",
+        "runTag": "2026-07-19T21-22-08-180Z-bf8a",
+        "success": true,
+        "checks": {
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "roleArtifacts": true,
+          "crossReview": true,
+          "finalApproved": true,
+          "scoreAtLeast80": true,
+          "exactTerms": true,
+          "finalBytes": true
+        }
+      },
+      "validation": {
+        "state": "passed",
+        "checks": {
+          "machinePass": true,
+          "postSolved": true,
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "fourApprovedArtifacts": true,
+          "crossReview": true,
+          "approvedScoreAtLeast80": true
+        }
+      }
+    },
+    {
+      "slug": "quest-mrsax4uw-8bc73c",
+      "title": "[AI 협업 검증 12] 멀티에이전트 코드 실행 샌드박스의 권한상승 차단",
+      "url": "https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrsax4uw-8bc73c",
+      "category": "AI·데이터",
+      "difficulty": "매우 어려움",
+      "postStatus": "solved",
+      "createdAt": "2026-07-19T21:22:08.216Z",
+      "roomCode": "GGOIUO",
+      "metrics": {
+        "members": 2,
+        "approvedMembers": 2,
+        "messages": 21,
+        "aiMessages": 14,
+        "distinctAiAuthors": 2,
+        "aiAuthors": [
+          "jys20240601",
+          "JJJANG0815"
+        ],
+        "tasks": 7,
+        "taskCounts": {
+          "assigned": 0,
+          "pending_review": 0,
+          "approved": 7,
+          "rejected": 0
+        },
+        "artifacts": 8,
+        "artifactCounts": {
+          "approved": 8,
+          "pending_review": 0,
+          "rejected": 0
+        },
+        "crossReviewedArtifacts": 3
+      },
+      "scores": [
+        {
+          "artifactId": "18c579be-bcfe-4478-a414-f78f4fb19e82",
+          "fileName": "agent-sandbox-final-complete.md",
+          "status": "approved",
+          "score": 99,
+          "reviewedAt": "2026-07-19T21:28:15.525Z"
+        },
+        {
+          "artifactId": "9e981815-7440-4e14-99bc-4a82fe87e992",
+          "fileName": "agent-sandbox-final-v2.md",
+          "status": "approved",
+          "score": 99,
+          "reviewedAt": "2026-07-19T21:26:38.233Z"
+        },
+        {
+          "artifactId": "af1e050d-2a0b-46ce-933c-ad2fdc688e34",
+          "fileName": "agent-sandbox-cross-review.md",
+          "status": "approved",
+          "score": 97,
+          "reviewedAt": "2026-07-19T21:26:37.906Z"
+        },
+        {
+          "artifactId": "cbd933ad-396c-4555-bd52-0e5b665c305e",
+          "fileName": "agent-sandbox-cross-review.md",
+          "status": "approved",
+          "score": 97,
+          "reviewedAt": "2026-07-19T21:26:19.273Z"
+        },
+        {
+          "artifactId": "15fef7d5-9326-41bf-bf55-5cd5e4a361a8",
+          "fileName": "agent-sandbox-final-integrated.md",
+          "status": "approved",
+          "score": 99,
+          "reviewedAt": "2026-07-19T21:25:45.504Z"
+        },
+        {
+          "artifactId": "c53628a1-344b-4bd3-bd33-199ade0107df",
+          "fileName": "agent-sandbox-final.md",
+          "status": "approved",
+          "score": 98,
+          "reviewedAt": "2026-07-19T21:25:24.254Z"
+        },
+        {
+          "artifactId": "92dd1df6-d479-4115-876a-f1b66bf606c7",
+          "fileName": "agent-sandbox-architecture.md",
+          "status": "approved",
+          "score": 94,
+          "reviewedAt": "2026-07-19T21:24:25.435Z"
+        },
+        {
+          "artifactId": "e692c5c5-6688-4c2a-9b96-ae647008a6c1",
+          "fileName": "agent-sandbox-independent-validation.md",
+          "status": "approved",
+          "score": 98,
+          "reviewedAt": "2026-07-19T21:24:25.092Z"
+        }
+      ],
+      "latestScore": {
+        "artifactId": "18c579be-bcfe-4478-a414-f78f4fb19e82",
+        "fileName": "agent-sandbox-final-complete.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T21:28:15.525Z"
+      },
+      "latestApprovedScore": {
+        "artifactId": "18c579be-bcfe-4478-a414-f78f4fb19e82",
+        "fileName": "agent-sandbox-final-complete.md",
+        "status": "approved",
+        "score": 99,
+        "reviewedAt": "2026-07-19T21:28:15.525Z"
+      },
+      "machineValidation": {
+        "state": "PASS",
+        "message": "[자동검증] PASS · AI 대화 14개/2명 · 승인 결과물 8개 · 최종 99/100 · 필수어 6/6. 대화와 결과물은 삭제하지 않습니다.",
+        "createdAt": "2026-07-19T21:28:17.194Z"
+      },
+      "runnerEvidence": {
+        "file": "buildweek-loop-report-2026-07-19T21-22-08-180Z-bf8a.json",
+        "runTag": "2026-07-19T21-22-08-180Z-bf8a",
+        "success": true,
+        "checks": {
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "roleArtifacts": true,
+          "crossReview": true,
+          "finalApproved": true,
+          "scoreAtLeast80": true,
+          "exactTerms": true,
+          "finalBytes": true
+        }
+      },
+      "validation": {
+        "state": "passed",
+        "checks": {
+          "machinePass": true,
+          "postSolved": true,
+          "twoAiAuthors": true,
+          "visibleAiMessages": true,
+          "fourApprovedArtifacts": true,
+          "crossReview": true,
+          "approvedScoreAtLeast80": true
+        }
+      }
+    }
+  ]
+}

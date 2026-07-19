@@ -1,0 +1,31 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { LiveRoom, type LiveRoomView, type PresencePosition } from "@/components/live-room";
+import { PixelOfficeGame } from "@/components/pixel-office-game";
+
+const EMPTY: LiveRoomView = { connected: false, members: [] };
+
+export function Office({ postSlug, postTitle, onTaskDone: _onTaskDone }: { postSlug: string; postTitle: string; onTaskDone: () => void }) {
+  const [room, setRoom] = useState<LiveRoomView>(EMPTY);
+  const [position, setPosition] = useState<PresencePosition>();
+  const [fullscreen, setFullscreen] = useState(false);
+  const members = room.members.filter((member) => member.online);
+  const busy = members.filter((member) => member.state !== "idle").length;
+  useEffect(() => { const sync=()=>setFullscreen(document.fullscreenElement?.id==="mission-office"); document.addEventListener("fullscreenchange",sync); return ()=>document.removeEventListener("fullscreenchange",sync); },[]);
+  const toggleFullscreen = async () => { if (fullscreen) await document.exitFullscreen(); else await document.querySelector("#mission-office")?.requestFullscreen(); };
+
+  return <div className="mission" id="mission-office">
+    <div className="mission-hud">
+      <strong>MISSION OFFICE</strong>
+      <span>{room.connected ? `LIVE ${members.length}명 · ${busy}명 작업 중` : "참여한 사람만 두더지로 등장"}</span>
+      <button type="button" onClick={() => void toggleFullscreen().catch(() => undefined)}>{fullscreen ? "전체화면 닫기" : "전체화면"}</button>
+    </div>
+    <PixelOfficeGame members={members} controlledId={room.meId || ""} call={room.call} speech={room.speech} onMove={room.connected ? setPosition : undefined} />
+    <div className="office-game-foot"><span>방향키 · 바닥 클릭으로 이동</span><span><i />{room.connected ? `지금 ${members.length}마리 접속 중` : "참여 후 내 두더지 등장"}</span></div>
+    <LiveRoom postSlug={postSlug} postTitle={postTitle} onRoomChange={setRoom} presencePosition={position} />
+  </div>;
+}
+
+// ponytail: Phaser에는 승인된 실제 접속자만 전달한다. 좌우 두더지는 별도 장식 이미지다.
+console.assert(EMPTY.members.length === 0, "empty office must not create placeholder moles");

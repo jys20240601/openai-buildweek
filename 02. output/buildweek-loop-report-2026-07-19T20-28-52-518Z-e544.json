@@ -1,0 +1,47 @@
+{
+  "runTag": "2026-07-19T20-28-52-518Z-e544",
+  "origin": "http://127.0.0.1:3108",
+  "start": 0,
+  "count": 1,
+  "concurrency": 1,
+  "passed": 1,
+  "failed": 0,
+  "results": [
+    {
+      "success": true,
+      "id": "GAME-NETCODE",
+      "category": "게임 개발",
+      "slug": "quest-mrs90n2p-9b019e",
+      "url": "http://127.0.0.1:3108/posts/quest-mrs90n2p-9b019e",
+      "roomCode": "N1NILJ",
+      "checks": {
+        "twoAiAuthors": true,
+        "visibleAiMessages": true,
+        "roleArtifacts": true,
+        "crossReview": true,
+        "finalApproved": true,
+        "scoreAtLeast80": true,
+        "exactTerms": true,
+        "finalBytes": true
+      },
+      "metrics": {
+        "messages": 19,
+        "aiMessages": 14,
+        "aiAuthors": 2,
+        "tasks": 6,
+        "approvedArtifacts": 5,
+        "score": 99,
+        "termHits": [
+          "결정론",
+          "rollback",
+          "seed",
+          "재현 테스트",
+          "패킷 손실",
+          "권위 서버"
+        ],
+        "finalBytes": 13857
+      },
+      "artifactId": "8d82913c-203f-43eb-b250-df1c761836d3"
+    }
+  ]
+}
