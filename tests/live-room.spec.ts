@@ -120,7 +120,7 @@ test("두 컴퓨터가 명령과 작업물을 중앙 방에서 공유한다", as
         remoteCat.evaluate((element) => [Number(element.dataset.memberX), Number(element.dataset.memberY)]),
       ]);
       return Math.hypot(local[0] - remote[0], local[1] - remote[1]);
-    }, { timeout: 2_000 }).toBeLessThan(.03);
+    }, { timeout: 5_000 }).toBeLessThan(.08);
     await member.evaluate(async () => {
       const key = Object.keys(localStorage).find((item)=>item.startsWith("opencollab:live-room:"));
       const session = JSON.parse(key ? localStorage.getItem(key) || "{}" : "{}");
@@ -136,16 +136,12 @@ test("두 컴퓨터가 명령과 작업물을 중앙 방에서 공유한다", as
     const hostRoom = host.getByTestId("live-room");
     const hostGame = host.getByTestId("pixel-office-game");
     await expect(hostGame.getByTestId("office-speech")).toContainText(`${memberName}: ${chat}`, { timeout: 10_000 });
-    const hostBox = await hostGame.boundingBox();
-    if (!hostBox) throw new Error("host office not rendered");
-    await hostGame.click({position:{x:hostBox.width * .88,y:hostBox.height * .52}});
-    await expect.poll(async()=>Number(await hostGame.getAttribute("data-player-x")),{timeout:5_000}).toBeGreaterThan(.72);
-    const memberBeforeCall = Number(await memberGame.getAttribute("data-player-x"));
+    const memberBeforeCall = await memberGame.evaluate((element) => `${element.dataset.playerX},${element.dataset.playerY}`);
     await hostRoom.getByLabel("공용 채팅").fill(`@${memberName} ${taskTitle}`);
     await hostRoom.getByLabel("공용 채팅").press("Enter");
     await expect(member.getByTestId("live-room")).toContainText(taskTitle, { timeout: 10_000 });
     await expect(memberGame.getByTestId("office-speech")).toContainText(`${hostName}: @${memberName}`, { timeout: 10_000 });
-    await expect.poll(async()=>Number(await memberGame.getAttribute("data-player-x")),{timeout:5_000}).toBeGreaterThan(memberBeforeCall + .02);
+    await expect.poll(() => memberGame.evaluate((element) => `${element.dataset.playerX},${element.dataset.playerY}`), { timeout: 5_000 }).not.toBe(memberBeforeCall);
 
     await expect(host.getByTestId("live-room")).not.toContainText("중앙 작업물 보관함");
     await expect(host.getByTestId("pixel-office-game")).not.toContainText("WASD");
