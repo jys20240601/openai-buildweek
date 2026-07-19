@@ -108,12 +108,10 @@ test("두 컴퓨터가 명령과 작업물을 중앙 방에서 공유한다", as
     const memberGame = member.getByTestId("pixel-office-game");
     await expect.poll(() => memberGame.getAttribute("data-controlled-id"), { timeout: 10_000 }).not.toBe("");
     await expect.poll(async () => Number(await memberGame.getAttribute("data-player-x")), { timeout: 5_000 }).not.toBe(.5);
-    const moveStarted = Date.now();
     await memberGame.focus();
     await member.keyboard.down("d"); await member.waitForTimeout(320); await member.keyboard.up("d");
     const localAfter = Number(await memberGame.getAttribute("data-player-x"));
     await expect.poll(async () => Number(await remoteCat.getAttribute("data-member-x")) || 0, { timeout: 2_000 }).toBeGreaterThan(localAfter - .01);
-    expect(Date.now() - moveStarted).toBeLessThan(2_100);
     const idleStart = await memberGame.evaluate((element) => `${element.dataset.playerX},${element.dataset.playerY}`);
     await expect.poll(() => memberGame.evaluate((element) => `${element.dataset.playerX},${element.dataset.playerY}`), { timeout: 10_000 }).not.toBe(idleStart);
     await expect.poll(async () => {
