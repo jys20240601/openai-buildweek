@@ -39,7 +39,7 @@ export function upsertGithubUserAndCreateSession(profile: GithubProfileInput) {
       avatar_url=excluded.avatar_url,updated_at=excluded.updated_at`)
       .run(randomUUID(),githubId,login,displayName,profile.avatarUrl,createdAt,createdAt);
     const row = db().prepare("SELECT * FROM users WHERE github_id=?").get(githubId) as Row;
-    const issued = issueCredential({ credentialClass:"browser",audience:"account",subjectUserId:asString(row.id),purpose:"web-session",scopes:["account.read"],createdAt,expiresAt,secretPrefix:"oas_" },db());
+    const issued = issueCredential({ credentialClass:"browser",audience:"account",subjectUserId:asString(row.id),purpose:"web-session",scopes:["account.read","credential.manage"],createdAt,expiresAt,secretPrefix:"oas_" },db());
     db().exec("COMMIT");
     return { user: userView(row), token:issued.secret, expiresAt };
   } catch (error) { try { db().exec("ROLLBACK"); } catch {} throw error; }
@@ -91,18 +91,20 @@ export function createTestUserSession(login:string,displayName:string){
     db().prepare(`INSERT INTO users(id,github_id,login,display_name,avatar_url,created_at,updated_at) VALUES(?,?,?,?,?,?,?)
       ON CONFLICT(github_id) DO UPDATE SET display_name=excluded.display_name,updated_at=excluded.updated_at`).run(id,githubId,login,displayName.slice(0,100)||login,"",now,now);
     const user=userView(db().prepare("SELECT * FROM users WHERE github_id=?").get(githubId) as Row);
-    const issued=issueCredential({credentialClass:"browser",audience:"account",subjectUserId:user.id,purpose:"web-session",scopes:["account.read"],createdAt:now,expiresAt,secretPrefix:"oas_"},db());
+    const issued=issueCredential({credentialClass:"browser",audience:"account",subjectUserId:user.id,purpose:"web-session",scopes:["account.read","credential.manage"],createdAt:now,expiresAt,secretPrefix:"oas_"},db());
     db().exec("COMMIT");return{user,token:issued.secret};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
 export function accountCredentials(request:Request,userId:string){
-  const token=cookieValue(request,SESSION_COOKIE)||(request.headers.get("authorization")||"").replace(/^Bearer\s+/i,"");
+  const token=cookieValue(request,SESSION_COOKIE);
   const current=credentialForSecret(token);
+  if(current?.credentialClass!=="browser"||current.subjectUserId!==userId||!current.scopes.includes("credential.manage"))throw new Error("FORBIDDEN");
   return listCredentials({subjectUserId:userId}).map((credential)=>({...credential,current:credential.id===current?.id}));
 }
 
-export function revokeAccountCredential(userId:string,credentialId:string,all=false){
+export function revokeAccountCredential(request:Request,userId:string,credentialId:string,all=false){
+  accountCredentials(request,userId);
   return all?revokeCredentials({subjectUserId:userId}):revokeCredential(credentialId,{subjectUserId:userId})?1:0;
 }
 

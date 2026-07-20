@@ -8,6 +8,7 @@ export const COLLAB_ACTIONS = [
   "artifact.submit",
   "artifact.review",
   "audit.read",
+  "credential.manage",
   "presence.write",
 ] as const;
 
@@ -25,7 +26,8 @@ export type CollabPrincipal = {
 const hostActions = new Set<CollabAction>(["membership.review", "membership.remove", "task.create", "artifact.review", "audit.read"]);
 
 export function authorizeAction(principal: CollabPrincipal, action: CollabAction) {
-  if (principal.membershipStatus !== "approved" || hostActions.has(action) && principal.role !== "host") {
+  if (principal.membershipStatus !== "approved" || hostActions.has(action) && principal.role !== "host" ||
+    action === "credential.manage" && principal.credentialClass !== "browser") {
     throw new Error("FORBIDDEN");
   }
   return principal;

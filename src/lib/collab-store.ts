@@ -48,6 +48,7 @@ const asString = (value: Value | undefined) => value == null ? "" : String(value
 const farFuture = "9999-12-31T23:59:59.999Z";
 const legacyMarker = () => `credential:${randomUUID()}`;
 const roomScopes = ["room.read","room.write"];
+const browserRoomScopes = [...roomScopes,"credential.manage"];
 const TERMINAL_TASK_STATES = new Set<TaskState>(["approved", "rejected", "cancelled"]);
 const MAX_ROOM_TASKS = 200;
 const MAX_TASK_DEPENDENCIES = 50;
@@ -195,7 +196,7 @@ export function createRoom(title: string, hostName: string) {
     db().prepare("INSERT INTO rooms(id,code,title,created_at) VALUES(?,?,?,?)").run(room.id,room.code,room.title,createdAt);
     db().prepare("INSERT INTO members(id,room_id,display_name,role,token_hash,last_seen_at,created_at) VALUES(?,?,?,?,?,?,?)")
       .run(member.id,room.id,member.displayName,member.role,legacyMarker(),createdAt,createdAt);
-    const issued=issueCredential({credentialClass:"browser",audience:`room:${room.id}`,roomId:room.id,memberId:member.id,purpose:"room-access",scopes:roomScopes,createdAt,expiresAt:farFuture,secretPrefix:"oc_"},db());
+    const issued=issueCredential({credentialClass:"browser",audience:`room:${room.id}`,roomId:room.id,memberId:member.id,purpose:"room-access",scopes:browserRoomScopes,createdAt,expiresAt:farFuture,secretPrefix:"oc_"},db());
     db().exec("COMMIT");
     return { room: { ...room, hostMemberId: member.id }, member, token:issued.secret };
   } catch (error) { try { db().exec("ROLLBACK"); } catch {} throw error; }
@@ -208,7 +209,7 @@ export function joinRoom(code: string, displayName: string, agentLabel?: string)
   db().exec("BEGIN IMMEDIATE");try{
     db().prepare("INSERT INTO members(id,room_id,display_name,role,token_hash,agent_label,last_seen_at,created_at) VALUES(?,?,?,?,?,?,?,?)")
       .run(member.id,asString(room.id),displayName,member.role,legacyMarker(),member.agentLabel,createdAt,createdAt);
-    const issued=issueCredential({credentialClass:"browser",audience:`room:${asString(room.id)}`,roomId:asString(room.id),memberId:member.id,purpose:"room-access",scopes:roomScopes,createdAt,expiresAt:farFuture,secretPrefix:"oc_"},db());
+    const issued=issueCredential({credentialClass:"browser",audience:`room:${asString(room.id)}`,roomId:asString(room.id),memberId:member.id,purpose:"room-access",scopes:browserRoomScopes,createdAt,expiresAt:farFuture,secretPrefix:"oc_"},db());
     db().exec("COMMIT");
     return { room: { id: asString(room.id), code: asString(room.code), title: asString(room.title), createdAt: asString(room.created_at) }, member, token:issued.secret };
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
@@ -242,7 +243,7 @@ export function joinPostRoom(postSlug: string, title: string, user: { id:string;
       db().prepare("INSERT INTO members(id,room_id,user_id,display_name,role,token_hash,agent_label,membership_status,last_seen_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
         .run(member.id,room.id,user.id,user.displayName,role,legacyMarker(),agentLabel||null,status,createdAt,createdAt);
     }
-    const issued=issueCredential({credentialClass:"browser",audience:`room:${asString(room.id)}`,subjectUserId:user.id,roomId:asString(room.id),memberId:asString(member.id),purpose:"room-access",scopes:roomScopes,createdAt,expiresAt:farFuture,secretPrefix:"oc_"},db());
+    const issued=issueCredential({credentialClass:"browser",audience:`room:${asString(room.id)}`,subjectUserId:user.id,roomId:asString(room.id),memberId:asString(member.id),purpose:"room-access",scopes:browserRoomScopes,createdAt,expiresAt:farFuture,secretPrefix:"oc_"},db());
     db().exec("COMMIT");
     const auth: RoomAuth = { memberId:asString(member.id),roomId:asString(room.id),code:asString(room.code),displayName:user.displayName,role,membershipStatus:"approved",credentialClass:"browser" };
     return { status, room: status === "approved" ? snapshot(auth) : { id:asString(room.id),code:asString(room.code),title:asString(room.title) }, member:{ id:asString(member.id),displayName:user.displayName,role,agentLabel:agentLabel || null }, token:issued.secret };
@@ -348,13 +349,13 @@ export function revokeRoomAgentToken(request:Request,auth?:RoomAuth){
 }
 
 export function roomCredentials(auth:RoomAuth,request?:Request){
-  authorizeAction(auth,"room.read");
+  authorizeAction(auth,"credential.manage");
   const header=request?.headers.get("authorization")||"",current=credentialForSecret(header.startsWith("Bearer ")?header.slice(7).trim():"");
   return listCredentials({roomId:auth.roomId,memberId:auth.memberId}).map((credential)=>({...credential,current:credential.id===current?.id}));
 }
 
 export function revokeRoomCredential(auth:RoomAuth,credentialId:string,all=false){
-  authorizeAction(auth,"room.read");
+  authorizeAction(auth,"credential.manage");
   const candidates=listCredentials({roomId:auth.roomId,memberId:auth.memberId}).filter((credential)=>!credential.revokedAt&&(all||credential.id===credentialId));
   if(!candidates.length)return 0;
   const revokedAt=isoNow();

@@ -111,6 +111,12 @@ async function mcpCall(client: APIRequestContext, token: string, name: string, a
   }, data: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } });
 }
 
+async function mcpTools(client: APIRequestContext, token: string) {
+  const response=await client.post("/api/mcp",{headers:{...auth(token),Accept:"application/json, text/event-stream","MCP-Protocol-Version":"2025-06-18"},data:{jsonrpc:"2.0",id:1,method:"tools/list",params:{}}});
+  expect(response).toBeOK();
+  return response.text();
+}
+
 test("credential classes bind expiry, audience, subject, purpose, and scope with hash-only storage", async ({}, testInfo) => {
   process.env.OPENCOLLAB_DB_PATH = testInfo.outputPath("credentials.sqlite");
   const modulePath = "../src/lib/" + "credential-store";
@@ -198,6 +204,8 @@ test("selected browser and room-agent revocation leaves sibling sessions valid w
       expect(two.status()).toBe(201);
       const firstAgent = String((await one.json()).token);
       const secondAgent = String((await two.json()).token);
+      expect(await mcpTools(host,firstAgent)).not.toContain("list_room_credentials");
+      expect(await mcpTools(host,firstAgent)).not.toContain("revoke_room_credential");
       const rest = await host.get(`/api/rooms/${fixture.code}/credentials`, { headers: auth(fixture.hostToken) });
       expect(rest).toBeOK();
       const roomCredentials = (await rest.json()).credentials as Array<CredentialMetadata>;
@@ -220,6 +228,11 @@ test("selected browser and room-agent revocation leaves sibling sessions valid w
     } finally {
       await Promise.all(fixture.clients.map((client) => client.dispose()));
     }
+    const accountAgentResponse=await second.post("/api/auth/agent-token");
+    expect(accountAgentResponse.status()).toBe(201);
+    const accountAgent=String((await accountAgentResponse.json()).token);
+    expect(await mcpTools(second,accountAgent)).not.toContain("list_account_credentials");
+    expect(await mcpTools(second,accountAgent)).not.toContain("revoke_account_credential");
     expect((await second.delete("/api/auth/credentials",{data:{all:true}})).status()).toBe(204);
     expect((await second.get("/api/auth/me")).status()).toBe(401);
   } finally {
