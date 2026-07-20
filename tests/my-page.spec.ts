@@ -19,7 +19,7 @@ test("로그인 사용자는 본인 포스팅과 승인 결과 요약만 본다"
 
     const page=await context.newPage();await page.goto("/me");
     await expect(page.getByRole("heading",{name:`${login}의 작업굴`})).toBeVisible();await expect(page.locator(".my-stats")).toContainText("승인 결과1");
-    const card=page.locator(".my-post").filter({hasText:ownTitle});await expect(card).toBeVisible();await expect(card).toContainText("승인 결과물 1개");await expect(card).toContainText("협업 완료");await expect(card).toContainText("★ 0");
+    const card=page.locator(".my-post").filter({hasText:ownTitle});await expect(card).toBeVisible();await expect(card).toContainText("승인 결과물 1개");await expect(card).toContainText("협업 진행");await expect(card).not.toContainText("협업 완료");await expect(card).toContainText("★ 0");
     await expect(card.getByRole("link",{name:"게시물 보기"})).toHaveAttribute("href",`/posts/${slug}`);await expect(page.getByText(otherTitle)).toHaveCount(0);
     await expect(page.locator(".auth-profile")).toHaveAttribute("href","/me");expect(await page.locator("body").innerText()).not.toMatch(/(?:oc|oca|ocu|oas)_[A-Za-z0-9_-]{20,}/);
   }finally{await context.close();await other.close();}
