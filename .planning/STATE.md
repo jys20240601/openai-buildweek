@@ -5,15 +5,15 @@ milestone_name: milestone
 current_phase: 2
 current_phase_name: Durable Event, Replay, and Trigger Engine
 status: executing
-stopped_at: Completed 02-06-PLAN.md
+stopped_at: Completed 02-07-PLAN.md
 last_updated: "2026-07-20T15:17:01.494Z"
 last_activity: 2026-07-20
-last_activity_desc: Collaboration write receipt parity completed
+last_activity_desc: Durable replay acknowledgement and browser repair completed
 progress:
   total_phases: 6
   completed_phases: 1
   total_plans: 18
-  completed_plans: 11
+  completed_plans: 12
 ---
 
 # Project State
@@ -28,11 +28,11 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 ## Current Position
 
 Phase: 2 — Durable Event, Replay, and Trigger Engine
-Plan: 6 of 12 complete
-Status: Executing — ready for Plan 07
-Last activity: 2026-07-20 — Collaboration write receipt parity completed
+Plan: 7 of 12 complete
+Status: Executing — ready for Plan 08
+Last activity: 2026-07-20 — Durable replay acknowledgement and browser repair completed
 
-Progress: [██████░░░░] 61%
+Progress: [███████░░░] 67%
 
 ## Performance Metrics
 
@@ -71,6 +71,7 @@ Progress: [██████░░░░] 61%
 | Phase 2 P4 | 12min | 2 tasks | 4 files |
 | Phase 2 P5 | 10min | 3 tasks | 7 files |
 | Phase 2 P6 | 18min | 3 tasks | 9 files |
+| Phase 2 P7 | 35min | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -100,6 +101,7 @@ Recent decisions affecting current work:
 - [Phase 01]: Bound task, credential, and audit histories inside their owning panels so adversarial volume cannot displace trusted state or controls.
 - [Phase 01]: Select canonical categories before board fixture lookup so fully parallel pagination cannot hide the target projection.
 - [Phase 02]: Launch recovery is bounded by launch expiry and anchored to same-launch secret-free receipts. — Allows a new recovery command after a lost replacement response without letting an expired or unrelated launch rotate authority.
+- [Phase 02]: Durable replay accepts only contiguous sequences and repairs gaps from one canonical snapshot; acknowledgements remain credential-bound and monotonic.
 
 ### Pending Todos
 
@@ -124,5 +126,5 @@ Items acknowledged and carried forward from previous milestone close:
 ## Session Continuity
 
 Last session: 2026-07-20T15:03:09.667Z
-Stopped at: Completed 02-03-PLAN.md
+Stopped at: Completed 02-07-PLAN.md
 Resume file: None
