@@ -1,0 +1,109 @@
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { database } from "@/lib/db";
+
+type Value=string|number|bigint|Uint8Array|null;
+type Row=Record<string,Value>;
+type Scalar=string|number|boolean|null;
+
+export const ROOM_EVENT_TYPES=[
+  "room.created","membership.requested","membership.approved","membership.rejected","membership.removed",
+  "credential.issued","credential.consumed","credential.revoked","message.created","task.created","task.transitioned",
+  "artifact.submitted","artifact.reviewed",
+] as const;
+export type RoomEventType=typeof ROOM_EVENT_TYPES[number];
+
+const payloadKeys:Record<RoomEventType,readonly string[]>={
+  "room.created":["postLinked"],
+  "membership.requested":["role","status"],
+  "membership.approved":["role","status"],
+  "membership.rejected":["role","status"],
+  "membership.removed":["role","status"],
+  "credential.issued":["credentialClass","purpose","expiresAt"],
+  "credential.consumed":["credentialClass","purpose"],
+  "credential.revoked":["credentialClass","purpose"],
+  "message.created":["bodyLength"],
+  "task.created":["status","version","ownerMemberId","dependencyCount","requiredWeight"],
+  "task.transitioned":["fromState","toState","version"],
+  "artifact.submitted":["taskId","mediaType","byteSize","version","status"],
+  "artifact.reviewed":["status","version"],
+};
+
+export type RoomEvent={
+  id:string;roomId:string;sequence:number;type:RoomEventType;actorMemberId:string|null;targetType:string;targetId:string;
+  targetMemberId:string|null;causeEventId:string|null;correlationId:string|null;commandId:string|null;auditEventId:string|null;
+  payload:Record<string,Scalar>;createdAt:string;
+};
+export type AppendRoomEventInput={
+  roomId:string;type:RoomEventType;actorMemberId?:string;targetType:string;targetId:string;targetMemberId?:string;
+  causeEventId?:string;correlationId?:string;commandId?:string;auditEventId?:string;payload?:Record<string,unknown>;createdAt?:string;
+};
+
+function cleanText(value:unknown,max:number){
+  if(typeof value!=="string")throw new Error("INVALID_EVENT_PAYLOAD");
+  const text=value.normalize("NFC");
+  if([...text].length>max||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text))throw new Error("INVALID_EVENT_PAYLOAD");
+  return text;
+}
+
+function safePayload(type:RoomEventType,input:Record<string,unknown>={}){
+  const allowed=new Set(payloadKeys[type]),output:Record<string,Scalar>={};
+  for(const [key,value] of Object.entries(input)){
+    if(!allowed.has(key))throw new Error("INVALID_EVENT_PAYLOAD");
+    if(key==="postLinked"&&typeof value==="boolean")output[key]=value;
+    else if(["bodyLength","version","dependencyCount","requiredWeight","byteSize"].includes(key)&&typeof value==="number"&&Number.isSafeInteger(value)&&value>=0)output[key]=value;
+    else if(!["postLinked","bodyLength","version","dependencyCount","requiredWeight","byteSize"].includes(key)&&typeof value==="string")output[key]=cleanText(value,500);
+    else if(value===null)output[key]=null;
+    else throw new Error("INVALID_EVENT_PAYLOAD");
+  }
+  const json=JSON.stringify(output);
+  if(Buffer.byteLength(json,"utf8")>4096)throw new Error("INVALID_EVENT_PAYLOAD");
+  return {output,json};
+}
+
+const text=(value:Value|undefined)=>value==null?"":String(value);
+function view(row:Row):RoomEvent{
+  return {
+    id:text(row.id),roomId:text(row.room_id),sequence:Number(row.sequence),type:text(row.event_type) as RoomEventType,
+    actorMemberId:text(row.actor_member_id)||null,targetType:text(row.target_type),targetId:text(row.target_id),
+    targetMemberId:text(row.target_member_id)||null,causeEventId:text(row.cause_event_id)||null,
+    correlationId:text(row.correlation_id)||null,commandId:text(row.command_id)||null,auditEventId:text(row.audit_event_id)||null,
+    payload:JSON.parse(text(row.payload_json)) as Record<string,Scalar>,createdAt:text(row.created_at),
+  };
+}
+
+export function appendRoomEvent(connection:DatabaseSync,input:AppendRoomEventInput){
+  if(!connection.isTransaction)throw new Error("ROOM_EVENT_TRANSACTION_REQUIRED");
+  if(!ROOM_EVENT_TYPES.includes(input.type)||!input.roomId||!input.targetType||!input.targetId)throw new Error("INVALID_EVENT");
+  const {output,json}=safePayload(input.type,input.payload);
+  const allocated=connection.prepare("UPDATE rooms SET event_sequence=event_sequence+1 WHERE id=? RETURNING event_sequence").get(input.roomId) as Row|undefined;
+  if(!allocated)throw new Error("ROOM_NOT_FOUND");
+  const event:RoomEvent={
+    id:randomUUID(),roomId:input.roomId,sequence:Number(allocated.event_sequence),type:input.type,
+    actorMemberId:input.actorMemberId||null,targetType:cleanText(input.targetType,80),targetId:cleanText(input.targetId,200),
+    targetMemberId:input.targetMemberId||null,causeEventId:input.causeEventId||null,correlationId:input.correlationId||null,
+    commandId:input.commandId||null,auditEventId:input.auditEventId||null,payload:output,createdAt:input.createdAt||new Date().toISOString(),
+  };
+  for(const value of [event.actorMemberId,event.targetMemberId,event.causeEventId,event.correlationId,event.commandId,event.auditEventId])if(value!==null)cleanText(value,200);
+  connection.prepare(`INSERT INTO room_events(id,room_id,sequence,event_type,actor_member_id,target_type,target_id,target_member_id,cause_event_id,correlation_id,command_id,audit_event_id,payload_json,created_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(event.id,event.roomId,event.sequence,event.type,event.actorMemberId,event.targetType,event.targetId,event.targetMemberId,event.causeEventId,event.correlationId,event.commandId,event.auditEventId,json,event.createdAt);
+  return event;
+}
+
+export function listRoomEvents(roomId:string,input:{after?:number;limit?:number}={},connection:DatabaseSync=database()){
+  const after=input.after??0,limit=input.limit??100;
+  if(!Number.isSafeInteger(after)||after<0||!Number.isSafeInteger(limit)||limit<1||limit>200)throw new Error("INVALID_INPUT");
+  const rows=connection.prepare("SELECT * FROM room_events WHERE room_id=? AND sequence>? ORDER BY sequence LIMIT ?").all(roomId,after,limit+1) as Row[];
+  const latest=connection.prepare("SELECT event_sequence FROM rooms WHERE id=?").get(roomId) as Row|undefined;
+  return {events:rows.slice(0,limit).map(view),latestSequence:Number(latest?.event_sequence||0),hasMore:rows.length>limit};
+}
+
+type Listener=(event:RoomEvent)=>void;
+const listeners=new Map<string,Set<Listener>>();
+export function notifyCommittedRoomEvents(events:RoomEvent|RoomEvent[]){
+  for(const event of Array.isArray(events)?events:[events])for(const listener of listeners.get(event.roomId)||[])try{listener(event);}catch{}
+}
+export function subscribeCommittedRoomEvents(roomId:string,listener:Listener){
+  const room=listeners.get(roomId)||new Set<Listener>();room.add(listener);listeners.set(roomId,room);
+  return ()=>{room.delete(listener);if(!room.size)listeners.delete(roomId);};
+}

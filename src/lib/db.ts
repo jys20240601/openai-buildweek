@@ -269,6 +269,60 @@ const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 8,
+    name: "durable-ordered-room-events",
+    up(database) {
+      addColumn(database, "rooms", "event_sequence", "INTEGER NOT NULL DEFAULT 0");
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS room_events(
+          id TEXT PRIMARY KEY,
+          room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+          sequence INTEGER NOT NULL,
+          event_type TEXT NOT NULL,
+          actor_member_id TEXT,
+          target_type TEXT NOT NULL,
+          target_id TEXT NOT NULL,
+          target_member_id TEXT,
+          cause_event_id TEXT,
+          correlation_id TEXT,
+          command_id TEXT,
+          audit_event_id TEXT,
+          payload_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          UNIQUE(room_id,sequence));
+        CREATE TABLE IF NOT EXISTS command_receipts(
+          id TEXT PRIMARY KEY,
+          scope_type TEXT NOT NULL CHECK(scope_type IN('account','room')),
+          scope_id TEXT NOT NULL,
+          actor_scope TEXT NOT NULL,
+          capability TEXT NOT NULL,
+          command_id TEXT NOT NULL,
+          fingerprint TEXT NOT NULL,
+          result_json TEXT NOT NULL,
+          event_start_sequence INTEGER,
+          event_end_sequence INTEGER,
+          created_at TEXT NOT NULL,
+          UNIQUE(scope_type,scope_id,actor_scope,capability,command_id));
+        CREATE INDEX IF NOT EXISTS idx_room_events_range ON room_events(room_id,sequence);
+        CREATE INDEX IF NOT EXISTS idx_room_events_target ON room_events(room_id,target_type,target_id,sequence);
+        CREATE INDEX IF NOT EXISTS idx_command_receipts_scope ON command_receipts(scope_type,scope_id,created_at,id);
+        CREATE TRIGGER IF NOT EXISTS room_events_no_update BEFORE UPDATE ON room_events
+          BEGIN SELECT RAISE(ABORT,'ROOM_EVENT_APPEND_ONLY'); END;
+        CREATE TRIGGER IF NOT EXISTS room_events_no_delete BEFORE DELETE ON room_events
+          BEGIN SELECT RAISE(ABORT,'ROOM_EVENT_APPEND_ONLY'); END;
+        CREATE TRIGGER IF NOT EXISTS command_receipts_no_update BEFORE UPDATE ON command_receipts
+          BEGIN SELECT RAISE(ABORT,'COMMAND_RECEIPT_APPEND_ONLY'); END;
+        CREATE TRIGGER IF NOT EXISTS command_receipts_no_delete BEFORE DELETE ON command_receipts
+          BEGIN SELECT RAISE(ABORT,'COMMAND_RECEIPT_APPEND_ONLY'); END;
+      `);
+      addColumn(database,"tasks","command_receipt_id","TEXT");
+      addColumn(database,"task_transition_commands","command_receipt_id","TEXT");
+      addColumn(database,"mention_assignment_commands","command_receipt_id","TEXT");
+      addColumn(database,"artifacts","command_receipt_id","TEXT");
+      addColumn(database,"artifact_review_commands","command_receipt_id","TEXT");
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync) {

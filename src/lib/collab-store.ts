@@ -6,6 +6,8 @@ import { appendAuditEvent } from "@/lib/audit-store";
 import { deriveCollaborationProjection,type CollaborationProjection } from "@/lib/collab-projection";
 import { authenticateCredential, consumeCredential, credentialForSecret, issueCredential, listCredentials, revokeCredential, revokeCredentialBySecret, revokeCredentials } from "@/lib/credential-store";
 import { database } from "@/lib/db";
+import { appendRoomEvent,notifyCommittedRoomEvents,type AppendRoomEventInput,type RoomEvent } from "@/lib/room-event-store";
+import { commandFingerprint,findCommandReceipt,storeCommandReceipt,type CommandReceipt } from "@/lib/command-receipt-store";
 
 type Value = string | number | bigint | Uint8Array | null;
 type Row = Record<string, Value>;
@@ -57,6 +59,10 @@ const MAX_TASK_DEPENDENCIES = 50;
 
 // ponytail: DatabaseSync fits the <50-seat LAN MVP; switch to async Postgres before public scale.
 const db = database;
+const roomEvent=(input:AppendRoomEventInput)=>appendRoomEvent(db(),input);
+function commitRoomEvents(events:RoomEvent|RoomEvent[]){db().exec("COMMIT");notifyCommittedRoomEvents(events);}
+const receiptKey=(auth:RoomAuth,capability:string,commandId:string)=>({scopeType:"room" as const,scopeId:auth.roomId,actorScope:`member:${auth.memberId}:credential:${auth.credentialId||auth.credentialClass}`,capability,commandId});
+const receiptView=(receipt:CommandReceipt)=>({id:receipt.id,eventStartSequence:receipt.eventStartSequence,eventEndSequence:receipt.eventEndSequence});
 
 function committedRead<T>(read:()=>T) {
   const connection=db();
@@ -200,7 +206,8 @@ export function createRoom(title: string, hostName: string) {
     db().prepare("INSERT INTO members(id,room_id,display_name,role,token_hash,last_seen_at,created_at) VALUES(?,?,?,?,?,?,?)")
       .run(member.id,room.id,member.displayName,member.role,legacyMarker(),createdAt,createdAt);
     const issued=issueCredential({credentialClass:"browser",audience:`room:${room.id}`,roomId:room.id,memberId:member.id,purpose:"room-access",scopes:browserRoomScopes,createdAt,expiresAt:farFuture,secretPrefix:"oc_"},db());
-    db().exec("COMMIT");
+    const event=roomEvent({roomId:room.id,type:"room.created",actorMemberId:member.id,targetType:"room",targetId:room.id,payload:{postLinked:false},createdAt});
+    commitRoomEvents(event);
     return { room: { ...room, hostMemberId: member.id }, member, token:issued.secret };
   } catch (error) { try { db().exec("ROLLBACK"); } catch {} throw error; }
 }
@@ -213,18 +220,24 @@ export function joinRoom(code: string, displayName: string, agentLabel?: string)
     db().prepare("INSERT INTO members(id,room_id,display_name,role,token_hash,agent_label,last_seen_at,created_at) VALUES(?,?,?,?,?,?,?,?)")
       .run(member.id,asString(room.id),displayName,member.role,legacyMarker(),member.agentLabel,createdAt,createdAt);
     const issued=issueCredential({credentialClass:"browser",audience:`room:${asString(room.id)}`,roomId:asString(room.id),memberId:member.id,purpose:"room-access",scopes:browserRoomScopes,createdAt,expiresAt:farFuture,secretPrefix:"oc_"},db());
-    db().exec("COMMIT");
+    const events=[
+      roomEvent({roomId:asString(room.id),type:"membership.approved",actorMemberId:member.id,targetType:"member",targetId:member.id,targetMemberId:member.id,payload:{role:"member",status:"approved"},createdAt}),
+      roomEvent({roomId:asString(room.id),type:"credential.issued",actorMemberId:member.id,targetType:"credential",targetId:issued.credential.id,targetMemberId:member.id,payload:{credentialClass:"browser",purpose:"room-access",expiresAt:farFuture},createdAt}),
+    ];
+    commitRoomEvents(events);
     return { room: { id: asString(room.id), code: asString(room.code), title: asString(room.title), createdAt: asString(room.created_at) }, member, token:issued.secret };
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
-export function joinPostRoom(postSlug: string, title: string, user: { id:string; displayName:string }, agentLabel?: string, ownerUserId?: string) {
+export function joinPostRoom(postSlug: string, title: string, user: { id:string; displayName:string }, agentLabel?: string, ownerUserId?: string,commandId:string=randomUUID()) {
   const createdAt = isoNow();
-  let room: Row | undefined, member: Row | undefined;
+  const normalizedCommand=normalizedText(commandId,400),fingerprint=commandFingerprint({postSlug,userId:user.id,displayName:user.displayName,agentLabel:agentLabel||null,ownerUserId:ownerUserId||null});
+  let room: Row | undefined, member: Row | undefined,roomCreated=false,membershipChanged=false;
   db().exec("BEGIN IMMEDIATE");
   try {
     room = db().prepare("SELECT * FROM rooms WHERE post_slug=?").get(postSlug) as Row | undefined;
     if (!room) {
+      roomCreated=true;
       room = { id:randomUUID(), code:roomCode(), title, post_slug:postSlug, owner_user_id:ownerUserId || null, created_at:createdAt };
       db().prepare("INSERT INTO rooms(id,code,title,post_slug,owner_user_id,created_at) VALUES(?,?,?,?,?,?)")
         .run(room.id,room.code,room.title,room.post_slug,room.owner_user_id,room.created_at);
@@ -233,23 +246,39 @@ export function joinPostRoom(postSlug: string, title: string, user: { id:string;
       db().prepare("UPDATE members SET role='member',membership_status='pending' WHERE room_id=? AND role='host'").run(room.id);
       room.owner_user_id=ownerUserId;
     }
+    const sharedKey={scopeType:"account" as const,scopeId:user.id,actorScope:`account:${user.id}`,capability:"membership.join",commandId:normalizedCommand};
+    const replay=findCommandReceipt(db(),sharedKey,fingerprint);
+    if(replay){
+      const recorded=db().prepare("SELECT * FROM members WHERE id=? AND room_id=?").get(String(replay.result.memberId||""),room.id) as Row|undefined;
+      if(!recorded)throw new Error("COMMAND_RECEIPT_CORRUPT");const replayStatus=asString(recorded.membership_status),replayRole=asString(recorded.role) as RoomAuth["role"];
+      db().exec("COMMIT");const replayAuth:RoomAuth={memberId:asString(recorded.id),roomId:asString(room.id),code:asString(room.code),displayName:asString(recorded.display_name),role:replayRole,membershipStatus:"approved",credentialClass:"browser",credentialId:String(replay.result.credentialId||"")};
+      return{status:replayStatus,room:replayStatus==="approved"?snapshot(replayAuth):{id:asString(room.id),code:asString(room.code),title:asString(room.title)},member:{id:asString(recorded.id),displayName:asString(recorded.display_name),role:replayRole,agentLabel:asString(recorded.agent_label)||null},credentialId:String(replay.result.credentialId),replayed:true,receipt:receiptView(replay)};
+    }
     member = db().prepare("SELECT * FROM members WHERE room_id=? AND user_id=?").get(room.id,user.id) as Row|undefined;
+    const previousStatus=asString(member?.membership_status),previousRole=asString(member?.role);
     const isOwner=!!room.owner_user_id && asString(room.owner_user_id)===user.id;
     const hasHost=!!db().prepare("SELECT 1 FROM members WHERE room_id=? AND role='host' AND membership_status='approved'").get(room.id);
     const role:RoomAuth["role"]=isOwner||(!room.owner_user_id&&!hasHost)?"host":member?.role==="host"?"host":"member";
     const status=role==="host"?"approved":member?.membership_status==="approved"?"approved":"pending";
     if(member){
+      membershipChanged=previousStatus!==status||previousRole!==role;
       db().prepare("UPDATE members SET display_name=?,role=?,agent_label=?,membership_status=?,last_seen_at=? WHERE id=?")
         .run(user.displayName,role,agentLabel||null,status,createdAt,member.id);
     }else{
+      membershipChanged=true;
       member={id:randomUUID()};
       db().prepare("INSERT INTO members(id,room_id,user_id,display_name,role,token_hash,agent_label,membership_status,last_seen_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
         .run(member.id,room.id,user.id,user.displayName,role,legacyMarker(),agentLabel||null,status,createdAt,createdAt);
     }
     const issued=issueCredential({credentialClass:"browser",audience:`room:${asString(room.id)}`,subjectUserId:user.id,roomId:asString(room.id),memberId:asString(member.id),purpose:"room-access",scopes:browserRoomScopes,createdAt,expiresAt:farFuture,secretPrefix:"oc_"},db());
-    db().exec("COMMIT");
-    const auth: RoomAuth = { memberId:asString(member.id),roomId:asString(room.id),code:asString(room.code),displayName:user.displayName,role,membershipStatus:"approved",credentialClass:"browser" };
-    return { status, room: status === "approved" ? snapshot(auth) : { id:asString(room.id),code:asString(room.code),title:asString(room.title) }, member:{ id:asString(member.id),displayName:user.displayName,role,agentLabel:agentLabel || null }, token:issued.secret };
+    const events:RoomEvent[]=[];
+    if(roomCreated)events.push(roomEvent({roomId:asString(room.id),type:"room.created",actorMemberId:asString(member.id),targetType:"room",targetId:asString(room.id),payload:{postLinked:true},createdAt}));
+    if(membershipChanged)events.push(roomEvent({roomId:asString(room.id),type:status==="approved"?"membership.approved":"membership.requested",actorMemberId:asString(member.id),targetType:"member",targetId:asString(member.id),targetMemberId:asString(member.id),payload:{role,status},createdAt}));
+    events.push(roomEvent({roomId:asString(room.id),type:"credential.issued",actorMemberId:asString(member.id),targetType:"credential",targetId:issued.credential.id,targetMemberId:asString(member.id),payload:{credentialClass:"browser",purpose:"room-access",expiresAt:farFuture},createdAt}));
+    const receipt=storeCommandReceipt(db(),sharedKey,fingerprint,{memberId:asString(member.id),credentialId:issued.credential.id,status,role},{start:events[0].sequence,end:events.at(-1)!.sequence},createdAt);
+    commitRoomEvents(events);
+    const auth: RoomAuth = { memberId:asString(member.id),roomId:asString(room.id),code:asString(room.code),displayName:user.displayName,role,membershipStatus:"approved",credentialClass:"browser",credentialId:issued.credential.id };
+    return { status, room: status === "approved" ? snapshot(auth) : { id:asString(room.id),code:asString(room.code),title:asString(room.title) }, member:{ id:asString(member.id),displayName:user.displayName,role,agentLabel:agentLabel || null }, token:issued.secret,credentialId:issued.credential.id,replayed:false,receipt:receiptView(receipt) };
   } catch (error) { try { db().exec("ROLLBACK"); } catch {} throw error; }
 }
 
@@ -262,25 +291,30 @@ export function postMembershipStatus(postSlug: string, token: string) {
   if (!member) return undefined;
   const status = asString(member.membership_status);
   if (status !== "approved") return { status, requestId:asString(member.id) };
-  const auth: RoomAuth = { memberId:asString(member.id),roomId:asString(member.room_id),code:asString(member.code),displayName:asString(member.display_name),role:asString(member.role) as RoomAuth["role"],membershipStatus:"approved",credentialClass:"browser" };
+  const auth: RoomAuth = { memberId:asString(member.id),roomId:asString(member.room_id),code:asString(member.code),displayName:asString(member.display_name),role:asString(member.role) as RoomAuth["role"],membershipStatus:"approved",credentialClass:"browser",credentialId:credential.id };
   return { status, room:snapshot(auth) };
 }
 
-export function reviewMembership(auth: RoomAuth, memberId: string, decision: "approved"|"rejected") {
+export function reviewMembership(auth: RoomAuth, memberId: string, decision: "approved"|"rejected",commandId=`membership:${memberId}:${decision}`) {
   authorizeAction(auth,"membership.review");
+  const normalizedCommand=normalizedText(commandId,400),fingerprint=commandFingerprint({memberId,decision}),key=receiptKey(auth,"membership.review",normalizedCommand);
   db().exec("BEGIN IMMEDIATE");
   try {
     const member = db().prepare("SELECT id,membership_status,removed_at FROM members WHERE id=? AND room_id=? AND role='member'").get(memberId,auth.roomId) as Row|undefined;
     if (!member) { db().exec("ROLLBACK"); return undefined; }
+    const shared=findCommandReceipt(db(),key,fingerprint);
+    if(shared){db().exec("COMMIT");return{id:memberId,status:String(shared.result.status),replayed:true,receipt:receiptView(shared)};}
     if(member.removed_at)throw new Error("CONFLICT");
     const current=asString(member.membership_status);
     if(current===decision){db().exec("COMMIT");return {id:memberId,status:decision,replayed:true};}
     if(current!=="pending")throw new Error("CONFLICT");
     const decidedAt=isoNow();
     db().prepare("UPDATE members SET membership_status=?,last_seen_at=? WHERE id=? AND membership_status='pending'").run(decision,decidedAt,memberId);
-    auditEvent(auth,{capability:"membership.review",targetType:"member",targetId:memberId,action:`membership.${decision}`,before:{membershipStatus:current},after:{membershipStatus:decision},requestId:`membership:${memberId}:${decision}`,createdAt:decidedAt});
-    db().exec("COMMIT");
-    return { id:memberId,status:decision,replayed:false };
+    const audit=auditEvent(auth,{capability:"membership.review",targetType:"member",targetId:memberId,action:`membership.${decision}`,before:{membershipStatus:current},after:{membershipStatus:decision},requestId:`membership:${memberId}:${decision}`,createdAt:decidedAt});
+    const event=roomEvent({roomId:auth.roomId,type:decision==="approved"?"membership.approved":"membership.rejected",actorMemberId:auth.memberId,targetType:"member",targetId:memberId,targetMemberId:memberId,auditEventId:audit.id,correlationId:`membership:${memberId}`,payload:{role:"member",status:decision},createdAt:decidedAt});
+    const receipt=storeCommandReceipt(db(),key,fingerprint,{memberId,status:decision},{start:event.sequence,end:event.sequence},decidedAt);
+    commitRoomEvents(event);
+    return { id:memberId,status:decision,replayed:false,receipt:receiptView(receipt) };
   } catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
@@ -297,28 +331,46 @@ export function authenticate(request: Request, expectedCode?: string): RoomAuth 
     FROM members m JOIN rooms r ON r.id=m.room_id WHERE m.id=? AND m.room_id=? AND m.membership_status='approved' AND m.removed_at IS NULL`)
     .get(credential.memberId,credential.roomId) as Row | undefined;
   if (!member || (expectedCode && member.code !== expectedCode)) return undefined;
-  return { memberId:asString(member.member_id),roomId:asString(member.room_id),code:asString(member.code),displayName:asString(member.display_name),role:asString(member.role) as RoomAuth["role"],membershipStatus:"approved",credentialClass:credential.credentialClass as RoomAuth["credentialClass"] };
+  return { memberId:asString(member.member_id),roomId:asString(member.room_id),code:asString(member.code),displayName:asString(member.display_name),role:asString(member.role) as RoomAuth["role"],membershipStatus:"approved",credentialClass:credential.credentialClass as RoomAuth["credentialClass"],credentialId:credential.id };
 }
 
-export function issueRoomAgentToken(auth:RoomAuth){
+export function issueRoomAgentToken(auth:RoomAuth,commandId:string=randomUUID(),replaceCredentialId?:string){
   authorizeAction(auth,"room.read");
+  const normalizedCommand=normalizedText(commandId,400),replacement=replaceCredentialId?normalizedText(replaceCredentialId,200):null;
+  const fingerprint=commandFingerprint({credentialClass:"room-agent",purpose:"resident-agent",replaceCredentialId:replacement}),key=receiptKey(auth,"credential.issue",normalizedCommand);
   const createdAt=isoNow(),expiresAt=new Date(Date.now()+15*60_000).toISOString();
   db().exec("BEGIN IMMEDIATE");try{
+    const replay=findCommandReceipt(db(),key,fingerprint);
+    if(replay){db().exec("COMMIT");return{credentialId:String(replay.result.credentialId),expiresAt:String(replay.result.expiresAt),replayed:true,receipt:receiptView(replay)};}
+    const events:RoomEvent[]=[];
+    if(replacement){
+      const prior=listCredentials({roomId:auth.roomId,memberId:auth.memberId},db()).find(item=>item.id===replacement&&!item.revokedAt&&item.credentialClass==="room-agent");
+      if(!prior||!revokeCredential(prior.id,{roomId:auth.roomId,memberId:auth.memberId},createdAt,db()))throw new Error("INVALID_CREDENTIAL");
+      const revokedAudit=auditEvent(auth,{capability:"credential.revoke",targetType:"credential",targetId:prior.id,action:"credential.revoked",before:{status:"active",credentialClass:prior.credentialClass},after:{status:"revoked",revoked:true},requestId:`credential-replace:${prior.id}:${normalizedCommand}`,createdAt});
+      events.push(roomEvent({roomId:auth.roomId,type:"credential.revoked",actorMemberId:auth.memberId,targetType:"credential",targetId:prior.id,targetMemberId:auth.memberId,auditEventId:revokedAudit.id,payload:{credentialClass:prior.credentialClass,purpose:prior.purpose},createdAt}));
+    }
     const actor=db().prepare("SELECT user_id FROM members WHERE id=? AND room_id=?").get(auth.memberId,auth.roomId) as Row|undefined;
     const issued=issueCredential({credentialClass:"room-agent",audience:`room:${auth.roomId}`,subjectUserId:asString(actor?.user_id)||undefined,roomId:auth.roomId,memberId:auth.memberId,purpose:"resident-agent",scopes:roomScopes,createdAt,expiresAt,secretPrefix:"oca_"},db());
-    auditEvent(auth,{capability:"credential.issue",targetType:"credential",targetId:issued.credential.id,action:"credential.issued",after:{credentialClass:"room-agent",purpose:"resident-agent",expiresAt},requestId:`credential-issue:${issued.credential.id}`,createdAt});
-    db().exec("COMMIT");return {token:issued.secret,credentialId:issued.credential.id,expiresAt};
+    const audit=auditEvent(auth,{capability:"credential.issue",targetType:"credential",targetId:issued.credential.id,action:"credential.issued",after:{credentialClass:"room-agent",purpose:"resident-agent",expiresAt},requestId:`credential-issue:${issued.credential.id}`,createdAt});
+    events.push(roomEvent({roomId:auth.roomId,type:"credential.issued",actorMemberId:auth.memberId,targetType:"credential",targetId:issued.credential.id,targetMemberId:auth.memberId,auditEventId:audit.id,payload:{credentialClass:"room-agent",purpose:"resident-agent",expiresAt},createdAt}));
+    const receipt=storeCommandReceipt(db(),key,fingerprint,{credentialId:issued.credential.id,expiresAt,replacedCredentialId:replacement},{start:events[0].sequence,end:events.at(-1)!.sequence},createdAt);
+    commitRoomEvents(events);return {token:issued.secret,credentialId:issued.credential.id,expiresAt,replayed:false,receipt:receiptView(receipt)};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
-export function issueRoomAgentLaunch(auth:RoomAuth){
+export function issueRoomAgentLaunch(auth:RoomAuth,commandId:string=randomUUID()){
   authorizeAction(auth,"room.read");
+  const normalizedCommand=normalizedText(commandId,400),fingerprint=commandFingerprint({credentialClass:"launch",purpose:"resident-agent-launch"}),key=receiptKey(auth,"credential.issue-launch",normalizedCommand);
   const createdAt=isoNow(),expiresAt=new Date(Date.now()+2*60_000).toISOString();
   db().exec("BEGIN IMMEDIATE");try{
+    const replay=findCommandReceipt(db(),key,fingerprint);
+    if(replay){db().exec("COMMIT");return{credentialId:String(replay.result.credentialId),expiresAt:String(replay.result.expiresAt),replayed:true,receipt:receiptView(replay)};}
     const actor=db().prepare("SELECT user_id FROM members WHERE id=? AND room_id=?").get(auth.memberId,auth.roomId) as Row|undefined;
     const issued=issueCredential({credentialClass:"launch",audience:`room:${auth.roomId}`,subjectUserId:asString(actor?.user_id)||undefined,roomId:auth.roomId,memberId:auth.memberId,purpose:"resident-agent-launch",scopes:["launch.exchange"],createdAt,expiresAt,secretPrefix:"ocl_"},db());
-    auditEvent(auth,{capability:"credential.issue",targetType:"credential",targetId:issued.credential.id,action:"credential.issued",after:{credentialClass:"launch",purpose:"resident-agent-launch",expiresAt},requestId:`credential-issue:${issued.credential.id}`,createdAt});
-    db().exec("COMMIT");return {launchCode:issued.secret,credentialId:issued.credential.id,expiresAt};
+    const audit=auditEvent(auth,{capability:"credential.issue",targetType:"credential",targetId:issued.credential.id,action:"credential.issued",after:{credentialClass:"launch",purpose:"resident-agent-launch",expiresAt},requestId:`credential-issue:${issued.credential.id}`,createdAt});
+    const event=roomEvent({roomId:auth.roomId,type:"credential.issued",actorMemberId:auth.memberId,targetType:"credential",targetId:issued.credential.id,targetMemberId:auth.memberId,auditEventId:audit.id,payload:{credentialClass:"launch",purpose:"resident-agent-launch",expiresAt},createdAt});
+    const receipt=storeCommandReceipt(db(),key,fingerprint,{credentialId:issued.credential.id,expiresAt},{start:event.sequence,end:event.sequence},createdAt);
+    commitRoomEvents(event);return {launchCode:issued.secret,credentialId:issued.credential.id,expiresAt,replayed:false,receipt:receiptView(receipt)};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
@@ -332,9 +384,13 @@ export function exchangeRoomAgentLaunch(launchCode:string){
     const consumed=member?consumeCredential(launchCode,{credentialClass:"launch",audience:`room:${metadata.roomId}`,roomId:metadata.roomId,memberId:metadata.memberId,purpose:"resident-agent-launch",scopes:["launch.exchange"]},now,db()):undefined;
     if(!consumed){db().exec("ROLLBACK");return undefined;}
     const issued=issueCredential({credentialClass:"room-agent",audience:`room:${metadata.roomId}`,subjectUserId:metadata.subjectUserId||undefined,roomId:metadata.roomId,memberId:metadata.memberId,purpose:"resident-agent",scopes:roomScopes,createdAt:now,expiresAt,secretPrefix:"oca_"},db());
-    appendAuditEvent(db(),{roomId:metadata.roomId,actorMemberId:metadata.memberId,actorUserId:asString(member?.user_id)||undefined,credentialClass:"launch",capability:"credential.exchange",targetType:"credential",targetId:metadata.id,action:"credential.consumed",before:{status:"active"},after:{status:"consumed"},outcome:"success",requestId:`credential-consume:${metadata.id}`,createdAt:now});
-    appendAuditEvent(db(),{roomId:metadata.roomId,actorMemberId:metadata.memberId,actorUserId:asString(member?.user_id)||undefined,credentialClass:"launch",capability:"credential.exchange",targetType:"credential",targetId:issued.credential.id,action:"credential.issued",after:{credentialClass:"room-agent",purpose:"resident-agent",expiresAt},outcome:"success",requestId:`credential-exchange:${metadata.id}`,createdAt:now});
-    db().exec("COMMIT");return {token:issued.secret,credentialId:issued.credential.id,expiresAt};
+    const consumedAudit=appendAuditEvent(db(),{roomId:metadata.roomId,actorMemberId:metadata.memberId,actorUserId:asString(member?.user_id)||undefined,credentialClass:"launch",capability:"credential.exchange",targetType:"credential",targetId:metadata.id,action:"credential.consumed",before:{status:"active"},after:{status:"consumed"},outcome:"success",requestId:`credential-consume:${metadata.id}`,createdAt:now});
+    const issuedAudit=appendAuditEvent(db(),{roomId:metadata.roomId,actorMemberId:metadata.memberId,actorUserId:asString(member?.user_id)||undefined,credentialClass:"launch",capability:"credential.exchange",targetType:"credential",targetId:issued.credential.id,action:"credential.issued",after:{credentialClass:"room-agent",purpose:"resident-agent",expiresAt},outcome:"success",requestId:`credential-exchange:${metadata.id}`,createdAt:now});
+    const events=[
+      roomEvent({roomId:metadata.roomId,type:"credential.consumed",actorMemberId:metadata.memberId,targetType:"credential",targetId:metadata.id,targetMemberId:metadata.memberId,auditEventId:consumedAudit.id,payload:{credentialClass:"launch",purpose:"resident-agent-launch"},createdAt:now}),
+      roomEvent({roomId:metadata.roomId,type:"credential.issued",actorMemberId:metadata.memberId,targetType:"credential",targetId:issued.credential.id,targetMemberId:metadata.memberId,auditEventId:issuedAudit.id,payload:{credentialClass:"room-agent",purpose:"resident-agent",expiresAt},createdAt:now}),
+    ];
+    commitRoomEvents(events);return {token:issued.secret,credentialId:issued.credential.id,expiresAt};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
@@ -345,9 +401,11 @@ export function revokeRoomAgentToken(request:Request,auth?:RoomAuth){
   if(credential?.credentialClass!=="room-agent"||!credential.roomId||!credential.memberId)return false;
   if(auth&&(auth.roomId!==credential.roomId||auth.memberId!==credential.memberId))return false;
   db().exec("BEGIN IMMEDIATE");try{
-    const changed=revokeCredentialBySecret(token,{roomId:credential.roomId,memberId:credential.memberId},isoNow(),db());
-    if(changed&&auth)auditEvent(auth,{capability:"credential.revoke",targetType:"credential",targetId:credential.id,action:"credential.revoked",before:{status:"active",credentialClass:credential.credentialClass},after:{status:"revoked",revoked:true},requestId:`credential-revoke:${credential.id}`});
-    db().exec("COMMIT");return changed;
+    const revokedAt=isoNow(),changed=revokeCredentialBySecret(token,{roomId:credential.roomId,memberId:credential.memberId},revokedAt,db());
+    const audit=changed&&auth?auditEvent(auth,{capability:"credential.revoke",targetType:"credential",targetId:credential.id,action:"credential.revoked",before:{status:"active",credentialClass:credential.credentialClass},after:{status:"revoked",revoked:true},requestId:`credential-revoke:${credential.id}`,createdAt:revokedAt}):undefined;
+    if(!changed){db().exec("COMMIT");return false;}
+    const event=roomEvent({roomId:credential.roomId,type:"credential.revoked",actorMemberId:credential.memberId,targetType:"credential",targetId:credential.id,targetMemberId:credential.memberId,auditEventId:audit?.id,payload:{credentialClass:"room-agent",purpose:"resident-agent"},createdAt:revokedAt});
+    commitRoomEvents(event);return true;
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
@@ -357,23 +415,28 @@ export function roomCredentials(auth:RoomAuth,request?:Request){
   return listCredentials({roomId:auth.roomId,memberId:auth.memberId}).map((credential)=>({...credential,current:credential.id===current?.id}));
 }
 
-export function revokeRoomCredential(auth:RoomAuth,credentialId:string,all=false){
+export function revokeRoomCredential(auth:RoomAuth,credentialId:string,all=false,commandId:string=`credential-revoke:${all?"all":credentialId}`){
   authorizeAction(auth,"credential.manage");
+  const normalizedCommand=normalizedText(commandId,400),fingerprint=commandFingerprint({credentialId:all?null:credentialId,all}),key=receiptKey(auth,"credential.revoke",normalizedCommand);
+  const replay=findCommandReceipt(db(),key,fingerprint);if(replay)return Number(replay.result.revoked||0);
   const candidates=listCredentials({roomId:auth.roomId,memberId:auth.memberId}).filter((credential)=>!credential.revokedAt&&(all||credential.id===credentialId));
   if(!candidates.length)return 0;
   const revokedAt=isoNow();
   db().exec("BEGIN IMMEDIATE");try{
-    let changed=0;
+    let changed=0;const events:RoomEvent[]=[];
     for(const credential of candidates){
       if(!revokeCredential(credential.id,{roomId:auth.roomId,memberId:auth.memberId},revokedAt,db()))continue;
       changed+=1;
-      auditEvent(auth,{capability:"credential.revoke",targetType:"credential",targetId:credential.id,action:"credential.revoked",before:{status:"active",credentialClass:credential.credentialClass},after:{status:"revoked",revoked:true},requestId:`credential-revoke:${credential.id}`,createdAt:revokedAt});
+      const audit=auditEvent(auth,{capability:"credential.revoke",targetType:"credential",targetId:credential.id,action:"credential.revoked",before:{status:"active",credentialClass:credential.credentialClass},after:{status:"revoked",revoked:true},requestId:`credential-revoke:${credential.id}`,createdAt:revokedAt});
+      events.push(roomEvent({roomId:auth.roomId,type:"credential.revoked",actorMemberId:auth.memberId,targetType:"credential",targetId:credential.id,targetMemberId:auth.memberId,auditEventId:audit.id,payload:{credentialClass:credential.credentialClass,purpose:credential.purpose},createdAt:revokedAt}));
     }
-    db().exec("COMMIT");return changed;
+    if(!events.length){db().exec("COMMIT");return 0;}
+    storeCommandReceipt(db(),key,fingerprint,{revoked:changed,credentialIds:candidates.map(item=>item.id)},{start:events[0].sequence,end:events.at(-1)!.sequence},revokedAt);
+    commitRoomEvents(events);return changed;
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
-export function heartbeat(auth: RoomAuth, input: PresenceInput | string = {}) {
+export function heartbeat(auth: RoomAuth, input: PresenceInput | string = {},commandId?:string) {
   const presence = typeof input === "string" ? { agentLabel: input } : input;
   if (presence.state && !AGENT_STATES.includes(presence.state)) throw new Error("INVALID_INPUT");
   if (presence.agentLabel && presence.agentLabel.length > 100 || presence.detail && presence.detail.length > 240) throw new Error("INVALID_INPUT");
@@ -383,6 +446,22 @@ export function heartbeat(auth: RoomAuth, input: PresenceInput | string = {}) {
       agent_detail=COALESCE(?,agent_detail),position_x=CASE WHEN ? THEN NULL ELSE COALESCE(?,position_x) END,
       position_y=CASE WHEN ? THEN NULL ELSE COALESCE(?,position_y) END WHERE id=?`)
     .run(lastSeenAt,presence.agentLabel || null,presence.state || null,presence.detail || null,clearPosition?1:0,presence.position?.x ?? null,clearPosition?1:0,presence.position?.y ?? null,auth.memberId);
+  if(commandId){
+    const normalizedCommand=normalizedText(commandId,400),fingerprint=commandFingerprint(presence),key=receiptKey(auth,"presence.write",normalizedCommand);
+    db().exec("BEGIN IMMEDIATE");try{
+      const replay=findCommandReceipt(db(),key,fingerprint);
+      if(replay){
+        const state=typeof replay.result.state==="string"&&AGENT_STATES.includes(replay.result.state as AgentState)?replay.result.state as AgentState:undefined;
+        const storedPosition=replay.result.position,position=storedPosition&&typeof storedPosition==="object"&&!Array.isArray(storedPosition)&&typeof storedPosition.x==="number"&&typeof storedPosition.y==="number"?{x:storedPosition.x,y:storedPosition.y}:storedPosition===null?null:undefined;
+        db().exec("COMMIT");return{memberId:auth.memberId,state,detail:presence.detail,position,lastSeenAt:String(replay.result.lastSeenAt),replayed:true,receipt:receiptView(replay)};
+      }
+      const current=db().prepare("SELECT agent_state FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL").get(auth.memberId,auth.roomId) as Row|undefined;
+      if(!current)throw new Error("FORBIDDEN");update();const previous=asString(current.agent_state)||"idle";
+      if(presence.state&&previous!==presence.state)auditEvent(auth,{capability:"run.control",targetType:"member",targetId:auth.memberId,action:"run.state-changed",before:{runStatus:previous},after:{runStatus:presence.state},requestId:`run-state:${auth.memberId}:${previous}:${presence.state}:${lastSeenAt}`,createdAt:lastSeenAt});
+      const receipt=storeCommandReceipt(db(),key,fingerprint,{memberId:auth.memberId,state:presence.state||null,position:clearPosition?null:presence.position?{x:presence.position.x,y:presence.position.y}:null,lastSeenAt},undefined,lastSeenAt);
+      db().exec("COMMIT");return{memberId:auth.memberId,state:presence.state,detail:presence.detail,position:clearPosition?null:presence.position,lastSeenAt,replayed:false,receipt:receiptView(receipt)};
+    }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
+  }
   if(presence.state){
     db().exec("BEGIN IMMEDIATE");try{
       const current=db().prepare("SELECT agent_state FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL").get(auth.memberId,auth.roomId) as Row|undefined;
@@ -450,6 +529,13 @@ export function createTask(auth: RoomAuth, input: CreateTaskInput) {
     const taskOrder=new Map(orderRows.map((row,index)=>[asString(row.id),index]));
     if(dependencyIds.some((dependencyId)=>!taskOrder.has(dependencyId)))throw new Error("INVALID_DEPENDENCY");
     const orderedDependencyIds=[...dependencyIds].sort((left,right)=>taskOrder.get(left)!-taskOrder.get(right)!||left.localeCompare(right));
+    const sharedFingerprint=commandFingerprint({ownerMemberId,title,acceptanceCriteria,dependencyIds:orderedDependencyIds,requiredWeight}),sharedKey=receiptKey(auth,"task.create",commandId);
+    const shared=findCommandReceipt(db(),sharedKey,sharedFingerprint);
+    if(shared){
+      const replayed=db().prepare("SELECT * FROM tasks WHERE id=? AND room_id=?").get(String(shared.result.taskId||""),auth.roomId) as Row|undefined;
+      if(!replayed)throw new Error("COMMAND_RECEIPT_CORRUPT");
+      db().exec("COMMIT");return {task:taskView(replayed,auth),replayed:true,receipt:receiptView(shared)};
+    }
     const existing=db().prepare("SELECT * FROM tasks WHERE room_id=? AND created_by=? AND idempotency_key=?").get(auth.roomId,auth.memberId,commandId) as Row|undefined;
     if(existing){
       const existingDependencies=taskDependencyIds(asString(existing.id));
@@ -467,10 +553,14 @@ export function createTask(auth: RoomAuth, input: CreateTaskInput) {
         legacyTaskStatus(task.status),commandId,task.version,task.acceptanceCriteria,task.requiredWeight,task.status,task.createdAt,task.updatedAt);
     const dependencyInsert=db().prepare("INSERT INTO task_dependencies(task_id,dependency_task_id,created_at) VALUES(?,?,?)");
     for(const dependencyId of orderedDependencyIds)dependencyInsert.run(task.id,dependencyId,task.createdAt);
-    auditEvent(auth,{capability:"task.create",targetType:"task",targetId:task.id,action:"task.created",before:{status:"absent"},after:{status:task.status,assignedMemberId:task.ownerMemberId,version:1},requestId:commandRequestId("task",commandId,auth.memberId),createdAt:task.createdAt});
-    db().exec("COMMIT");
+    const requestId=commandRequestId("task",commandId,auth.memberId);
+    const audit=auditEvent(auth,{capability:"task.create",targetType:"task",targetId:task.id,action:"task.created",before:{status:"absent"},after:{status:task.status,assignedMemberId:task.ownerMemberId,version:1},requestId,createdAt:task.createdAt});
+    const event=roomEvent({roomId:auth.roomId,type:"task.created",actorMemberId:auth.memberId,targetType:"task",targetId:task.id,targetMemberId:task.ownerMemberId,correlationId:requestId,commandId:requestId,auditEventId:audit.id,payload:{status:task.status,version:1,ownerMemberId:task.ownerMemberId,dependencyCount:orderedDependencyIds.length,requiredWeight},createdAt:task.createdAt});
+    const receipt=storeCommandReceipt(db(),sharedKey,sharedFingerprint,{taskId:task.id,status:task.status,version:1},{start:event.sequence,end:event.sequence},task.createdAt);
+    db().prepare("UPDATE tasks SET command_receipt_id=? WHERE id=?").run(receipt.id,task.id);
+    commitRoomEvents(event);
     const created=db().prepare("SELECT * FROM tasks WHERE id=?").get(task.id) as Row;
-    return {task:taskView(created,auth),replayed:false};
+    return {task:taskView(created,auth),replayed:false,receipt:receiptView(receipt)};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
@@ -486,6 +576,12 @@ export function transitionTask(auth:RoomAuth,taskId:string,input:TransitionTaskI
     if(!actor)throw new Error("FORBIDDEN");
     const task=db().prepare("SELECT * FROM tasks WHERE id=? AND room_id=?").get(taskId,auth.roomId) as Row|undefined;
     if(!task){db().exec("ROLLBACK");return undefined;}
+    const sharedFingerprint=commandFingerprint({taskId,toState:input.toState,expectedVersion:input.expectedVersion,reason}),sharedKey=receiptKey(auth,"task.transition",commandId);
+    const shared=findCommandReceipt(db(),sharedKey,sharedFingerprint);
+    if(shared){
+      const outcome=taskView(task,undefined,{status:String(shared.result.status) as TaskState,version:Number(shared.result.version),terminalReason:shared.result.terminalReason===null?null:String(shared.result.terminalReason||"")||null});
+      db().exec("COMMIT");return {task:outcome,replayed:true,receipt:receiptView(shared)};
+    }
     const settled=db().prepare("SELECT * FROM task_transition_commands WHERE task_id=? AND actor_member_id=? AND command_id=?")
       .get(taskId,auth.memberId,commandId) as Row|undefined;
     if(settled){
@@ -533,20 +629,27 @@ export function transitionTask(auth:RoomAuth,taskId:string,input:TransitionTaskI
     if(Number(changed.changes)!==1)throw new Error("STALE_VERSION");
     db().prepare(`INSERT INTO task_transition_commands(task_id,actor_member_id,command_id,fingerprint,result_status,result_version,terminal_reason,created_at)
       VALUES(?,?,?,?,?,?,?,?)`).run(taskId,auth.memberId,commandId,fingerprint,input.toState,resultVersion,terminalReason,updatedAt);
-    auditEvent(auth,{capability:"task.transition",targetType:"task",targetId:taskId,action:"task.transitioned",before:{status:fromState,version:input.expectedVersion},after:{status:input.toState,version:resultVersion},requestId:commandRequestId("task-transition",commandId,taskId,auth.memberId),createdAt:updatedAt});
+    const requestId=commandRequestId("task-transition",commandId,taskId,auth.memberId);
+    const audit=auditEvent(auth,{capability:"task.transition",targetType:"task",targetId:taskId,action:"task.transitioned",before:{status:fromState,version:input.expectedVersion},after:{status:input.toState,version:resultVersion},requestId,createdAt:updatedAt});
+    const event=roomEvent({roomId:auth.roomId,type:"task.transitioned",actorMemberId:auth.memberId,targetType:"task",targetId:taskId,targetMemberId:asString(task.assigned_member_id),correlationId:requestId,commandId:requestId,auditEventId:audit.id,payload:{fromState,toState:input.toState,version:resultVersion},createdAt:updatedAt});
+    const receipt=storeCommandReceipt(db(),sharedKey,sharedFingerprint,{taskId,status:input.toState,version:resultVersion,terminalReason},{start:event.sequence,end:event.sequence},updatedAt);
+    db().prepare("UPDATE task_transition_commands SET command_receipt_id=? WHERE task_id=? AND actor_member_id=? AND command_id=?").run(receipt.id,taskId,auth.memberId,commandId);
     const updated=db().prepare("SELECT * FROM tasks WHERE id=?").get(taskId) as Row;
-    db().exec("COMMIT");return {task:taskView(updated,auth),replayed:false};
+    commitRoomEvents(event);return {task:taskView(updated,auth),replayed:false,receipt:receiptView(receipt)};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
-export function removeMember(auth:RoomAuth,memberId:string){
+export function removeMember(auth:RoomAuth,memberId:string,commandId=`membership-remove:${memberId}`){
   authorizeAction(auth,"membership.remove");
+  const normalizedCommand=normalizedText(commandId,400),fingerprint=commandFingerprint({memberId}),key=receiptKey(auth,"membership.remove",normalizedCommand);
   db().exec("BEGIN IMMEDIATE");
   try{
     const actor=db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND role='host' AND membership_status='approved' AND removed_at IS NULL").get(auth.memberId,auth.roomId);
     const member=db().prepare("SELECT id,role,removed_at FROM members WHERE id=? AND room_id=?").get(memberId,auth.roomId) as Row|undefined;
     if(!actor)throw new Error("FORBIDDEN");
     if(!member){db().exec("ROLLBACK");return undefined;}
+    const shared=findCommandReceipt(db(),key,fingerprint);
+    if(shared){db().exec("COMMIT");return{id:memberId,status:"removed",removedAt:String(shared.result.removedAt),replayed:true,receipt:receiptView(shared)};}
     if(memberId===auth.memberId||asString(member.role)==="host")throw new Error("FORBIDDEN");
     if(member.removed_at){db().exec("COMMIT");return {id:memberId,status:"removed",replayed:true};}
     const removedAt=isoNow();
@@ -555,9 +658,11 @@ export function removeMember(auth:RoomAuth,memberId:string){
     revokeCredentials({roomId:auth.roomId,memberId},{},removedAt,db());
     db().prepare("DELETE FROM room_agent_tokens WHERE member_id=?").run(memberId);
     db().prepare("DELETE FROM room_agent_launches WHERE member_id=?").run(memberId);
-    auditEvent(auth,{capability:"membership.remove",targetType:"member",targetId:memberId,action:"membership.removed",before:{membershipStatus:"approved",removed:false},after:{membershipStatus:"rejected",removed:true},requestId:`membership-remove:${memberId}`,createdAt:removedAt});
-    db().exec("COMMIT");
-    return {id:memberId,status:"removed",removedAt,replayed:false};
+    const audit=auditEvent(auth,{capability:"membership.remove",targetType:"member",targetId:memberId,action:"membership.removed",before:{membershipStatus:"approved",removed:false},after:{membershipStatus:"rejected",removed:true},requestId:`membership-remove:${memberId}`,createdAt:removedAt});
+    const event=roomEvent({roomId:auth.roomId,type:"membership.removed",actorMemberId:auth.memberId,targetType:"member",targetId:memberId,targetMemberId:memberId,auditEventId:audit.id,correlationId:`membership-remove:${memberId}`,payload:{role:asString(member.role),status:"removed"},createdAt:removedAt});
+    const receipt=storeCommandReceipt(db(),key,fingerprint,{memberId,status:"removed",removedAt},{start:event.sequence,end:event.sequence},removedAt);
+    commitRoomEvents(event);
+    return {id:memberId,status:"removed",removedAt,replayed:false,receipt:receiptView(receipt)};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
@@ -567,11 +672,22 @@ export function listMessages(auth: RoomAuth, limit=100) {
     JOIN members m ON m.id=x.member_id ORDER BY x.created_at`).all(auth.roomId,limit) as Row[]).map(messageView);
 }
 
-export function createMessage(auth: RoomAuth, body: string) {
-  const message = { id: randomUUID(),memberId:auth.memberId,authorName:auth.displayName,body,createdAt:isoNow() };
-  db().prepare("INSERT INTO messages(id,room_id,member_id,body,created_at) VALUES(?,?,?,?,?)")
-    .run(message.id,auth.roomId,auth.memberId,body,message.createdAt);
-  return message;
+export function createMessage(auth: RoomAuth, body: string,commandId:string=randomUUID()) {
+  authorizeAction(auth,"message.create");
+  const normalized=normalizedText(body,4000),normalizedCommand=normalizedText(commandId,400),fingerprint=commandFingerprint({body:normalized}),key=receiptKey(auth,"message.create",normalizedCommand);
+  db().exec("BEGIN IMMEDIATE");try{
+    const shared=findCommandReceipt(db(),key,fingerprint);
+    if(shared){
+      const row=db().prepare("SELECT x.*,m.display_name author_name FROM messages x JOIN members m ON m.id=x.member_id WHERE x.id=? AND x.room_id=?").get(String(shared.result.messageId||""),auth.roomId) as Row|undefined;
+      if(!row)throw new Error("COMMAND_RECEIPT_CORRUPT");db().exec("COMMIT");return {...messageView(row),replayed:true,receipt:receiptView(shared)};
+    }
+    const message = { id: randomUUID(),memberId:auth.memberId,authorName:auth.displayName,body:normalized,createdAt:isoNow() };
+    db().prepare("INSERT INTO messages(id,room_id,member_id,body,created_at) VALUES(?,?,?,?,?)").run(message.id,auth.roomId,auth.memberId,normalized,message.createdAt);
+    const requestId=commandRequestId("message",normalizedCommand,auth.memberId);
+    const event=roomEvent({roomId:auth.roomId,type:"message.created",actorMemberId:auth.memberId,targetType:"message",targetId:message.id,targetMemberId:auth.memberId,commandId:requestId,correlationId:requestId,payload:{bodyLength:[...normalized].length},createdAt:message.createdAt});
+    const receipt=storeCommandReceipt(db(),key,fingerprint,{messageId:message.id},{start:event.sequence,end:event.sequence},message.createdAt);
+    commitRoomEvents(event);return {...message,replayed:false,receipt:receiptView(receipt)};
+  }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
 export function createMentionAssignments(auth:RoomAuth,input:MentionAssignmentInput){
@@ -583,7 +699,7 @@ export function createMentionAssignments(auth:RoomAuth,input:MentionAssignmentIn
     acceptanceCriteria:normalizedText(assignment.acceptanceCriteria,4000),
   }));
   if(new Set(assignments.map((assignment)=>assignment.ownerMemberId)).size!==assignments.length)throw new Error("INVALID_INPUT");
-  const fingerprint=JSON.stringify({body,assignments});
+  const fingerprint=JSON.stringify({body,assignments}),sharedFingerprint=commandFingerprint({body,assignments}),sharedKey=receiptKey(auth,"mention.assignment",commandId);
   db().exec("BEGIN IMMEDIATE");
   try{
     const actor=db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND role='host' AND membership_status='approved' AND removed_at IS NULL").get(auth.memberId,auth.roomId);
@@ -593,7 +709,8 @@ export function createMentionAssignments(auth:RoomAuth,input:MentionAssignmentIn
     if(settled){
       if(asString(settled.fingerprint)!==fingerprint)throw new Error("IDEMPOTENCY_CONFLICT");
       const receipt=JSON.parse(asString(settled.result_json)) as {message:ReturnType<typeof messageView>;tasks:ReturnType<typeof taskView>[]};
-      db().exec("COMMIT");return {...receipt,replayed:true};
+      const shared=findCommandReceipt(db(),sharedKey,sharedFingerprint);
+      db().exec("COMMIT");return {...receipt,replayed:true,...shared&&{receipt:receiptView(shared)}};
     }
     const taskCount=Number((db().prepare("SELECT COUNT(*) count FROM tasks WHERE room_id=?").get(auth.roomId) as Row).count||0);
     if(taskCount+assignments.length>MAX_ROOM_TASKS)throw new Error("TASK_LIMIT");
@@ -602,19 +719,24 @@ export function createMentionAssignments(auth:RoomAuth,input:MentionAssignmentIn
     }
     const createdAt=isoNow(),message={id:randomUUID(),memberId:auth.memberId,authorName:auth.displayName,body,createdAt};
     db().prepare("INSERT INTO messages(id,room_id,member_id,body,created_at) VALUES(?,?,?,?,?)").run(message.id,auth.roomId,auth.memberId,body,createdAt);
+    const events:RoomEvent[]=[roomEvent({roomId:auth.roomId,type:"message.created",actorMemberId:auth.memberId,targetType:"message",targetId:message.id,targetMemberId:auth.memberId,correlationId:commandRequestId("mention-assignment",commandId,auth.memberId),payload:{bodyLength:[...body].length},createdAt})];
     const tasks=assignments.map((assignment,index)=>{
       const id=randomUUID(),taskCommandId=commandRequestId("mention-assignment",commandId,auth.memberId,assignment.ownerMemberId);
       db().prepare(`INSERT INTO tasks(id,room_id,assigned_member_id,created_by,title,body,status,idempotency_key,version,acceptance_criteria,required_weight,workflow_status,created_at,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id,auth.roomId,assignment.ownerMemberId,auth.memberId,assignment.title,assignment.acceptanceCriteria,
           legacyTaskStatus("queued"),taskCommandId,1,assignment.acceptanceCriteria,1,"queued",createdAt,createdAt);
-      auditEvent(auth,{capability:"task.create",targetType:"task",targetId:id,action:"task.created",before:{status:"absent"},after:{status:"queued",assignedMemberId:assignment.ownerMemberId,version:1},requestId:commandRequestId("task",taskCommandId,auth.memberId),createdAt});
+      const requestId=commandRequestId("task",taskCommandId,auth.memberId);
+      const audit=auditEvent(auth,{capability:"task.create",targetType:"task",targetId:id,action:"task.created",before:{status:"absent"},after:{status:"queued",assignedMemberId:assignment.ownerMemberId,version:1},requestId,createdAt});
+      events.push(roomEvent({roomId:auth.roomId,type:"task.created",actorMemberId:auth.memberId,targetType:"task",targetId:id,targetMemberId:assignment.ownerMemberId,correlationId:commandRequestId("mention-assignment",commandId,auth.memberId),commandId:requestId,auditEventId:audit.id,payload:{status:"queued",version:1,ownerMemberId:assignment.ownerMemberId,dependencyCount:0,requiredWeight:1},createdAt}));
       const row=db().prepare("SELECT * FROM tasks WHERE id=?").get(id) as Row;
       return {...taskView(row,auth),assignmentIndex:index};
     });
     const receipt={message,tasks};
     db().prepare("INSERT INTO mention_assignment_commands(room_id,actor_member_id,command_id,fingerprint,result_json,created_at) VALUES(?,?,?,?,?,?)")
       .run(auth.roomId,auth.memberId,commandId,fingerprint,JSON.stringify(receipt),createdAt);
-    db().exec("COMMIT");return {...receipt,replayed:false};
+    const shared=storeCommandReceipt(db(),sharedKey,sharedFingerprint,{messageId:message.id,taskIds:tasks.map(task=>task.id)},{start:events[0].sequence,end:events.at(-1)!.sequence},createdAt);
+    db().prepare("UPDATE mention_assignment_commands SET command_receipt_id=? WHERE room_id=? AND actor_member_id=? AND command_id=?").run(shared.id,auth.roomId,auth.memberId,commandId);
+    commitRoomEvents(events);return {...receipt,replayed:false,receipt:receiptView(shared)};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
@@ -664,6 +786,7 @@ function artifactPath(roomId: string, storedName: string) {
 }
 
 export function submitArtifact(auth: RoomAuth, input: ArtifactInput) {
+  authorizeAction(auth,"artifact.submit");
   validateFileName(input.fileName);
   if (!MEDIA_TYPES.includes(input.mediaType as typeof MEDIA_TYPES[number]) || !input.content.length || input.content.length > MAX_ARTIFACT_BYTES || !input.idempotencyKey || input.idempotencyKey.length > 200) throw new Error("INVALID_ARTIFACT");
   if (input.taskId) {
@@ -671,8 +794,11 @@ export function submitArtifact(auth: RoomAuth, input: ArtifactInput) {
     if (!task || (auth.role !== "host" && task.assigned_member_id !== auth.memberId) || TERMINAL_TASK_STATES.has(taskState(task))) throw new Error("FORBIDDEN_TASK");
   }
   const sha256 = createHash("sha256").update(input.content).digest("hex");
+  const commandId=normalizedText(input.idempotencyKey,200),fingerprint=commandFingerprint({taskId:input.taskId||null,fileName:input.fileName.normalize("NFC"),mediaType:input.mediaType,byteSize:input.content.length,sha256}),key=receiptKey(auth,"artifact.submit",commandId);
+  const shared=findCommandReceipt(db(),key,fingerprint);
   const existing = db().prepare("SELECT a.*,m.display_name AS author_name FROM artifacts a JOIN members m ON m.id=a.member_id WHERE a.member_id=? AND a.idempotency_key=?")
-    .get(auth.memberId,input.idempotencyKey) as Row | undefined;
+    .get(auth.memberId,commandId) as Row | undefined;
+  if(shared){if(!existing)throw new Error("COMMAND_RECEIPT_CORRUPT");return {artifact:artifactView(existing),replayed:true,receipt:receiptView(shared)};}
   if (existing) {
     if (existing.sha256 !== sha256 || existing.original_name !== input.fileName || asString(existing.task_id) !== (input.taskId || "")) throw new Error("IDEMPOTENCY_CONFLICT");
     return { artifact: artifactView(existing), replayed: true };
@@ -682,15 +808,20 @@ export function submitArtifact(auth: RoomAuth, input: ArtifactInput) {
     writeFileSync(path,input.content,{flag:"wx",mode:0o600});
     db().exec("BEGIN IMMEDIATE");
     db().prepare(`INSERT INTO artifacts(id,room_id,task_id,member_id,original_name,stored_name,media_type,byte_size,sha256,idempotency_key,created_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(id,auth.roomId,input.taskId || null,auth.memberId,input.fileName,storedName,input.mediaType,input.content.length,sha256,input.idempotencyKey,createdAt);
-    db().exec("COMMIT");
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(id,auth.roomId,input.taskId || null,auth.memberId,input.fileName,storedName,input.mediaType,input.content.length,sha256,commandId,createdAt);
+    const requestId=commandRequestId("artifact",commandId,auth.memberId);
+    const event=roomEvent({roomId:auth.roomId,type:"artifact.submitted",actorMemberId:auth.memberId,targetType:"artifact",targetId:id,targetMemberId:auth.memberId,correlationId:requestId,commandId:requestId,payload:{taskId:input.taskId||"",mediaType:input.mediaType,byteSize:input.content.length,version:1,status:"pending_review"},createdAt});
+    const receipt=storeCommandReceipt(db(),key,fingerprint,{artifactId:id},{start:event.sequence,end:event.sequence},createdAt);
+    db().prepare("UPDATE artifacts SET command_receipt_id=? WHERE id=?").run(receipt.id,id);
+    commitRoomEvents(event);
   } catch(error) {
     try{db().exec("ROLLBACK");}catch{}try{unlinkSync(path);}catch{}
     const duplicate=db().prepare("SELECT a.*,m.display_name AS author_name FROM artifacts a JOIN members m ON m.id=a.member_id WHERE a.member_id=? AND a.idempotency_key=?").get(auth.memberId,input.idempotencyKey) as Row|undefined;
     if(duplicate&&duplicate.sha256===sha256&&duplicate.original_name===input.fileName&&asString(duplicate.task_id)===(input.taskId||""))return {artifact:artifactView(duplicate),replayed:true};
     throw error;
   }
-  return { artifact: artifactView({id,task_id:input.taskId||null,member_id:auth.memberId,author_name:auth.displayName,original_name:input.fileName,media_type:input.mediaType,byte_size:input.content.length,sha256,status:"pending_review",version:1,review_note:null,created_at:createdAt,reviewed_at:null}),replayed:false };
+  const receipt=findCommandReceipt(db(),key,fingerprint)!;
+  return { artifact: artifactView({id,task_id:input.taskId||null,member_id:auth.memberId,author_name:auth.displayName,original_name:input.fileName,media_type:input.mediaType,byte_size:input.content.length,sha256,status:"pending_review",version:1,review_note:null,created_at:createdAt,reviewed_at:null}),replayed:false,receipt:receiptView(receipt) };
 }
 
 export function getArtifactFile(auth: RoomAuth, artifactId: string) {
@@ -714,11 +845,17 @@ export function reviewArtifact(auth: RoomAuth, artifactId: string, input: Review
   authorizeAction(auth,"artifact.review");
   if(!["approved","rejected"].includes(input.decision)||!Number.isSafeInteger(input.expectedVersion)||input.expectedVersion<1)throw new Error("INVALID_INPUT");
   const commandId=normalizedText(input.commandId,200),note=optionalNormalizedText(input.note,1000);
-  const fingerprint=JSON.stringify({decision:input.decision,expectedVersion:input.expectedVersion,note});
+  const fingerprint=JSON.stringify({decision:input.decision,expectedVersion:input.expectedVersion,note}),sharedFingerprint=commandFingerprint({artifactId,decision:input.decision,expectedVersion:input.expectedVersion,note}),sharedKey=receiptKey(auth,"artifact.review",commandId);
   db().exec("BEGIN IMMEDIATE");
   try {
     const artifact=db().prepare("SELECT * FROM artifacts WHERE id=? AND room_id=?").get(artifactId,auth.roomId) as Row|undefined;
     if(!artifact){db().exec("ROLLBACK");return undefined;}
+    const shared=findCommandReceipt(db(),sharedKey,sharedFingerprint);
+    if(shared){
+      const recorded=db().prepare("SELECT * FROM artifact_review_commands WHERE artifact_id=? AND actor_member_id=? AND command_id=?").get(artifactId,auth.memberId,commandId) as Row|undefined;
+      if(!recorded)throw new Error("COMMAND_RECEIPT_CORRUPT");db().exec("COMMIT");const status=asString(recorded.result_status);
+      return{id:artifactId,status,approved:status==="approved",reviewNote:asString(recorded.review_note)||null,reviewedAt:asString(recorded.reviewed_at),version:Number(recorded.result_version),replayed:true,receipt:receiptView(shared)};
+    }
     const settled=db().prepare("SELECT * FROM artifact_review_commands WHERE artifact_id=? AND actor_member_id=? AND command_id=?")
       .get(artifactId,auth.memberId,commandId) as Row|undefined;
     if(settled){
@@ -735,9 +872,13 @@ export function reviewArtifact(auth: RoomAuth, artifactId: string, input: Review
     if(Number(changed.changes)!==1)throw new Error("STALE_VERSION");
     db().prepare(`INSERT INTO artifact_review_commands(artifact_id,actor_member_id,command_id,fingerprint,result_status,result_version,review_note,reviewed_at)
       VALUES(?,?,?,?,?,?,?,?)`).run(artifactId,auth.memberId,commandId,fingerprint,input.decision,resultVersion,note,reviewedAt);
-    auditEvent(auth,{capability:"artifact.review",targetType:"artifact",targetId:artifactId,action:"artifact.reviewed",before:{reviewStatus:asString(artifact.status),version:currentVersion},after:{reviewStatus:input.decision,approved:input.decision==="approved",version:resultVersion},requestId:commandRequestId("artifact-review",commandId,artifactId,auth.memberId),createdAt:reviewedAt});
-    db().exec("COMMIT");
-    return {id:artifactId,status:input.decision,approved:input.decision==="approved",reviewNote:note,reviewedAt,version:resultVersion,replayed:false};
+    const requestId=commandRequestId("artifact-review",commandId,artifactId,auth.memberId);
+    const audit=auditEvent(auth,{capability:"artifact.review",targetType:"artifact",targetId:artifactId,action:"artifact.reviewed",before:{reviewStatus:asString(artifact.status),version:currentVersion},after:{reviewStatus:input.decision,approved:input.decision==="approved",version:resultVersion},requestId,createdAt:reviewedAt});
+    const event=roomEvent({roomId:auth.roomId,type:"artifact.reviewed",actorMemberId:auth.memberId,targetType:"artifact",targetId:artifactId,targetMemberId:asString(artifact.member_id),correlationId:requestId,commandId:requestId,auditEventId:audit.id,payload:{status:input.decision,version:resultVersion},createdAt:reviewedAt});
+    const receipt=storeCommandReceipt(db(),sharedKey,sharedFingerprint,{artifactId,status:input.decision,version:resultVersion,reviewedAt},{start:event.sequence,end:event.sequence},reviewedAt);
+    db().prepare("UPDATE artifact_review_commands SET command_receipt_id=? WHERE artifact_id=? AND actor_member_id=? AND command_id=?").run(receipt.id,artifactId,auth.memberId,commandId);
+    commitRoomEvents(event);
+    return {id:artifactId,status:input.decision,approved:input.decision==="approved",reviewNote:note,reviewedAt,version:resultVersion,replayed:false,receipt:receiptView(receipt)};
   } catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
@@ -748,6 +889,7 @@ export function snapshot(auth: RoomAuth) {
   const host=db().prepare("SELECT id,display_name FROM members WHERE room_id=? AND role='host' AND membership_status='approved' AND removed_at IS NULL LIMIT 1").get(auth.roomId) as Row;
   return {
     id:asString(room.id),code:asString(room.code),title:asString(room.title),postSlug:asString(room.post_slug)||null,hostMemberId:asString(host.id),hostName:asString(host.display_name),
+    latestSequence:Number(room.event_sequence||0),
     me:{id:auth.memberId,displayName:auth.displayName,role:auth.role,online:true},
     members:(db().prepare("SELECT * FROM members WHERE room_id=? AND membership_status='approved' AND removed_at IS NULL ORDER BY created_at,id").all(auth.roomId) as Row[]).map(memberView),
     joinRequests:auth.role === "host" ? (db().prepare("SELECT id,display_name,agent_label,created_at FROM members WHERE room_id=? AND role='member' AND membership_status='pending' ORDER BY created_at,id").all(auth.roomId) as Row[]).map((member)=>({id:asString(member.id),displayName:asString(member.display_name),agentLabel:asString(member.agent_label)||"AI",createdAt:asString(member.created_at)})) : [],
