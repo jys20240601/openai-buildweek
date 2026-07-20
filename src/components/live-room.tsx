@@ -126,6 +126,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const presenceTimer = useRef<number | undefined>(undefined);
   const lastPresenceSent = useRef(0);
   const mentionOperation = useRef<{signature:string;commandId:string}|null>(null);
+  const artifactOperation = useRef<{signature:string;idempotencyKey:string;fileName:string}|null>(null);
   const storageKey = `opencollab:live-room:${postSlug}`;
 
   useEffect(() => {
@@ -392,11 +393,20 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     setBusy(true); setError("");setNotice("");
     try {
       const file = artifactFile;
-      const body = file ? { taskId: String(data.get("taskId") || "") || undefined, fileName: file.name, mediaType: fileMediaType, encoding: "base64", content: await fileAsBase64(file), idempotencyKey: clientId() }
-        : { taskId: String(data.get("taskId") || "") || undefined, fileName: `submission-${Date.now()}.txt`, mediaType: "text/plain", encoding: "utf8", content: artifactText.trim(), idempotencyKey: clientId() };
+      const taskId = String(data.get("taskId") || "") || undefined;
+      const mediaType = file ? fileMediaType! : "text/plain";
+      const encoding = file ? "base64" : "utf8";
+      const content = file ? await fileAsBase64(file) : artifactText.trim();
+      const signature = JSON.stringify({ taskId, sourceFileName: file?.name, mediaType, encoding, content });
+      if (artifactOperation.current?.signature !== signature) {
+        const idempotencyKey = clientId();
+        artifactOperation.current = { signature, idempotencyKey, fileName: file?.name ?? `submission-${idempotencyKey}.txt` };
+      }
+      const operation = artifactOperation.current;
+      const body = { taskId, fileName: operation.fileName, mediaType, encoding, content, idempotencyKey: operation.idempotencyKey };
       await json(await request(`/api/rooms/${room!.code}/artifacts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
-      form.reset(); setArtifactFile(null); setArtifactText(""); await sync();
-    } catch (cause) { setError(errorText(cause)); }
+      artifactOperation.current = null; form.reset(); setArtifactFile(null); setArtifactText(""); await sync();
+    } catch (cause) { await sync(); setError(errorText(cause)); }
     finally { setBusy(false); }
   }
 

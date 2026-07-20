@@ -260,6 +260,53 @@ test("rendered task controls collect real reasons for change request, rejection,
   }
 });
 
+test("artifact retries reuse one operation key until the submitted input changes", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const fixture = await uiFixture(browser, String(testInfo.project.use.baseURL), "artifact-retry");
+  const { host, member, code, memberName } = fixture;
+  const keys: string[] = [];
+  try {
+    await host.getByTestId("join-requests").filter({ hasText: memberName }).getByRole("button", { name: "승인" }).click();
+    await expect(member.getByTestId("live-room")).toHaveAttribute("data-membership", "active", { timeout: 10_000 });
+    const session = await storedSession(member, fixture.slug);
+    await member.route(`**/api/rooms/${code}/artifacts`, async (route) => {
+      if (route.request().method() !== "POST") { await route.continue(); return; }
+      const input = route.request().postDataJSON() as { idempotencyKey: string };
+      keys.push(input.idempotencyKey);
+      if (keys.length === 1 || keys.length === 3) {
+        const committed = await route.fetch();
+        expect(committed.status()).toBe(201);
+        await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "Response lost", errorCode: "REQUEST_FAILED" }) });
+        return;
+      }
+      await route.continue();
+    });
+
+    const panel = member.getByTestId("artifact-panel");
+    const text = panel.getByLabel("텍스트 작업물");
+    const submit = panel.getByRole("button", { name: "작업물 제출" });
+    await text.fill("ambiguous artifact");
+    await submit.click();
+    await expect(panel.getByTestId("artifact-row")).toHaveCount(1, { timeout: 10_000 });
+    await submit.click();
+    await expect.poll(() => keys.length).toBe(2);
+    expect(keys[1]).toBe(keys[0]);
+
+    await text.fill("committed before edit");
+    await submit.click();
+    await expect(panel.getByTestId("artifact-row")).toHaveCount(2, { timeout: 10_000 });
+    await text.fill("changed after loss");
+    await submit.click();
+    await expect.poll(() => keys.length).toBe(4);
+    expect(keys[3]).not.toBe(keys[2]);
+    const stored = await member.context().request.get(`/api/rooms/${code}/artifacts`, { headers: authorization(session.token) });
+    expect(stored).toBeOK();
+    expect((await stored.json()).artifacts).toHaveLength(3);
+  } finally {
+    await closeFixture(fixture);
+  }
+});
+
 test("loading, retryable, revoked, credential, and host audit panels fail closed without leaking protected bodies", async ({ browser }, testInfo) => {
   test.setTimeout(120_000);
   const fixture = await uiFixture(browser, String(testInfo.project.use.baseURL), "security-ui");
