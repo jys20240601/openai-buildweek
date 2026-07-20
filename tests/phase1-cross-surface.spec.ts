@@ -245,6 +245,48 @@ test("board, post, and office serialize one projection across refresh and accoun
   }
 });
 
+test("Results, artifacts, and My Dig Site preserve equality and public approval privacy", async ({ page }) => {
+  const fixture = await roomFixture("result-surface");
+  try {
+    const { projection, privateArtifactId } = await completeRequiredWork(fixture);
+    const expected = JSON.stringify(projection);
+    const publicArtifacts = await fixture.host.get(`/api/posts/${fixture.slug}/artifacts`);
+    expect(publicArtifacts).toBeOK();
+    const publicPayload = await publicArtifacts.json();
+    expect(publicPayload.scope).toBe("public");
+    expect(publicPayload.artifacts).toHaveLength(1);
+    expect(publicPayload.artifacts[0].fileName).toBe("approved-evidence.md");
+    expect(await fixture.host.get(`/api/posts/${fixture.slug}/artifacts/${privateArtifactId}`)).not.toBeOK();
+
+    await login(page.request, fixture.hostLogin, "Cross Surface Host");
+    await page.goto("/");
+    const values = [await page.locator(`[data-post-slug="${fixture.slug}"]`).getByTestId("projection-board").getAttribute("data-projection")];
+    await page.goto(`/posts/${fixture.slug}`);
+    values.push(await projectionValue(page, "projection-post"), await projectionValue(page, "projection-office"));
+    await page.locator('[data-tab="artifacts"]').click();
+    values.push(await projectionValue(page, "projection-artifacts"));
+    await expect(page.getByText("approved-evidence.md")).toBeVisible();
+    await expect(page.getByText("private-rejected.md")).toHaveCount(0);
+
+    await page.goto(`/posts/${fixture.slug}/result`);
+    values.push(await projectionValue(page, "projection-results"), await projectionValue(page, "projection-artifacts"));
+    await expect(page.getByText("approved-evidence.md")).toBeVisible();
+    await expect(page.getByText("private-rejected.md")).toHaveCount(0);
+    await page.goto("/me");
+    values.push(await page.locator(`[data-post-slug="${fixture.slug}"]`).getByTestId("projection-my-page").getAttribute("data-projection"));
+    expect(values).toEqual(Array(values.length).fill(expected));
+
+    await page.reload();
+    expect(await page.locator(`[data-post-slug="${fixture.slug}"]`).getByTestId("projection-my-page").getAttribute("data-projection")).toBe(expected);
+    await login(page.request, `observer-${fixture.slug}`.slice(0, 39), "Second Account");
+    await page.goto(`/posts/${fixture.slug}/result`);
+    expect(await projectionValue(page, "projection-results")).toBe(expected);
+    await expect(page.getByText("private-rejected.md")).toHaveCount(0);
+  } finally {
+    await Promise.all(fixture.clients.map((client) => client.dispose()));
+  }
+});
+
 test("My Dig Site shows only real owner cards with a clamped twelve-item URL pager", async ({ page }) => {
   const unique = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   await login(page.request, `my-${unique}`.slice(0, 39), "My Pagination Account");

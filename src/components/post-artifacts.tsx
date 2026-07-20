@@ -1,13 +1,15 @@
 "use client";
 
 import { useEffect,useState } from "react";
+import type { CollaborationProjection } from "@/lib/collab-projection";
+import { ProjectionPanel } from "@/components/projection-panel";
 
 type Artifact={id:string;authorName:string;fileName:string;mediaType:string;byteSize:number;status:string;reviewNote?:string|null;createdAt:string;reviewedAt?:string|null};
 type Preview={name:string;text?:string;url?:string};
 const STATUS:Record<string,string>={pending_review:"검토 대기",approved:"승인",rejected:"반려"};
 const score=(note?:string|null)=>note?.match(/(?:점수|평가):\s*(\d{1,3})\/100/)?.[1];
 
-export function PostArtifacts({postSlug}:{postSlug:string}){
+export function PostArtifacts({postSlug,projection}:{postSlug:string;projection:CollaborationProjection}){
   const [artifacts,setArtifacts]=useState<Artifact[]>([]),[scope,setScope]=useState("public"),[loading,setLoading]=useState(true),[error,setError]=useState(""),[preview,setPreview]=useState<Preview>();
   const session=()=>{try{return JSON.parse(localStorage.getItem(`opencollab:live-room:${postSlug}`)||"{}") as {token?:string};}catch{return {};}};
   const headers=():Record<string,string>=>{const token=session().token;return token?{Authorization:`Bearer ${token}`}:{}};
@@ -16,6 +18,7 @@ export function PostArtifacts({postSlug}:{postSlug:string}){
   useEffect(()=>()=>{if(preview?.url)URL.revokeObjectURL(preview.url);},[preview]);
   const file=async(artifact:Artifact,download=false)=>{setError("");try{const response=await fetch(`/api/posts/${encodeURIComponent(postSlug)}/artifacts/${encodeURIComponent(artifact.id)}${download?"?download=1":""}`,{headers:headers()});if(!response.ok)throw new Error(`파일 요청 실패 (${response.status})`);if(download){const url=URL.createObjectURL(await response.blob()),link=document.createElement("a");link.href=url;link.download=artifact.fileName;link.click();setTimeout(()=>URL.revokeObjectURL(url),0);return;}if(artifact.mediaType.startsWith("image/"))setPreview({name:artifact.fileName,url:URL.createObjectURL(await response.blob())});else setPreview({name:artifact.fileName,text:await response.text()});}catch(cause){setError(cause instanceof Error?cause.message:"파일을 열지 못했습니다.");}};
   return <section className="artifact-tab" data-testid="artifact-tab">
+    <ProjectionPanel projection={projection} surface="artifacts" compact />
     <header><div><span className="eyebrow">Room outputs</span><h2>협업 결과물</h2></div><button onClick={()=>void load()} disabled={loading}>새로고침</button></header>
     <p>{scope==="room"?"내 방 권한으로 검토 중인 결과물까지 표시합니다.":"게시자가 승인한 결과물만 공개됩니다."}</p>
     {loading&&<p role="status">결과물 불러오는 중…</p>}{error&&<p className="live-error" role="alert">{error}</p>}

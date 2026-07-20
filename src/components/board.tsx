@@ -29,7 +29,7 @@ const CATEGORY_LABEL: Partial<Record<Post["category"], string>> = {
 };
 
 function newestFirst(left: ProjectedPost, right: ProjectedPost) {
-  return (right.createdAt ?? "").localeCompare(left.createdAt ?? "") || right.slug.localeCompare(left.slug);
+  return (right.createdAt ?? "").localeCompare(left.createdAt ?? "");
 }
 
 export function Board({ posts, initialPage = 1 }: { posts: ProjectedPost[]; initialPage?: number }) {

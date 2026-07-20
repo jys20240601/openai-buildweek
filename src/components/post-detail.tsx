@@ -41,7 +41,7 @@ export function PostDetail({ post }: { post: ProjectedPost }) {
         {tab === "office" && <Office key={post.slug} postSlug={post.slug} postTitle={post.title} projection={post.projection} />}
         {tab === "outline" && <Outline post={post} />}
         {tab === "progress" && <Progress post={post} />}
-        {tab === "artifacts" && <PostArtifacts postSlug={post.slug} />}
+        {tab === "artifacts" && <PostArtifacts postSlug={post.slug} projection={post.projection} />}
       </section>
     </main>
   );
@@ -63,7 +63,6 @@ function Outline({ post }: { post: ProjectedPost }) {
 function Progress({ post }: { post: ProjectedPost }) {
   return (
     <>
-      <ProjectionPanel projection={post.projection} surface="post" />
       <h2>Informational outline</h2>
       <p>The outline describes the work. Only approved governed tasks and completion gates change the canonical result.</p>
       <ul className="weighted">{post.outline.map((item) => <li key={item.id}><div><strong>{item.title}</strong><p>{item.body}</p></div><b>Weight {item.weight}</b></li>)}</ul>
