@@ -254,6 +254,7 @@ test("rendered task controls collect real reasons for change request, rejection,
     await cancelledTask.getByLabel("취소 사유 검증 전환 사유").fill("중복 작업이라 종료함");
     await cancelledTask.getByRole("button", { name: "작업 취소" }).click();
     await expect(cancelledTask).toContainText("종료 사유: 중복 작업이라 종료함", { timeout: 10_000 });
+    await expect(member.getByTestId("member-row").filter({ hasText: memberName })).not.toContainText("작업 중", { timeout: 10_000 });
   } finally {
     await closeFixture(fixture);
   }

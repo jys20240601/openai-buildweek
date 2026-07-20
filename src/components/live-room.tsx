@@ -158,7 +158,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   }, [session,storageKey]);
 
   const projectRoom = useCallback((next: Room) => {
-    const workingIds = new Set((next.tasks ?? []).filter((task) => !["done", "approved", "rejected", "completed"].includes(task.status ?? "")).map((task) => task.assignedMemberId));
+    const workingIds = new Set((next.tasks ?? []).filter((task) => ["queued", "in_progress", "submitted"].includes(task.status ?? "")).map((task) => task.assignedMemberId));
     const members = (next.members ?? []).map((member): LiveMember => ({
       id: member.id, displayName: member.displayName, role: member.role, agentLabel: member.agentLabel || "AI", online: member.online !== false,
       state: member.agentState && member.agentState !== "idle" ? member.agentState : workingIds.has(member.id) ? "working" : "idle", detail: member.agentDetail, position: member.position,
