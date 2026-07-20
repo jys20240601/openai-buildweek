@@ -7,6 +7,7 @@ import { deriveCollaborationProjection,type CollaborationProjection } from "@/li
 import { authenticateCredential, consumeCredential, credentialForSecret,credentialForSecretRecord, issueCredential, listCredentials, revokeCredential, revokeCredentials } from "@/lib/credential-store";
 import { database } from "@/lib/db";
 import { appendRoomEvent,notifyCommittedRoomEvents,type AppendRoomEventInput,type RoomEvent } from "@/lib/room-event-store";
+import { RUN_BUDGET_DEFAULTS,actorRunLineage,appendTargetedWakeups,checkRunBudgets,deriveWakeupTargets,type RoutingOrigin } from "@/lib/agent-router";
 import { commandFingerprint,findCommandReceipt,storeCommandReceipt,type CommandReceipt } from "@/lib/command-receipt-store";
 
 type Value = string | number | bigint | Uint8Array | null;
@@ -61,6 +62,36 @@ const MAX_TASK_DEPENDENCIES = 50;
 const db = database;
 const roomEvent=(input:AppendRoomEventInput)=>appendRoomEvent(db(),input);
 function commitRoomEvents(events:RoomEvent|RoomEvent[]){db().exec("COMMIT");notifyCommittedRoomEvents(events);}
+
+type RouteWakeupsInput={sourceEventId:string;origin:RoutingOrigin;candidateMemberIds:string[];taskId?:string|null;createdAt:string;chargeRevision?:boolean};
+
+/**
+ * Route one committed typed mutation to its server-decided targets inside the caller's
+ * open transaction. Causal ceilings are charged from the actor's active run lineage, so a
+ * chain that has already reached a limit records one suppression instead of another wakeup.
+ */
+function routeWakeups(auth:RoomAuth,input:RouteWakeupsInput){
+  const lineage=actorRunLineage(db(),auth.roomId,auth.memberId);
+  const causationDepth=(lineage.causationDepth||0)+1,revisionsUsed=(lineage.revisionsUsed||0)+(input.chargeRevision?1:0);
+  const verdict=checkRunBudgets({
+    maxTurns:RUN_BUDGET_DEFAULTS.maxTurns,turnsUsed:0,maxToolActions:RUN_BUDGET_DEFAULTS.maxToolActions,toolActionsUsed:0,
+    maxRetries:RUN_BUDGET_DEFAULTS.maxRetries,retriesUsed:0,maxRevisions:RUN_BUDGET_DEFAULTS.maxRevisions,revisionsUsed:lineage.revisionsUsed||0,
+    maxCausationDepth:lineage.maxCausationDepth,causationDepth:lineage.causationDepth||0,deadlineAt:"",
+  },input.createdAt,{causationDepth:1,...input.chargeRevision?{revisions:1}:{}});
+  const targets=deriveWakeupTargets({origin:input.origin,actorMemberId:auth.memberId,candidateMemberIds:input.candidateMemberIds,taskId:input.taskId});
+  if(!targets.length)return [];
+  if(verdict.exhausted){
+    return [roomEvent({roomId:auth.roomId,type:"agent.wakeup.suppressed",actorMemberId:auth.memberId,targetType:"room",targetId:auth.roomId,
+      causeEventId:input.sourceEventId,correlationId:input.sourceEventId,
+      payload:{wakeupKind:targets[0].wakeupKind,terminalReason:verdict.reason,budget:verdict.reason==="revision_budget_exhausted"?"revision":"causation"},createdAt:input.createdAt})];
+  }
+  appendTargetedWakeups(db(),{roomId:auth.roomId,sourceEventId:input.sourceEventId,causeEventId:input.sourceEventId,createdAt:input.createdAt,
+    facts:{origin:input.origin,actorMemberId:auth.memberId,candidateMemberIds:input.candidateMemberIds,taskId:input.taskId},
+    lineage:{causationDepth,revisionsUsed,retriesUsed:lineage.retriesUsed}});
+  return [];
+}
+
+const approvedHostIds=(roomId:string)=>(db().prepare("SELECT id FROM members WHERE room_id=? AND role='host' AND membership_status='approved' AND removed_at IS NULL ORDER BY created_at,id").all(roomId) as Row[]).map((row)=>asString(row.id));
 const receiptKey=(auth:RoomAuth,capability:string,commandId:string)=>({scopeType:"room" as const,scopeId:auth.roomId,actorScope:`member:${auth.memberId}:credential:${auth.credentialId||auth.credentialClass}`,capability,commandId});
 const receiptView=(receipt:CommandReceipt)=>({id:receipt.id,eventStartSequence:receipt.eventStartSequence,eventEndSequence:receipt.eventEndSequence});
 
@@ -611,9 +642,10 @@ export function createTask(auth: RoomAuth, input: CreateTaskInput) {
     const requestId=commandRequestId("task",commandId,auth.memberId);
     const audit=auditEvent(auth,{capability:"task.create",targetType:"task",targetId:task.id,action:"task.created",before:{status:"absent"},after:{status:task.status,assignedMemberId:task.ownerMemberId,version:1},requestId,createdAt:task.createdAt});
     const event=roomEvent({roomId:auth.roomId,type:"task.created",actorMemberId:auth.memberId,targetType:"task",targetId:task.id,targetMemberId:task.ownerMemberId,correlationId:requestId,commandId:requestId,auditEventId:audit.id,payload:{status:task.status,version:1,ownerMemberId:task.ownerMemberId,dependencyCount:orderedDependencyIds.length,requiredWeight},createdAt:task.createdAt});
-    const receipt=storeCommandReceipt(db(),sharedKey,sharedFingerprint,{taskId:task.id,status:task.status,version:1},{start:event.sequence,end:event.sequence},task.createdAt);
+    const suppressed=routeWakeups(auth,{sourceEventId:event.id,origin:"assignment",candidateMemberIds:[task.ownerMemberId],taskId:task.id,createdAt:task.createdAt});
+    const receipt=storeCommandReceipt(db(),sharedKey,sharedFingerprint,{taskId:task.id,status:task.status,version:1},{start:event.sequence,end:(suppressed.at(-1)||event).sequence},task.createdAt);
     db().prepare("UPDATE tasks SET command_receipt_id=? WHERE id=?").run(receipt.id,task.id);
-    commitRoomEvents(event);
+    commitRoomEvents([event,...suppressed]);
     const created=db().prepare("SELECT * FROM tasks WHERE id=?").get(task.id) as Row;
     return {task:taskView(created,auth),replayed:false,receipt:receiptView(receipt)};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
@@ -786,6 +818,8 @@ export function createMentionAssignments(auth:RoomAuth,input:MentionAssignmentIn
       const row=db().prepare("SELECT * FROM tasks WHERE id=?").get(id) as Row;
       return {...taskView(row,auth),assignmentIndex:index};
     });
+    const routed=routeWakeups(auth,{sourceEventId:events[0].id,origin:"mention",candidateMemberIds:assignments.map((assignment)=>assignment.ownerMemberId),createdAt});
+    events.push(...routed);
     const receipt={message,tasks};
     db().prepare("INSERT INTO mention_assignment_commands(room_id,actor_member_id,command_id,fingerprint,result_json,created_at) VALUES(?,?,?,?,?,?)")
       .run(auth.roomId,auth.memberId,commandId,fingerprint,JSON.stringify(receipt),createdAt);
@@ -866,9 +900,10 @@ export function submitArtifact(auth: RoomAuth, input: ArtifactInput) {
       VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(id,auth.roomId,input.taskId || null,auth.memberId,input.fileName,storedName,input.mediaType,input.content.length,sha256,commandId,createdAt);
     const requestId=commandRequestId("artifact",commandId,auth.memberId);
     const event=roomEvent({roomId:auth.roomId,type:"artifact.submitted",actorMemberId:auth.memberId,targetType:"artifact",targetId:id,targetMemberId:auth.memberId,correlationId:requestId,commandId:requestId,payload:{taskId:input.taskId||"",mediaType:input.mediaType,byteSize:input.content.length,version:1,status:"pending_review"},createdAt});
-    const receipt=storeCommandReceipt(db(),key,fingerprint,{artifactId:id},{start:event.sequence,end:event.sequence},createdAt);
+    const suppressed=routeWakeups(auth,{sourceEventId:event.id,origin:"artifact.submitted",candidateMemberIds:approvedHostIds(auth.roomId),taskId:input.taskId||null,createdAt});
+    const receipt=storeCommandReceipt(db(),key,fingerprint,{artifactId:id},{start:event.sequence,end:(suppressed.at(-1)||event).sequence},createdAt);
     db().prepare("UPDATE artifacts SET command_receipt_id=? WHERE id=?").run(receipt.id,id);
-    commitRoomEvents(event);
+    commitRoomEvents([event,...suppressed]);
   } catch(error) {
     try{db().exec("ROLLBACK");}catch{}try{unlinkSync(path);}catch{}
     const duplicate=db().prepare("SELECT a.*,m.display_name AS author_name FROM artifacts a JOIN members m ON m.id=a.member_id WHERE a.member_id=? AND a.idempotency_key=?").get(auth.memberId,input.idempotencyKey) as Row|undefined;
@@ -931,9 +966,12 @@ export function reviewArtifact(auth: RoomAuth, artifactId: string, input: Review
     const requestId=commandRequestId("artifact-review",commandId,artifactId,auth.memberId);
     const audit=auditEvent(auth,{capability:"artifact.review",targetType:"artifact",targetId:artifactId,action:"artifact.reviewed",before:{reviewStatus:asString(artifact.status),version:currentVersion},after:{reviewStatus:input.decision,approved:input.decision==="approved",version:resultVersion},requestId,createdAt:reviewedAt});
     const event=roomEvent({roomId:auth.roomId,type:"artifact.reviewed",actorMemberId:auth.memberId,targetType:"artifact",targetId:artifactId,targetMemberId:asString(artifact.member_id),correlationId:requestId,commandId:requestId,auditEventId:audit.id,payload:{status:input.decision,version:resultVersion},createdAt:reviewedAt});
-    const receipt=storeCommandReceipt(db(),sharedKey,sharedFingerprint,{artifactId,status:input.decision,version:resultVersion,reviewedAt},{start:event.sequence,end:event.sequence},reviewedAt);
+    const suppressed=input.decision==="rejected"
+      ?routeWakeups(auth,{sourceEventId:event.id,origin:"artifact.rejected",candidateMemberIds:[asString(artifact.member_id)],taskId:asString(artifact.task_id)||null,createdAt:reviewedAt,chargeRevision:true})
+      :[];
+    const receipt=storeCommandReceipt(db(),sharedKey,sharedFingerprint,{artifactId,status:input.decision,version:resultVersion,reviewedAt},{start:event.sequence,end:(suppressed.at(-1)||event).sequence},reviewedAt);
     db().prepare("UPDATE artifact_review_commands SET command_receipt_id=? WHERE artifact_id=? AND actor_member_id=? AND command_id=?").run(receipt.id,artifactId,auth.memberId,commandId);
-    commitRoomEvents(event);
+    commitRoomEvents([event,...suppressed]);
     return {id:artifactId,status:input.decision,approved:input.decision==="approved",reviewNote:note,reviewedAt,version:resultVersion,replayed:false,receipt:receiptView(receipt)};
   } catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }

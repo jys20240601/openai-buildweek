@@ -13,6 +13,7 @@ export const ROOM_EVENT_TYPES=[
   "artifact.submitted","artifact.reviewed",
   "agent.run.claimed","agent.run.rekeyed","agent.run.renewed","agent.run.transitioned",
   "agent.run.cancelled","agent.run.retried","agent.run.released","agent.run.expired",
+  "agent.run.budget_exhausted","agent.wakeup.suppressed",
 ] as const;
 export type RoomEventType=typeof ROOM_EVENT_TYPES[number];
 
@@ -38,6 +39,8 @@ const payloadKeys:Record<RoomEventType,readonly string[]>={
   "agent.run.retried":["state","version","fenceGeneration","retryRunId","terminalReason"],
   "agent.run.released":["fromState","toState","version","fenceGeneration","terminalReason"],
   "agent.run.expired":["fromState","toState","version","fenceGeneration","terminalReason"],
+  "agent.run.budget_exhausted":["fromState","toState","version","fenceGeneration","terminalReason","budget"],
+  "agent.wakeup.suppressed":["wakeupKind","terminalReason","budget"],
 };
 
 export type RoomEvent={

@@ -413,6 +413,19 @@ const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 11,
+    name: "causal-wakeup-lineage",
+    up(database) {
+      // Wakeups carry the causal counters a claimed run inherits, so budgets survive
+      // the gap between the routed source mutation and the connector that claims it.
+      addColumn(database, "agent_wakeups", "causation_depth", "INTEGER NOT NULL DEFAULT 0");
+      addColumn(database, "agent_wakeups", "revisions_used", "INTEGER NOT NULL DEFAULT 0");
+      addColumn(database, "agent_wakeups", "retries_used", "INTEGER NOT NULL DEFAULT 0");
+      database.exec(`CREATE INDEX IF NOT EXISTS idx_agent_wakeups_source
+        ON agent_wakeups(room_id,source_event_id,wakeup_kind);`);
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync) {
