@@ -210,6 +210,13 @@ test("the exact actor, dependency, artifact, reason, terminal, and version gates
     const approved = await transition(fixture, fixture.host, fixture.hostToken, task.id, "approved", 3, "approve");
     expect(approved.status()).toBe(200);
     expect((await approved.json()).task).toMatchObject({ status: "approved", version: 4 });
+    const approvedRoom=await fixture.host.get(`/api/rooms/${fixture.code}`,{headers:headers(fixture.hostToken)});
+    const approvedProjection=(await approvedRoom.json()).room.projection as Projection;
+    expect(approvedProjection).toMatchObject({
+      progress:100,completionState:"incomplete",publicationReady:false,complete:false,
+      gates:{tasksApproved:true,requiredArtifactApproved:true,independentReviewApproved:false,hostPublished:false},
+      unmetGates:["independent_review","host_publication"],
+    });
     const replay = await transition(fixture, fixture.host, fixture.hostToken, task.id, "approved", 3, "approve");
     expect(replay.status()).toBe(200);
     expect(await replay.json()).toMatchObject({ replayed: true, task: { status: "approved", version: 4 } });
@@ -346,6 +353,16 @@ test("canonical projection is bounded, exact, deduplicated, and keeps later gate
     artifacts: [{ id: "artifact", taskId: "task", status: "approved", independentlyReviewed: true }],
     hostPublished: true,
   })).toMatchObject({ progress: 100, completionState: "complete", complete: true, unmetGates: [] });
+  const invalidated=deriveCollaborationProjection({
+    tasks:[{id:"task",status:"approved",requiredWeight:7}],
+    artifacts:[{id:"artifact",taskId:"task",status:"rejected",independentlyReviewed:true}],hostPublished:true,
+  });
+  expect(invalidated).toMatchObject({progress:100,completionState:"incomplete",complete:false});
+  expect(invalidated.unmetGates).toEqual(["required_artifact","independent_review"]);
+  const reordered=deriveCollaborationProjection({
+    tasks:[{id:"a",status:"approved",requiredWeight:1},{id:"b",status:"queued",requiredWeight:2}],artifacts:[],hostPublished:false,
+  });
+  expect(JSON.stringify(reordered)).toBe(JSON.stringify(partial));
 });
 
 test("room REST, post status, and MCP return byte-equivalent canonical projections", async () => {

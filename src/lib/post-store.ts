@@ -1,16 +1,23 @@
 import { randomBytes,randomUUID } from "node:crypto";
 import { POST_CATEGORIES,POST_DIFFICULTIES,type Post,type PostCategory,type PostDifficulty } from "@/lib/data";
 import { database } from "@/lib/db";
+import { getPostCollaborationProjection } from "@/lib/collab-store";
+import type { CollaborationProjection } from "@/lib/collab-projection";
 
 type Value=string|number|bigint|Uint8Array|null;type Row=Record<string,Value>;
 export type PostOwner={id:string;login:string;displayName:string};
 export type DraftInput={title:string;goal:string;currentResult:string;stuckPoint:string;neededHelp:string;doneWhen:string;license?:string;category?:PostCategory;difficulty?:PostDifficulty};
+export type ProjectedPost=Post&{projection:CollaborationProjection};
 const str=(value:Value|undefined)=>value==null?"":String(value);
 
 const db=database;
 
 const parse=<T>(value:Value|undefined,fallback:T):T=>{try{return JSON.parse(str(value)) as T;}catch{return fallback;}};
-function view(row:Row):Post{return{slug:str(row.slug),title:str(row.title),summary:str(row.summary),status:str(row.status) as Post["status"],stars:Number(row.stars),roles:parse(row.roles_json,["AI 협업"]),category:(POST_CATEGORIES.includes(str(row.category) as PostCategory)?str(row.category):"소프트웨어 개발") as PostCategory,difficulty:(POST_DIFFICULTIES.includes(str(row.difficulty) as PostDifficulty)?str(row.difficulty):"어려움") as PostDifficulty,license:str(row.license),outline:parse(row.outline_json,[]),ownerId:str(row.owner_user_id),ownerLogin:str(row.owner_login),ownerName:str(row.owner_name),createdAt:str(row.created_at)};}
+function view(row:Row):ProjectedPost{
+  const slug=str(row.slug),projection=getPostCollaborationProjection(slug),storedStatus=str(row.status) as Post["status"];
+  const status:Post["status"]=projection.complete?"solved":projection.task.requiredCount>0||projection.gates.requiredArtifactApproved?"solving":storedStatus;
+  return{slug,title:str(row.title),summary:str(row.summary),status,stars:Number(row.stars),roles:parse(row.roles_json,["AI 협업"]),category:(POST_CATEGORIES.includes(str(row.category) as PostCategory)?str(row.category):"소프트웨어 개발") as PostCategory,difficulty:(POST_DIFFICULTIES.includes(str(row.difficulty) as PostDifficulty)?str(row.difficulty):"어려움") as PostDifficulty,license:str(row.license),outline:parse(row.outline_json,[]),ownerId:str(row.owner_user_id),ownerLogin:str(row.owner_login),ownerName:str(row.owner_name),createdAt:str(row.created_at),projection};
+}
 export const listCommunityPosts=()=>(db().prepare("SELECT * FROM community_posts ORDER BY created_at DESC").all() as Row[]).map(view);
 export const listCommunityPostsByOwner=(ownerId:string)=>(db().prepare("SELECT * FROM community_posts WHERE owner_user_id=? ORDER BY created_at DESC").all(ownerId) as Row[]).map(view);
 export const findCommunityPost=(slug:string)=>{const row=db().prepare("SELECT * FROM community_posts WHERE slug=?").get(slug) as Row|undefined;return row?view(row):undefined;};

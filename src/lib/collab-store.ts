@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, resolve, sep } from "node:path";
 import { authorizeAction, type CollabPrincipal } from "@/lib/collab-policy";
 import { appendAuditEvent } from "@/lib/audit-store";
+import { deriveCollaborationProjection,type CollaborationProjection } from "@/lib/collab-projection";
 import { authenticateCredential, consumeCredential, credentialForSecret, issueCredential, listCredentials, revokeCredential, revokeCredentialBySecret, revokeCredentials } from "@/lib/credential-store";
 import { database } from "@/lib/db";
 
@@ -53,6 +54,32 @@ const MAX_TASK_DEPENDENCIES = 50;
 
 // ponytail: DatabaseSync fits the <50-seat LAN MVP; switch to async Postgres before public scale.
 const db = database;
+
+function committedRead<T>(read:()=>T) {
+  const connection=db();
+  if(connection.isTransaction)return read();
+  connection.exec("BEGIN");
+  try{const result=read();connection.exec("COMMIT");return result;}
+  catch(error){try{connection.exec("ROLLBACK");}catch{}throw error;}
+}
+
+function projectionForRoom(roomId:string,postSlug?:string|null):CollaborationProjection {
+  const taskRows=db().prepare("SELECT id,workflow_status,status,required_weight FROM tasks WHERE room_id=? ORDER BY created_at,id").all(roomId) as Row[];
+  const artifactRows=db().prepare("SELECT id,task_id,status FROM artifacts WHERE room_id=? ORDER BY created_at,id").all(roomId) as Row[];
+  const post=postSlug?db().prepare("SELECT status FROM community_posts WHERE slug=?").get(postSlug) as Row|undefined:undefined;
+  return deriveCollaborationProjection({
+    tasks:taskRows.map((task)=>({id:asString(task.id),status:taskState(task),requiredWeight:Number(task.required_weight||1)})),
+    artifacts:artifactRows.map((artifact)=>({id:asString(artifact.id),taskId:asString(artifact.task_id)||null,status:asString(artifact.status),independentlyReviewed:false})),
+    hostPublished:asString(post?.status)==="solved",
+  });
+}
+
+export function getPostCollaborationProjection(postSlug:string) {
+  return committedRead(()=>{
+    const room=db().prepare("SELECT id FROM rooms WHERE post_slug=?").get(postSlug) as Row|undefined;
+    return room?projectionForRoom(asString(room.id),postSlug):deriveCollaborationProjection({tasks:[],artifacts:[],hostPublished:false});
+  });
+}
 
 function auditEvent(auth:RoomAuth,input:{capability:string;targetType:string;targetId:string;action:string;before?:Record<string,unknown>;after?:Record<string,unknown>;outcome?:string;requestId:string;createdAt?:string}){
   const actor=db().prepare("SELECT user_id FROM members WHERE id=? AND room_id=?").get(auth.memberId,auth.roomId) as Row|undefined;
@@ -543,15 +570,18 @@ function artifactRows(auth: RoomAuth) {
 export const listArtifacts = (auth: RoomAuth) => artifactRows(auth).map(artifactView);
 
 export function getPostCollaborationSummary(postSlug:string){
+  return committedRead(()=>{
   const room=db().prepare("SELECT id,created_at FROM rooms WHERE post_slug=?").get(postSlug) as Row|undefined;
-  if(!room)return {participants:0,totalTasks:0,approvedTasks:0,approvedArtifacts:0,pendingArtifacts:0,rejectedArtifacts:0,phase:"참여 열림",lastActivity:null};
+  const empty=deriveCollaborationProjection({tasks:[],artifacts:[],hostPublished:false});
+  if(!room)return {participants:0,totalTasks:0,approvedTasks:0,approvedArtifacts:0,pendingArtifacts:0,rejectedArtifacts:0,phase:"참여 열림",lastActivity:null,projection:empty};
   const count=(sql:string,...args:Value[])=>Number((db().prepare(sql).get(...args) as Row|undefined)?.count||0),roomId=room.id;
-  const participants=count("SELECT COUNT(*) count FROM members WHERE room_id=? AND membership_status='approved'",roomId);
-  const totalTasks=count("SELECT COUNT(*) count FROM tasks WHERE room_id=?",roomId),approvedTasks=count("SELECT COUNT(*) count FROM tasks WHERE room_id=? AND status='approved'",roomId);
+  const participants=count("SELECT COUNT(*) count FROM members WHERE room_id=? AND membership_status='approved' AND removed_at IS NULL",roomId);
+  const projection=projectionForRoom(asString(roomId),postSlug),totalTasks=projection.task.requiredCount,approvedTasks=projection.task.approvedCount;
   const approvedArtifacts=count("SELECT COUNT(*) count FROM artifacts WHERE room_id=? AND status='approved'",roomId),pendingArtifacts=count("SELECT COUNT(*) count FROM artifacts WHERE room_id=? AND status='pending_review'",roomId),rejectedArtifacts=count("SELECT COUNT(*) count FROM artifacts WHERE room_id=? AND status='rejected'",roomId);
   const latest=(sql:string)=>asString((db().prepare(sql).get(roomId) as Row|undefined)?.latest),dates=[asString(room.created_at),latest("SELECT MAX(last_seen_at) latest FROM members WHERE room_id=?"),latest("SELECT MAX(updated_at) latest FROM tasks WHERE room_id=?"),latest("SELECT MAX(COALESCE(reviewed_at,created_at)) latest FROM artifacts WHERE room_id=?")].filter(Boolean).sort();
-  const complete=approvedArtifacts>0&&!pendingArtifacts&&(!totalTasks||approvedTasks===totalTasks),active=participants>1||totalTasks>0||approvedArtifacts+pendingArtifacts+rejectedArtifacts>0;
-  return {participants,totalTasks,approvedTasks,approvedArtifacts,pendingArtifacts,rejectedArtifacts,phase:complete?"협업 완료":active?"협업 진행":"참여 열림",lastActivity:dates.at(-1)||null};
+  const active=participants>1||totalTasks>0||approvedArtifacts+pendingArtifacts+rejectedArtifacts>0;
+  return {participants,totalTasks,approvedTasks,approvedArtifacts,pendingArtifacts,rejectedArtifacts,phase:projection.complete?"협업 완료":active?"협업 진행":"참여 열림",lastActivity:dates.at(-1)||null,projection};
+  });
 }
 
 export function listPostArtifacts(postSlug:string,auth?:RoomAuth){
@@ -639,15 +669,17 @@ export function reviewArtifact(auth: RoomAuth, artifactId: string, decision: "ap
 
 export function snapshot(auth: RoomAuth) {
   authorizeAction(auth,"room.read");
+  return committedRead(()=>{
   const room=db().prepare("SELECT * FROM rooms WHERE id=?").get(auth.roomId) as Row;
-  const host=db().prepare("SELECT id,display_name FROM members WHERE room_id=? AND role='host' AND membership_status='approved' LIMIT 1").get(auth.roomId) as Row;
+  const host=db().prepare("SELECT id,display_name FROM members WHERE room_id=? AND role='host' AND membership_status='approved' AND removed_at IS NULL LIMIT 1").get(auth.roomId) as Row;
   return {
     id:asString(room.id),code:asString(room.code),title:asString(room.title),postSlug:asString(room.post_slug)||null,hostMemberId:asString(host.id),hostName:asString(host.display_name),
     me:{id:auth.memberId,displayName:auth.displayName,role:auth.role,online:true},
-    members:(db().prepare("SELECT * FROM members WHERE room_id=? AND membership_status='approved' ORDER BY created_at").all(auth.roomId) as Row[]).map(memberView),
-    joinRequests:auth.role === "host" ? (db().prepare("SELECT id,display_name,agent_label,created_at FROM members WHERE room_id=? AND role='member' AND membership_status='pending' ORDER BY created_at").all(auth.roomId) as Row[]).map((member)=>({id:asString(member.id),displayName:asString(member.display_name),agentLabel:asString(member.agent_label)||"AI",createdAt:asString(member.created_at)})) : [],
-    tasks:listTasks(auth),messages:listMessages(auth),artifacts:listArtifacts(auth),createdAt:asString(room.created_at),
+    members:(db().prepare("SELECT * FROM members WHERE room_id=? AND membership_status='approved' AND removed_at IS NULL ORDER BY created_at,id").all(auth.roomId) as Row[]).map(memberView),
+    joinRequests:auth.role === "host" ? (db().prepare("SELECT id,display_name,agent_label,created_at FROM members WHERE room_id=? AND role='member' AND membership_status='pending' ORDER BY created_at,id").all(auth.roomId) as Row[]).map((member)=>({id:asString(member.id),displayName:asString(member.display_name),agentLabel:asString(member.agent_label)||"AI",createdAt:asString(member.created_at)})) : [],
+    tasks:listTasks(auth),messages:listMessages(auth),artifacts:listArtifacts(auth),projection:projectionForRoom(auth.roomId,asString(room.post_slug)||null),createdAt:asString(room.created_at),
   };
+  });
 }
 
 console.assert(createHash("sha256").update("opencollab-proof").digest("hex").length===64,"SHA-256 token invariant failed");
