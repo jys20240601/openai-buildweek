@@ -130,7 +130,7 @@ test("membership, protected state, legal task actions, stale recovery, and focus
   try {
     const protectedMessage = await host.context().request.post(`/api/rooms/${code}/messages`, {
       headers: authorization(hostSession.token),
-      data: { body: protectedCanary },
+      data: { body: protectedCanary, commandId: "protected-canary" },
     });
     expect(protectedMessage).toBeOK();
 
@@ -326,15 +326,15 @@ test("loading, retryable, revoked, credential, and host audit panels fail closed
 
     await host.context().request.post(`/api/rooms/${code}/messages`, {
       headers: authorization(hostSession.token),
-      data: { body: messageCanary },
+      data: { body: messageCanary, commandId: "security-message" },
     });
     await host.context().request.post(`/api/rooms/${code}/artifacts`, {
       headers: authorization(hostSession.token),
       data: { fileName: "audit-canary.txt", mediaType: "text/plain", encoding: "utf8", content: artifactCanary, idempotencyKey: `audit-${Date.now()}` },
     });
     await Promise.all([
-      host.context().request.post(`/api/rooms/${code}/agent-launch`, { headers: authorization(hostSession.token) }),
-      host.context().request.post(`/api/rooms/${code}/agent-launch`, { headers: authorization(hostSession.token) }),
+      host.context().request.post(`/api/rooms/${code}/agent-launch`, { headers: authorization(hostSession.token), data: { commandId: "security-launch-one" } }),
+      host.context().request.post(`/api/rooms/${code}/agent-launch`, { headers: authorization(hostSession.token), data: { commandId: "security-launch-two" } }),
     ]);
 
     const roomGate = new Promise<void>((resolve) => { releaseRoom = resolve; });
@@ -398,7 +398,7 @@ test("loading, retryable, revoked, credential, and host audit panels fail closed
     await host.route(`**/api/rooms/${code}`, async (route) => {
       await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "unavailable" }) });
     });
-    await expect(host.getByRole("alert").filter({ hasText: "연결이 불안정합니다. 입력 내용은 보관했어요. 다시 시도해 주세요." })).toBeVisible({ timeout: 5_000 });
+    await expect(host.getByRole("alert").filter({ hasText: "연결이 불안정합니다. 입력 내용은 보관했어요. 다시 시도해 주세요." })).toBeVisible({ timeout: 20_000 });
     expect(await host.getByLabel("공용 채팅").inputValue()).toBe(retryDraft);
     const retryButton = host.getByRole("button", { name: "다시 시도" });
     await expect(retryButton).toBeVisible();
@@ -415,7 +415,7 @@ test("loading, retryable, revoked, credential, and host audit panels fail closed
     expect(current).toBeTruthy();
     expect(await host.context().request.delete(`/api/rooms/${code}/credentials`, {
       headers: authorization(activeSession.token),
-      data: { credentialId: current!.id },
+      data: { credentialId: current!.id, commandId: "revoke-current-browser" },
     }).then((response) => response.status())).toBe(204);
     await expect(host.getByTestId("live-room")).toHaveAttribute("data-membership", "denied", { timeout: 10_000 });
     await expect(host.getByTestId("live-room")).not.toContainText(messageCanary);
@@ -440,7 +440,7 @@ test("resident AI can recommend artifacts but only the human host browser can ap
     const row = panel.getByTestId("artifact-row").filter({ hasText: "human-gate.md" });
     await expect(row).toContainText("pending", { timeout: 10_000 });
 
-    const roomAgentResponse = await host.context().request.post(`/api/rooms/${code}/agent-token`, { headers: authorization(hostSession.token) });
+    const roomAgentResponse = await host.context().request.post(`/api/rooms/${code}/agent-token`, { headers: authorization(hostSession.token), data: { commandId: "human-review-agent" } });
     expect(roomAgentResponse.status()).toBe(201);
     const roomAgentToken = String((await roomAgentResponse.json()).token);
     const tools = await mcpTools(host.context().request, roomAgentToken);
@@ -476,7 +476,7 @@ test("a mention call pauses while chat has focus and resumes after blur", async 
     await chat.focus();
     const callBody = `@${memberName} 회의 자리로 와 줘`;
     expect(await host.context().request.post(`/api/rooms/${code}/messages`, {
-      headers: authorization(hostSession.token), data: { body: callBody },
+      headers: authorization(hostSession.token), data: { body: callBody, commandId: "call-pause-message" },
     })).toBeOK();
     await expect(member.getByTestId("live-room")).toContainText(callBody, { timeout: 10_000 });
     const game = member.getByTestId("pixel-office-game");
@@ -557,26 +557,27 @@ test("MCP AI speech requires a concise informal model-prefixed mole register whi
     const code = String(payload.room.code);
     const token = String(payload.token);
 
-    const missingPrefix = await mcpCall(context.request, token, "send_room_message", { body: "근거를 다 팠어." });
+    const missingPrefix = await mcpCall(context.request, token, "send_room_message", { body: "근거를 다 팠어.", commandId: "speech-missing-prefix" });
     expect(await missingPrefix.text()).toContain("AI_CHAT_REWRITE_REQUIRED");
 
-    const honorific = await mcpCall(context.request, token, "send_room_message", { body: "[AI·Codex] 근거를 정리했습니다." });
+    const honorific = await mcpCall(context.request, token, "send_room_message", { body: "[AI·Codex] 근거를 정리했습니다.", commandId: "speech-honorific" });
     const honorificText = await honorific.text();
     expect(honorificText).toContain("AI_CHAT_REWRITE_REQUIRED");
     expect(honorificText).toContain("rewriteInstruction");
 
     const overlong = await mcpCall(context.request, token, "send_room_message", {
       body: `[AI·Codex] ${"굴을 아주 길게 파면서 근거를 확인했어 ".repeat(10)}. 다음도 볼게. 마지막도 말할게.`,
+      commandId: "speech-overlong",
     });
     expect(await overlong.text()).toContain("AI_CHAT_REWRITE_REQUIRED");
 
     const acceptedBody = "[AI·Codex] 근거 굴을 세 군데 팠어. 남은 위험도 더 볼게.";
-    const accepted = await mcpCall(context.request, token, "send_room_message", { body: acceptedBody });
+    const accepted = await mcpCall(context.request, token, "send_room_message", { body: acceptedBody, commandId: "speech-accepted" });
     expect(accepted).toBeOK();
     expect(await accepted.text()).not.toContain("AI_CHAT_REWRITE_REQUIRED");
 
     const humanBody = "사람 메시지는 정중하게 작성했습니다.";
-    const human = await context.request.post(`/api/rooms/${code}/messages`, { headers: authorization(token), data: { body: humanBody } });
+    const human = await context.request.post(`/api/rooms/${code}/messages`, { headers: authorization(token), data: { body: humanBody, commandId: "speech-human" } });
     expect(human).toBeOK();
     expect((await human.json()).message.body).toBe(humanBody);
 

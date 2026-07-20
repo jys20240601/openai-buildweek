@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { clientId } from "@/lib/client-id";
 import { AuditPanel } from "@/components/audit-panel";
 import { CredentialPanel } from "@/components/credential-panel";
+import { useLocale } from "@/components/locale-provider";
 import type { CollaborationProjection } from "@/lib/collab-projection";
 
 export type AgentState = "idle" | "working" | "researching" | "meeting" | "error" | "done";
@@ -35,7 +36,7 @@ type Task = {
 };
 type Artifact = { id: string; memberId?: string; authorName?: string; taskId?: string; fileName: string; mediaType?: string; byteSize?: number; status?: string; approved?: boolean; reviewStatus?: string; reviewNote?: string; version: number };
 type JoinRequest = { id: string; displayName: string; agentLabel: string; createdAt?: string };
-type Room = { code: string; title: string; hostMemberId: string; me?: Member; members: Member[]; messages: Message[]; tasks: Task[]; artifacts: Artifact[]; joinRequests?: JoinRequest[]; projection?: CollaborationProjection };
+type Room = { code: string; title: string; hostMemberId: string; latestSequence?:number;me?: Member; members: Member[]; messages: Message[]; tasks: Task[]; artifacts: Artifact[]; joinRequests?: JoinRequest[]; projection?: CollaborationProjection };
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const AI_MODELS = ["Codex","Claude","ChatGPT","Gemini","Cursor"];
@@ -98,12 +99,13 @@ function acceptedMediaType(file: File) {
 }
 
 export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }: { postSlug: string; postTitle: string; onRoomChange: (room: LiveRoomView) => void; presencePosition?: PresencePosition }) {
+  const { t }=useLocale();
   const [session, setSession] = useState<Session | null>(null);
   const [pendingSession, setPendingSession] = useState<PendingSession | null>(null);
   const [room, setRoom] = useState<Room | null>(null);
   const [authUser,setAuthUser]=useState<GitHubUser|null>();
   const [hydrated, setHydrated] = useState(false);
-  const [connection, setConnection] = useState<"connecting" | "online" | "retrying">("connecting");
+  const [connection, setConnection] = useState<"connecting" | "online" | "retrying" | "repairing">("connecting");
   const [lastSync, setLastSync] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -121,12 +123,14 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const syncing = useRef<Promise<void> | null>(null);
   const roomRef = useRef<Room | null>(null);
   const authorizedRoom = useRef(false);
+  const repairing = useRef(false);
   const presenceQueue = useRef<PresencePosition | undefined>(undefined);
   const presenceSending = useRef(false);
   const presenceTimer = useRef<number | undefined>(undefined);
   const lastPresenceSent = useRef(0);
   const mentionOperation = useRef<{signature:string;commandId:string}|null>(null);
   const artifactOperation = useRef<{signature:string;idempotencyKey:string;fileName:string}|null>(null);
+  const appliedCursor=useRef(0);
   const storageKey = `opencollab:live-room:${postSlug}`;
 
   useEffect(() => {
@@ -154,10 +158,14 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
 
   const request = useCallback(async (path: string, init?: RequestInit) => {
     if (!session) throw new Error("먼저 라이브 룸에 참가해 주세요.");
+    const method=(init?.method||"GET").toUpperCase();
+    if(repairing.current&&!['GET','HEAD'].includes(method))throw new Error(t("replayRepairing"));
     let token=session.token;
     try { const stored=JSON.parse(localStorage.getItem(storageKey)||"{}") as Partial<Session>; if(stored.code===session.code&&stored.token)token=stored.token; } catch {}
     return fetch(path, { ...init, headers: { Authorization: `Bearer ${token}`, ...init?.headers } });
-  }, [session,storageKey]);
+  }, [session,storageKey,t]);
+
+  useEffect(()=>{repairing.current=connection==="repairing";},[connection]);
 
   const projectRoom = useCallback((next: Room) => {
     const workingIds = new Set((next.tasks ?? []).filter((task) => ["queued", "in_progress", "submitted"].includes(task.status ?? "")).map((task) => task.assignedMemberId));
@@ -178,7 +186,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     onRoomChange({ connected: true, members, projection: next.projection, meId: me?.id, code: next.code, title: next.title, isHost: me?.role === "host" || me?.id === next.hostMemberId, call, speech });
   }, [onRoomChange, session?.name]);
 
-  const applyRoom = useCallback((next: Room) => { authorizedRoom.current = true; roomRef.current = next; setRoom(next); setDenied(""); setInitialRoomLoading(false); projectRoom(next); }, [projectRoom]);
+  const applyRoom = useCallback((next: Room) => { authorizedRoom.current = true; roomRef.current = next; setRoom(next); setDenied(""); setInitialRoomLoading(false); projectRoom(next);if(Number.isSafeInteger(next.latestSequence))appliedCursor.current=Number(next.latestSequence); }, [projectRoom]);
   const clearProtected = useCallback((message: string) => {
     roomRef.current = null;
     presenceQueue.current = undefined;
@@ -269,7 +277,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     }
     const position = presenceQueue.current; presenceQueue.current = undefined; presenceSending.current = true; lastPresenceSent.current = Date.now();
     try {
-      const response = await request(`/api/rooms/${encodeURIComponent(session.code)}/heartbeat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ position }) });
+      const response = await request(`/api/rooms/${encodeURIComponent(session.code)}/heartbeat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ position,commandId:clientId() }) });
       if (response.status !== 429) await json(response);
     } catch {} finally { presenceSending.current = false; if (presenceQueue.current) void flushPresence(); }
   }, [request, session]);
@@ -283,10 +291,9 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
 
   useEffect(() => {
     if (!session) return;
-    void sync();
-    // ponytail: 월요일 소규모 수업은 1초 폴링. 대규모 운영 시 WebSocket presence로 교체한다.
-    const timer = window.setInterval(sync, 1_000);
-    return () => window.clearInterval(timer);
+    let stopped=false,timer:number|undefined,delay=15_000;void sync();
+    const reconcile=async()=>{await sync();if(stopped)return;timer=window.setTimeout(reconcile,delay);delay=Math.min(120_000,delay*2);};timer=window.setTimeout(reconcile,delay);
+    return () => {stopped=true;if(timer)window.clearTimeout(timer);};
   }, [session, sync]);
 
   useEffect(() => {
@@ -296,8 +303,12 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
       let retry = 500;
       while (!controller.signal.aborted) {
         try {
-          const response = await request(`/api/rooms/${encodeURIComponent(session.code)}/events`, { signal: controller.signal, headers: { Accept: "text/event-stream" } });
-          if (!response.ok || !response.body) throw new Error("PRESENCE_STREAM_FAILED");
+          const response = await request(`/api/rooms/${encodeURIComponent(session.code)}/events?after=${appliedCursor.current}`, { signal: controller.signal, headers: { Accept: "text/event-stream","Last-Event-ID":String(appliedCursor.current) } });
+          if(response.status===401||response.status===403){clearProtected(response.status===401?"연결 권한이 만료되었거나 해제되었습니다.":"이 작업실을 볼 권한이 없습니다.");break;}
+          if(response.headers.get("content-type")?.includes("application/json")){
+            const repair=await response.json() as {kind?:string;cursor?:number;snapshot?:Room};if(repair.kind!=="repair"||!repair.snapshot)throw new Error("REPAIR_FAILED");setConnection("repairing");applyRoom(repair.snapshot);appliedCursor.current=Number(repair.cursor||repair.snapshot.latestSequence||0);setNotice(t("replayRepaired"));setConnection("online");continue;
+          }
+          if (!response.ok || !response.body) throw new Error("EVENT_STREAM_FAILED");
           setConnection("online"); retry = 500;
           const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = "";
           while (!controller.signal.aborted) {
@@ -305,8 +316,9 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
             buffer += decoder.decode(chunk.value, { stream: true });
             const frames = buffer.split("\n\n"); buffer = frames.pop() ?? "";
             for (const frame of frames) {
-              const data = frame.split("\n").find((line) => line.startsWith("data: "))?.slice(6);
-              if (data) applyPresence(JSON.parse(data) as PresenceEvent);
+              const lines=frame.split("\n"),event=lines.find((line)=>line.startsWith("event: "))?.slice(7),data=lines.find((line) => line.startsWith("data: "))?.slice(6),id=Number(lines.find((line)=>line.startsWith("id: "))?.slice(4));
+              if(event==="presence"&&data)applyPresence(JSON.parse(data) as PresenceEvent);
+              else if(event==="room"&&data&&Number.isSafeInteger(id)&&id>appliedCursor.current){if(id!==appliedCursor.current+1)setConnection("repairing");await sync(true);}
             }
           }
         } catch { if (controller.signal.aborted) break; setConnection("retrying"); }
@@ -314,7 +326,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
       }
     };
     void run(); return () => controller.abort();
-  }, [applyPresence, request, session, sync]);
+  }, [applyPresence,applyRoom,clearProtected,request,session,sync,t]);
 
   async function enter(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -339,7 +351,8 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   async function post(path: string, body: unknown, form?: HTMLFormElement) {
     setPendingAction(path); setError("");
     try {
-      await json(await request(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+      const input=body&&typeof body==="object"&&!Array.isArray(body)?{...body as Record<string,unknown>,commandId:(body as Record<string,unknown>).commandId||clientId()}:body;
+      await json(await request(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }));
       form?.reset(); await sync();
     } catch (cause) { setError(errorText(cause)); }
     finally { setPendingAction(""); }
@@ -383,7 +396,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     if(!room||!removeTarget)return;
     const target=removeTarget;setPendingAction(`member:${target.id}`);setError("");
     try{
-      await json(await request(`/api/rooms/${room.code}/members/${target.id}`,{method:"DELETE"}));
+      await json(await request(`/api/rooms/${room.code}/members/${target.id}`,{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({commandId:clientId()})}));
       setRemoveTarget(null);await sync();
     }catch(cause){setError(errorText(cause));}
     finally{setPendingAction("");}
@@ -440,7 +453,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
         mentionOperation.current=null;
       }else{
         mentionOperation.current=null;
-        await json(await request(`/api/rooms/${room.code}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body: message }) }));
+        await json(await request(`/api/rooms/${room.code}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body: message,commandId:clientId() }) }));
       }
       form.reset(); await sync();
     } catch (cause) { await sync();if(targets.length)setNotice(`명령 결과를 확인하지 못했습니다. 같은 내용을 다시 보내도 중복 배정되지 않습니다. (${errorText(cause)})`);else setError(errorText(cause)); }
@@ -490,7 +503,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     if (!session || !room || !origin) return;
     setBusy(true); setError("");
     try {
-      const payload=await json(await request(`/api/rooms/${room.code}/agent-launch`,{method:"POST"})) as {launchCode?:unknown};
+      const payload=await json(await request(`/api/rooms/${room.code}/agent-launch`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({commandId:clientId()})})) as {launchCode?:unknown};
       if(typeof payload.launchCode!=="string"||!/^ocl_[A-Za-z0-9_-]{43}$/.test(payload.launchCode))throw new Error("AI 연결 코드를 만들지 못했습니다.");
       const protocol=origin.startsWith("https:")?'--proto "=https" ':"";
       const command = ["@echo off", "setlocal", "chcp 65001 >nul", "title WeDig Resident AI", `set "WEDIG_AGENT_LAUNCH=${payload.launchCode}"`, `set "WEDIG_ROOM_CODE=${room.code}"`, `set "WEDIG_ORIGIN=${origin}"`, "set \"WEDIG_AGENT_MAX_MS=14400000\"", "set \"WEDIG_RUNNER=%TEMP%\\WeDig-agent-%RANDOM%.mjs\"", "where node >nul 2>nul || goto no_node", "where codex >nul 2>nul || goto no_codex", "where curl.exe >nul 2>nul || goto no_curl", "codex login status >nul 2>nul && goto codex_ready", `if exist "%APPDATA%\\orca\\codex-runtime-home\\home" set "CODEX_HOME=%APPDATA%\\orca\\codex-runtime-home\\home"`, "codex login status >nul 2>nul || goto no_login", ":codex_ready", `curl.exe -fsS ${protocol}"${origin}/wedig-agent.mjs" -o "%WEDIG_RUNNER%" || goto failed`, "echo [WeDig] Resident AI connected. Keep this window open.", "node \"%WEDIG_RUNNER%\"", "if errorlevel 1 goto failed", "goto cleanup", ":failed", "echo [WeDig] Connection failed.", "pause", "goto cleanup", ":no_node", "echo [WeDig] Node.js is required.", "pause", "goto cleanup", ":no_codex", "echo [WeDig] Codex CLI is not installed or not on PATH.", "pause", "goto cleanup", ":no_curl", "echo [WeDig] curl.exe is required.", "pause", "goto cleanup", ":no_login", "echo [WeDig] Codex login is required. Run: codex login", "pause", ":cleanup", "set \"WEDIG_AGENT_LAUNCH=\"", "del \"%WEDIG_RUNNER%\" >nul 2>nul", "endlocal", "timeout /t 3 >nul", `(goto) 2>nul & del "%~f0"`].join("\r\n");
@@ -511,6 +524,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const memberNames = useMemo(() => Object.fromEntries(members.map((member) => [member.id, member.displayName])), [members]);
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   const inviteUrl = `${origin}/posts/${postSlug}#live-room`;
+  const mutationsDisabled=connection==="repairing",connectionCopy=t(connection==="online"?"replayConnected":connection==="repairing"?"replayRepairing":"replayReconnecting");
   if (!hydrated || (session&&!room&&initialRoomLoading)) return <section className="live-room live-gate live-loading" id="live-room" data-testid="live-room" data-membership="loading"><h2>작업실 상태를 확인하는 중…</h2><div aria-hidden="true">{[0,1,2].map((row)=><span data-testid="live-skeleton" key={row}/>)}</div></section>;
   if (pendingSession) return <section className="live-room live-gate" id="live-room" data-testid="live-room" data-membership="pending">
     <header><div><span className="eyebrow">JOIN REQUESTED</span><h2>호스트 승인 대기 중</h2></div><span>두더지는 승인 후 등장</span></header>
@@ -529,16 +543,17 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
 
   return <section className="live-room live-console" id="live-room" data-testid="live-room" data-membership="active">
     <header className="live-head"><h2>{postTitle}</h2><button className="invite-link" data-testid="live-room-link" onClick={() => copy("link", inviteUrl)}>{copied === "link" ? "초대 링크 복사됨" : "초대 링크"}</button></header>
+    <p className="live-connection" role="status" aria-live="polite">{connectionCopy}</p>
     {error && <p className="live-error" role="alert">{error}</p>}
-    {connection==="retrying"&&error&&<button className="live-retry" onClick={()=>void sync()}>다시 시도</button>}
+    {connection==="retrying"&&<button className="live-retry" onClick={()=>void sync()}>{t("replayRetry")}</button>}
     {notice&&<p className="live-notice" role="status">{notice}</p>}
-    {isHost && !!room.joinRequests?.length && <article className="live-card live-requests" data-testid="join-requests"><h3>🔔 참여 요청 <span>{room.joinRequests.length}</span></h3><ul>{room.joinRequests.map((join)=>{const action=`/api/rooms/${room.code}/requests/${join.id}/review`;return <li key={join.id}><div><b>{join.displayName}</b><small>{join.agentLabel}</small></div><button className="approve" disabled={pendingAction===action} onClick={()=>void post(action,{decision:"approved"})}>승인</button><button disabled={pendingAction===action} onClick={()=>void post(action,{decision:"rejected"})}>거절</button></li>;})}</ul></article>}
+    {isHost && !!room.joinRequests?.length && <article className="live-card live-requests" data-testid="join-requests"><h3>🔔 참여 요청 <span>{room.joinRequests.length}</span></h3><ul>{room.joinRequests.map((join)=>{const action=`/api/rooms/${room.code}/requests/${join.id}/review`;return <li key={join.id}><div><b>{join.displayName}</b><small>{join.agentLabel}</small></div><button className="approve" disabled={mutationsDisabled||pendingAction===action} onClick={()=>void post(action,{decision:"approved"})}>승인</button><button disabled={mutationsDisabled||pendingAction===action} onClick={()=>void post(action,{decision:"rejected"})}>거절</button></li>;})}</ul></article>}
     <div className="live-game-grid">
-      <article className="live-card live-chat-card"><h3>💬 공용 채팅 {isHost && <small>· @이름으로 명령</small>}</h3><div className="live-messages" aria-live="polite">{(room.messages ?? []).map((message) => <p key={message.id}><b>{message.authorName || message.displayName || memberNames[message.memberId ?? ""] || "참여자"}</b> {message.body}</p>)}</div><form className="live-inline" onSubmit={sendMessage}><label className="sr-only" htmlFor="live-chat">공용 채팅</label><input id="live-chat" name="body" required maxLength={4000} placeholder={isHost ? "채팅 또는 @이름 작업 명령…" : "모두에게 말하기…"} /><button disabled={busy}>전송</button></form></article>
+      <article className="live-card live-chat-card"><h3>💬 공용 채팅 {isHost && <small>· @이름으로 명령</small>}</h3><div className="live-messages" aria-live="polite">{(room.messages ?? []).map((message) => <p key={message.id}><b>{message.authorName || message.displayName || memberNames[message.memberId ?? ""] || "참여자"}</b> {message.body}</p>)}</div><form className="live-inline" onSubmit={sendMessage}><label className="sr-only" htmlFor="live-chat">공용 채팅</label><input id="live-chat" name="body" required maxLength={4000} placeholder={isHost ? "채팅 또는 @이름 작업 명령…" : "모두에게 말하기…"} /><button disabled={busy||mutationsDisabled}>전송</button></form></article>
       <aside className="live-side">
-        <article className="live-card"><h3>🐾 접속 두더지 <span>{members.length}</span></h3><ul className="live-roster" data-testid="live-roster">{members.map((member) => <li key={member.id} data-testid="member-row"><img src={moleAvatar(member)} alt="" /><div><b>{member.displayName}{member.id === me?.id ? " (나)" : ""}</b><small>{member.agentLabel || "AI"}{member.role === "host" ? " · 방장" : ""}</small></div><em className={member.online === false ? "away" : ""}>{member.online === false ? "자리 비움" : member.agentState === "working" ? "작업 중" : "온라인"}</em>{isHost&&member.role!=="host"&&<button className="member-remove" disabled={pendingAction===`member:${member.id}`} onClick={()=>setRemoveTarget(member)}>내보내기</button>}</li>)}</ul></article>
+        <article className="live-card"><h3>🐾 접속 두더지 <span>{members.length}</span></h3><ul className="live-roster" data-testid="live-roster">{members.map((member) => <li key={member.id} data-testid="member-row"><img src={moleAvatar(member)} alt="" /><div><b>{member.displayName}{member.id === me?.id ? " (나)" : ""}</b><small>{member.agentLabel || "AI"}{member.role === "host" ? " · 방장" : ""}</small></div><em className={member.online === false ? "away" : ""}>{member.online === false ? "자리 비움" : member.agentState === "working" ? "작업 중" : "온라인"}</em>{isHost&&member.role!=="host"&&<button className="member-remove" disabled={mutationsDisabled||pendingAction===`member:${member.id}`} onClick={()=>setRemoveTarget(member)}>내보내기</button>}</li>)}</ul></article>
         <article className="live-card live-projection"><h3>완료 상태 <span>{room.projection?.progress??0}%</span></h3><progress max={100} value={room.projection?.progress??0}/><p>{room.projection?.completionState??"incomplete"}</p><ul>{(room.projection?.unmetGates??[]).map((gate)=><li key={gate}>{GATE_LABEL[gate]??gate}</li>)}</ul></article>
-        <article className="live-card"><h3>📋 작업 퀘스트 <span>{room.tasks?.length??0}</span></h3>{isHost&&<form className="live-task-form" onSubmit={createRoomTask}><label>작업 담당자<select name="ownerMemberId" aria-label="작업 담당자" required defaultValue=""><option value="" disabled>승인된 참여자 선택</option>{members.map((member)=><option value={member.id} key={member.id}>{member.displayName}</option>)}</select></label><label>작업 제목<input name="title" aria-label="작업 제목" required maxLength={160}/></label><label>완료 기준<textarea name="acceptanceCriteria" aria-label="완료 기준" required maxLength={4000}/></label><button disabled={pendingAction==="task:create"}>{pendingAction==="task:create"?"처리 중…":"작업 만들기"}</button></form>}<ul className="live-tasks">{(room.tasks ?? []).map((task) => <li key={task.id} data-testid="task-card"><div><b>{task.title}</b><span>담당자: {memberNames[task.ownerMemberId]||"없음"}</span><span>{task.acceptanceCriteria}</span><span>{task.dependencyIds.length?`의존 작업 ${task.dependencyIds.map((id)=>room.tasks.find((item)=>item.id===id)?.title||id).join(", ")}`:"의존 작업 없음"}</span><span>{task.status} · 버전 {task.version}</span>{task.terminalReason&&<span>종료 사유: {task.terminalReason}</span>}{task.allowedActions.some((action)=>action==="cancelled"||action==="rejected"||task.status==="submitted"&&action==="in_progress")&&<label>전환 사유<input aria-label={`${task.title} 전환 사유`} maxLength={2000} value={taskReasons[task.id]??""} onChange={(event)=>setTaskReasons((current)=>({...current,[task.id]:event.target.value}))}/></label>}</div><div className="task-actions">{task.allowedActions.map((action)=><button key={action} disabled={pendingAction===`task:${task.id}:${action}`} onClick={()=>void transitionRoomTask(task,action)}>{task.status==="submitted"&&action==="in_progress"?"수정 요청":TASK_ACTION_LABEL[action]}</button>)}</div></li>)}</ul>{!(room.tasks ?? []).length && <div className="live-empty"><strong>아직 배정된 작업이 없어요</strong><p>호스트가 작업을 만들면 이곳에 바로 나타납니다.</p></div>}</article>
+        <article className="live-card"><h3>📋 작업 퀘스트 <span>{room.tasks?.length??0}</span></h3>{isHost&&<form className="live-task-form" onSubmit={createRoomTask}><label>작업 담당자<select name="ownerMemberId" aria-label="작업 담당자" required defaultValue=""><option value="" disabled>승인된 참여자 선택</option>{members.map((member)=><option value={member.id} key={member.id}>{member.displayName}</option>)}</select></label><label>작업 제목<input name="title" aria-label="작업 제목" required maxLength={160}/></label><label>완료 기준<textarea name="acceptanceCriteria" aria-label="완료 기준" required maxLength={4000}/></label><button disabled={mutationsDisabled||pendingAction==="task:create"}>{pendingAction==="task:create"?"처리 중…":"작업 만들기"}</button></form>}<ul className="live-tasks">{(room.tasks ?? []).map((task) => <li key={task.id} data-testid="task-card"><div><b>{task.title}</b><span>담당자: {memberNames[task.ownerMemberId]||"없음"}</span><span>{task.acceptanceCriteria}</span><span>{task.dependencyIds.length?`의존 작업 ${task.dependencyIds.map((id)=>room.tasks.find((item)=>item.id===id)?.title||id).join(", ")}`:"의존 작업 없음"}</span><span>{task.status} · 버전 {task.version}</span>{task.terminalReason&&<span>종료 사유: {task.terminalReason}</span>}{task.allowedActions.some((action)=>action==="cancelled"||action==="rejected"||task.status==="submitted"&&action==="in_progress")&&<label>전환 사유<input aria-label={`${task.title} 전환 사유`} maxLength={2000} value={taskReasons[task.id]??""} onChange={(event)=>setTaskReasons((current)=>({...current,[task.id]:event.target.value}))}/></label>}</div><div className="task-actions">{task.allowedActions.map((action)=><button key={action} disabled={mutationsDisabled||pendingAction===`task:${task.id}:${action}`} onClick={()=>void transitionRoomTask(task,action)}>{task.status==="submitted"&&action==="in_progress"?"수정 요청":TASK_ACTION_LABEL[action]}</button>)}</div></li>)}</ul>{!(room.tasks ?? []).length && <div className="live-empty"><strong>아직 배정된 작업이 없어요</strong><p>호스트가 작업을 만들면 이곳에 바로 나타납니다.</p></div>}</article>
       </aside>
     </div>
     <article className="live-card live-artifact-panel" data-testid="artifact-panel">
@@ -547,16 +562,16 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
         <label>연결 작업<select name="taskId" aria-label="연결 작업" defaultValue=""><option value="">작업 없음</option>{(room.tasks ?? []).map((task)=><option value={task.id} key={task.id}>{task.title}</option>)}</select></label>
         <label>텍스트 작업물<textarea aria-label="텍스트 작업물" value={artifactText} onChange={(event)=>setArtifactText(event.target.value)} placeholder="파일 대신 텍스트를 제출할 수 있어요."/></label>
         <label>파일 작업물<input aria-label="파일 작업물" type="file" accept=".txt,.md,.json,.diff,.patch,.png,.jpg,.jpeg,.webp" onChange={(event)=>setArtifactFile(event.target.files?.[0] ?? null)}/></label>
-        <button disabled={busy}>{busy ? "제출 중…" : "작업물 제출"}</button>
+        <button disabled={busy||mutationsDisabled}>{busy ? "제출 중…" : "작업물 제출"}</button>
         <small>텍스트 또는 5MiB 이하 파일 하나를 제출하세요. 공개 결과에는 사람 호스트가 승인한 작업물만 표시됩니다.</small>
       </form>
-      <ul className="live-artifacts">{(room.artifacts ?? []).map((artifact)=><li key={artifact.id} data-testid="artifact-row"><div><b>{artifact.fileName}</b><small>{artifact.authorName ?? memberNames[artifact.memberId ?? ""] ?? "참여자"} · {artifact.status ?? artifact.reviewStatus ?? "pending"}</small>{artifact.reviewNote&&<p>{artifact.reviewNote}</p>}{isHost&&["pending","pending_review"].includes(artifact.status ?? artifact.reviewStatus ?? "pending")&&<label>사람 검토 메모<input aria-label={`${artifact.fileName} 검토 메모`} maxLength={1000} value={artifactReviewNotes[artifact.id] ?? ""} onChange={(event)=>setArtifactReviewNotes((current)=>({...current,[artifact.id]:event.target.value}))}/></label>}</div><button onClick={()=>void download(artifact)}>다운로드</button>{isHost&&["pending","pending_review"].includes(artifact.status ?? artifact.reviewStatus ?? "pending")&&<><button className="approve" disabled={pendingAction===`artifact:${artifact.id}:approved`} onClick={()=>void reviewRoomArtifact(artifact,"approved")}>사람 승인</button><button disabled={pendingAction===`artifact:${artifact.id}:rejected`} onClick={()=>void reviewRoomArtifact(artifact,"rejected")}>수정 요청</button></>}</li>)}</ul>
+      <ul className="live-artifacts">{(room.artifacts ?? []).map((artifact)=><li key={artifact.id} data-testid="artifact-row"><div><b>{artifact.fileName}</b><small>{artifact.authorName ?? memberNames[artifact.memberId ?? ""] ?? "참여자"} · {artifact.status ?? artifact.reviewStatus ?? "pending"}</small>{artifact.reviewNote&&<p>{artifact.reviewNote}</p>}{isHost&&["pending","pending_review"].includes(artifact.status ?? artifact.reviewStatus ?? "pending")&&<label>사람 검토 메모<input aria-label={`${artifact.fileName} 검토 메모`} maxLength={1000} value={artifactReviewNotes[artifact.id] ?? ""} onChange={(event)=>setArtifactReviewNotes((current)=>({...current,[artifact.id]:event.target.value}))}/></label>}</div><button onClick={()=>void download(artifact)}>다운로드</button>{isHost&&["pending","pending_review"].includes(artifact.status ?? artifact.reviewStatus ?? "pending")&&<><button className="approve" disabled={mutationsDisabled||pendingAction===`artifact:${artifact.id}:approved`} onClick={()=>void reviewRoomArtifact(artifact,"approved")}>사람 승인</button><button disabled={mutationsDisabled||pendingAction===`artifact:${artifact.id}:rejected`} onClick={()=>void reviewRoomArtifact(artifact,"rejected")}>수정 요청</button></>}</li>)}</ul>
       {!(room.artifacts ?? []).length&&<div className="live-empty"><strong>아직 작업물이 없어요</strong><p>완료 근거를 제출하면 이곳에서 사람이 검토합니다.</p></div>}
     </article>
-    {removeTarget&&<div className="live-confirm" role="dialog" aria-modal="true" aria-label="참여자 내보내기 확인"><h3>참여자 내보내기 확인</h3><p><b>{removeTarget.displayName}</b>님의 작업실 권한과 방 연결을 종료합니다.</p><div><button onClick={()=>setRemoveTarget(null)}>취소</button><button className="destructive" disabled={pendingAction===`member:${removeTarget.id}`} onClick={()=>void removeMember()}>참여자 내보내기 확인</button></div></div>}
+    {removeTarget&&<div className="live-confirm" role="dialog" aria-modal="true" aria-label="참여자 내보내기 확인"><h3>참여자 내보내기 확인</h3><p><b>{removeTarget.displayName}</b>님의 작업실 권한과 방 연결을 종료합니다.</p><div><button onClick={()=>setRemoveTarget(null)}>취소</button><button className="destructive" disabled={mutationsDisabled||pendingAction===`member:${removeTarget.id}`} onClick={()=>void removeMember()}>참여자 내보내기 확인</button></div></div>}
     <CredentialPanel code={room.code} request={request} onAuthorizationEnd={clearProtected}/>
     {isHost&&<AuditPanel code={room.code} request={request} onAuthorizationEnd={clearProtected}/>} 
-    <button className="button ai-quick-connect" disabled={busy} onClick={()=>void downloadConnector()}>{busy?"연결 준비 중…":"AI 자동 연결 파일 받기"}</button>
+    <button className="button ai-quick-connect" disabled={busy||mutationsDisabled} onClick={()=>void downloadConnector()}>{busy?"연결 준비 중…":"AI 자동 연결 파일 받기"}</button>
   </section>;
 }
 

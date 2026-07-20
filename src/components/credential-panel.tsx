@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { clientId } from "@/lib/client-id";
 
 export type RoomRequest = (path: string, init?: RequestInit) => Promise<Response>;
 
@@ -75,7 +76,7 @@ export function CredentialPanel({ code, request, onAuthorizationEnd }: { code: s
     setSubmitting(true);setError("");
     const current=confirmation.kind==="one"&&confirmation.credential.current;
     try{
-      const response=await request(`/api/rooms/${code}/credentials`,{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify(confirmation.kind==="all"?{all:true}:{credentialId:confirmation.credential.id})});
+      const response=await request(`/api/rooms/${code}/credentials`,{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify(confirmation.kind==="all"?{all:true,commandId:clientId()}:{credentialId:confirmation.credential.id,commandId:clientId()})});
       if(response.status===401||response.status===403){onAuthorizationEnd("이 연결의 권한이 만료되었거나 해제되었습니다.");return;}
       if(!response.ok)throw new Error("연결을 해제하지 못했습니다.");
       setConfirmation(null);

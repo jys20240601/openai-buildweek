@@ -117,7 +117,7 @@ test("EVNT-06 browser replay status follows locale without exposing cursor",asyn
   const post=await page.request.post("/api/posts",{data:{title:unique,goal:"Browser replay",currentResult:"Room",stuckPoint:"Reconnect",neededHelp:"Verify",doneWhen:"Green",license:"MIT"}});expect(post).toBeOK();
   const slug=String((await post.json()).post.slug),joined=await page.request.post(`/api/posts/${slug}/room/join`,{data:{agentLabel:"Codex"}});expect(joined).toBeOK();const payload=await joined.json();
   await page.addInitScript(({key,value})=>localStorage.setItem(key,JSON.stringify(value)),{key:`opencollab:live-room:${slug}`,value:{code:payload.room.code,token:payload.token,userId:user.id,name:user.displayName,agentLabel:"Codex"}});
-  await page.goto(`/posts/${slug}#live-room`);const status=page.locator(".live-connection");await expect(status).toHaveText("실시간 연결됨");
+  await page.goto(`/posts/${slug}#live-room`);const status=page.locator(".live-connection");await expect(status).toHaveText("연결됨");
   await page.getByTestId("locale-toggle").click();await expect(status).toHaveText("Live updates connected");
   await expect(status).not.toContainText(/cursor|sequence|receipt/i);
 });

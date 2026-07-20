@@ -33,6 +33,11 @@ const messages = {
     requiredArtifact: "필수 결과물 승인",
     independentReview: "독립 검토 승인",
     hostPublication: "호스트 게시 승인",
+    replayConnected: "연결됨",
+    replayReconnecting: "다시 연결 중이에요. 입력 내용은 보관했어요.",
+    replayRepairing: "변경 기록이 이어지지 않아 최신 방 상태를 복구하고 있어요.",
+    replayRepaired: "최신 방 상태로 복구했어요.",
+    replayRetry: "연결 다시 시도",
   },
   en: {
     serverOnline: "Collaboration server online · moles are digging",
@@ -65,6 +70,11 @@ const messages = {
     requiredArtifact: "Required artifact approved",
     independentReview: "Independent review approved",
     hostPublication: "Host publication approved",
+    replayConnected: "Live updates connected",
+    replayReconnecting: "Reconnecting. Your input is preserved.",
+    replayRepairing: "The change history has a gap. Recovering the latest room state.",
+    replayRepaired: "Room state recovered.",
+    replayRetry: "Retry connection",
   },
 } as const;
 
@@ -77,4 +87,3 @@ export function isLocale(value: unknown): value is Locale {
 export function translate(locale: Locale, key: MessageKey) {
   return messages[locale][key];
 }
-
