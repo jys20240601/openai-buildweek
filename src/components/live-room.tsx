@@ -118,7 +118,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const [artifactReviewNotes, setArtifactReviewNotes] = useState<Record<string, string>>({});
   const [taskReasons, setTaskReasons] = useState<Record<string, string>>({});
   const [selectedModels,setSelectedModels] = useState(["Codex"]);
-  const syncing = useRef(false);
+  const syncing = useRef<Promise<void> | null>(null);
   const roomRef = useRef<Room | null>(null);
   const authorizedRoom = useRef(false);
   const presenceQueue = useRef<PresencePosition | undefined>(undefined);
@@ -232,25 +232,32 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     void check();const timer=window.setInterval(check,1_000);return()=>{stopped=true;window.clearInterval(timer);};
   }, [applyRoom,pendingSession,postSlug,storageKey]);
 
-  const sync = useCallback(async () => {
-    if (!session || syncing.current) return;
-    syncing.current = true;
-    try {
-      const response=await request(`/api/rooms/${encodeURIComponent(session.code)}`,{signal:AbortSignal.timeout(5_000)});
-      if(response.status===401){
-        if(!authorizedRoom.current&&!roomRef.current&&await restoreSession())return;
-        clearProtected("이 연결의 권한이 만료되었거나 해제되었습니다.");
-        return;
-      }
-      if(response.status===403){clearProtected("이 작업실을 볼 권한이 없습니다.");return;}
-      const payload = await json(response);
-      applyRoom(payload.room ?? payload);
-      setConnection("online"); setLastSync(new Date().toLocaleTimeString("ko-KR")); setError("");
-    } catch (cause) {
-      if(cause instanceof ApiError&&(cause.status===401||cause.status===403))clearProtected(cause.status===401?"이 연결의 권한이 만료되었거나 해제되었습니다.":"이 작업실을 볼 권한이 없습니다.");
-      else { setConnection("retrying"); setError("연결이 불안정합니다. 입력 내용은 보관했어요. 다시 시도해 주세요."); }
+  const sync = useCallback(async (fresh = false) => {
+    if (!session) return;
+    if (syncing.current) {
+      await syncing.current;
+      if (!fresh) return;
     }
-    finally { syncing.current = false; setInitialRoomLoading(false); }
+    const run = (async () => {
+      try {
+        const response=await request(`/api/rooms/${encodeURIComponent(session.code)}`,{signal:AbortSignal.timeout(5_000)});
+        if(response.status===401){
+          if(!authorizedRoom.current&&!roomRef.current&&await restoreSession())return;
+          clearProtected("이 연결의 권한이 만료되었거나 해제되었습니다.");
+          return;
+        }
+        if(response.status===403){clearProtected("이 작업실을 볼 권한이 없습니다.");return;}
+        const payload = await json(response);
+        applyRoom(payload.room ?? payload);
+        setConnection("online"); setLastSync(new Date().toLocaleTimeString("ko-KR")); setError("");
+      } catch (cause) {
+        if(cause instanceof ApiError&&(cause.status===401||cause.status===403))clearProtected(cause.status===401?"이 연결의 권한이 만료되었거나 해제되었습니다.":"이 작업실을 볼 권한이 없습니다.");
+        else { setConnection("retrying"); setError("연결이 불안정합니다. 입력 내용은 보관했어요. 다시 시도해 주세요."); }
+      } finally { setInitialRoomLoading(false); }
+    })();
+    syncing.current = run;
+    try { await run; }
+    finally { if (syncing.current === run) syncing.current = null; }
   }, [applyRoom, clearProtected, request, restoreSession, session]);
 
   const flushPresence = useCallback(async () => {
@@ -405,8 +412,8 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
       const operation = artifactOperation.current;
       const body = { taskId, fileName: operation.fileName, mediaType, encoding, content, idempotencyKey: operation.idempotencyKey };
       await json(await request(`/api/rooms/${room!.code}/artifacts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
-      artifactOperation.current = null; form.reset(); setArtifactFile(null); setArtifactText(""); await sync();
-    } catch (cause) { await sync(); setError(errorText(cause)); }
+      artifactOperation.current = null; form.reset(); setArtifactFile(null); setArtifactText(""); await sync(true);
+    } catch (cause) { await sync(true); setError(errorText(cause)); }
     finally { setBusy(false); }
   }
 
