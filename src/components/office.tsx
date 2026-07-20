@@ -15,7 +15,8 @@ export function Office({ postSlug, postTitle, projection, onProjectionChange }: 
   const projectionRef = useRef(projection);
   projectionRef.current = projection;
   const members = room.members.filter((member) => member.online);
-  const busy = members.filter((member) => member.state !== "idle").length;
+  // LiveRoom marks a member working only from an active server run with a valid lease, so this count never outruns server facts.
+  const working = members.filter((member) => member.state === "working").length;
   const handleRoomChange = useCallback((next: LiveRoomView) => {
     const currentProjection=next.projection??projectionRef.current;
     setRoom({ ...next, projection: currentProjection });
@@ -27,7 +28,7 @@ export function Office({ postSlug, postTitle, projection, onProjectionChange }: 
   return <div className="mission" id="mission-office">
     <div className="mission-hud">
       <strong>MISSION OFFICE</strong>
-      <span>{room.connected ? `LIVE ${members.length}명 · ${busy}명 작업 중` : "참여한 사람만 두더지로 등장"}</span>
+      <span>{room.connected ? `LIVE ${members.length}명 · ${working}명 작업 중` : "참여한 사람만 두더지로 등장"}</span>
       <button type="button" onClick={() => void toggleFullscreen().catch(() => undefined)}>{fullscreen ? "전체화면 닫기" : "전체화면"}</button>
     </div>
     <ProjectionPanel projection={room.projection ?? projection} surface="office" compact />

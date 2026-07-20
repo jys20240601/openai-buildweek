@@ -148,6 +148,8 @@ test("state taxonomy keeps empty, partial, loading, error, and focus feedback fa
   await expect(revoke).toBeFocused();
 
   await page.route(`**/api/rooms/${fixture.session.code}`, async (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "retry" }) }));
+  await page.getByLabel("공용 채팅").fill("연결 상태 확인");
+  await page.getByRole("button", { name: "전송" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "연결이 불안정합니다. 입력 내용은 보관했어요. 다시 시도해 주세요." })).toBeVisible({ timeout: 10_000 });
   await expect(page.getByRole("button", { name: "다시 시도" })).toHaveCount(1);
 });

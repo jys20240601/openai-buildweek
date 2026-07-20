@@ -48,3 +48,9 @@ main.post-page{max-width:960px;padding:28px 32px 56px}.back{margin-bottom:16px;c
 #mission-office:fullscreen>.pixel-office{grid-column:1;grid-row:3;width:min(100%,calc((100vh - 210px) * 16 / 9));max-height:calc(100vh - 210px)}
 #mission-office:fullscreen>.office-game-foot{grid-column:1;grid-row:4}
 #mission-office:fullscreen>.live-room{grid-column:2;grid-row:2/5}
+
+/* Phase 02 truthful office motion: decorative liveness never animates under reduced motion. */
+@media(prefers-reduced-motion:reduce){
+  .online-dot,.office-game-foot i{animation:none}
+  .post-card,.post-card:hover{transition:none;transform:none}
+}

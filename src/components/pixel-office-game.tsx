@@ -296,6 +296,8 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
           for (const [id, remote] of this.moles) {
             if (remote.speech.visible && this.time.now >= remote.speechUntil) remote.speech.setVisible(false);
             if (id === this.controlledId) continue;
+            // A disconnected mole keeps its last canonical position instead of walking, so reconnect never fabricates activity.
+            if (!remote.member.online) { this.animate(remote, false); continue; }
             const distance = Phaser.Math.Distance.Between(remote.container.x, remote.container.y, remote.target.x, remote.target.y);
             if (distance > .5) {
               const amount = 1 - Math.exp(-Math.min(delta, 34) / 95);

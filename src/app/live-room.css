@@ -72,4 +72,4 @@
 .task-actions button{min-height:44px}
 @media(min-width:1180px){.live-game-grid{grid-template-columns:minmax(0,1fr) minmax(360px,420px)}}
 @media(max-width:760px){.live-run-row{grid-template-columns:minmax(0,1fr)}.live-run-actions button{flex:1}.live-replay .live-retry{margin-left:0}}
-@media(prefers-reduced-motion:reduce){.live-run-row{transition:none}}
+@media(prefers-reduced-motion:reduce){.live-run-row{transition:none}.live-office-cat[data-state=working] img{animation:none}}

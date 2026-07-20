@@ -216,10 +216,10 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   useEffect(()=>{repairing.current=connection==="repairing";},[connection]);
 
   const projectRoom = useCallback((next: Room) => {
-    const workingIds = new Set((next.tasks ?? []).filter((task) => ["queued", "in_progress", "submitted"].includes(task.status ?? "")).map((task) => task.assignedMemberId));
+    // Only a server-reported active run holding a valid lease may render working state; tasks and transient presence never imply it.
     const members = (next.members ?? []).map((member): LiveMember => ({
       id: member.id, displayName: member.displayName, role: member.role, agentLabel: member.agentLabel || "AI", online: member.online !== false,
-      state: member.agentState && member.agentState !== "idle" ? member.agentState : workingIds.has(member.id) ? "working" : "idle", detail: member.agentDetail, position: member.position,
+      state: member.online !== false && activeRunMembers.current.has(member.id) ? "working" : "idle", detail: member.agentDetail, position: member.position,
     }));
     const me = next.me ?? (next.members ?? []).find((member) => member.displayName === session?.name);
     let call: CharacterCall | undefined;
@@ -662,7 +662,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     <div className="live-game-grid">
       <article className="live-card live-chat-card"><h3>💬 공용 채팅 {isHost && <small>· @이름으로 명령</small>}</h3><div className="live-messages" aria-live="polite">{(room.messages ?? []).map((message) => <p key={message.id}><b>{message.authorName || message.displayName || memberNames[message.memberId ?? ""] || "참여자"}</b> {message.body}</p>)}</div><form className="live-inline" onSubmit={sendMessage}><label className="sr-only" htmlFor="live-chat">공용 채팅</label><input id="live-chat" name="body" required maxLength={4000} placeholder={isHost ? "채팅 또는 @이름 작업 명령…" : "모두에게 말하기…"} /><button disabled={busy||mutationsDisabled}>전송</button></form></article>
       <aside className="live-side">
-        <article className="live-card"><h3>🐾 접속 두더지 <span>{members.length}</span></h3><ul className="live-roster" data-testid="live-roster">{members.map((member) => <li key={member.id} data-testid="member-row"><img src={moleAvatar(member)} alt="" /><div><b>{member.displayName}{member.id === me?.id ? " (나)" : ""}</b><small>{member.agentLabel || "AI"}{member.role === "host" ? " · 방장" : ""}</small></div><em className={member.online === false ? "away" : ""}>{member.online === false ? "자리 비움" : member.agentState === "working" ? "작업 중" : "온라인"}</em>{isHost&&member.role!=="host"&&<button className="member-remove" disabled={mutationsDisabled||pendingAction===`member:${member.id}`} onClick={()=>setRemoveTarget(member)}>내보내기</button>}</li>)}</ul></article>
+        <article className="live-card"><h3>🐾 접속 두더지 <span>{members.length}</span></h3><ul className="live-roster" data-testid="live-roster">{members.map((member) => <li key={member.id} data-testid="member-row"><img src={moleAvatar(member)} alt="" /><div><b>{member.displayName}{member.id === me?.id ? " (나)" : ""}</b><small>{member.agentLabel || "AI"}{member.role === "host" ? " · 방장" : ""}</small></div><em className={member.online === false ? "away" : ""}>{member.online === false ? "자리 비움" : activeRunMembers.current.has(member.id) ? "작업 중" : "온라인"}</em>{isHost&&member.role!=="host"&&<button className="member-remove" disabled={mutationsDisabled||pendingAction===`member:${member.id}`} onClick={()=>setRemoveTarget(member)}>내보내기</button>}</li>)}</ul></article>
         <article className="live-card live-projection"><h3>완료 상태 <span>{room.projection?.progress??0}%</span></h3><progress max={100} value={room.projection?.progress??0}/><p>{room.projection?.completionState??"incomplete"}</p><ul>{(room.projection?.unmetGates??[]).map((gate)=><li key={gate}>{GATE_LABEL[gate]??gate}</li>)}</ul></article>
         <article className="live-card live-run-monitor" data-testid="run-monitor">
           <header className="live-run-head"><h3>{t("runPanel")}</h3><span data-testid="run-counts">{t("runActiveCount")} {activeRunCount} · {t("runTerminalCount")} {visibleRuns.length-activeRunCount}</span></header>
