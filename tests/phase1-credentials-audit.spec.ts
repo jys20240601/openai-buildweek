@@ -284,6 +284,8 @@ test("host-only room audit is redacted, causally ordered, and replay-safe across
       body: "secret-token-canary prompt-body-canary reasoning-canary",
       idempotencyKey: "audit-task-replay",
     };
+    const runControl=await member.post(`/api/rooms/${fixture.code}/heartbeat`,{headers:auth(fixture.memberToken),data:{state:"working",detail:"reasoning-canary"}});
+    expect(runControl).toBeOK();
     const created = await host.post(`/api/rooms/${fixture.code}/tasks`, { headers: auth(fixture.hostToken), data: task });
     const replay = await host.post(`/api/rooms/${fixture.code}/tasks`, { headers: auth(fixture.hostToken), data: task });
     expect(created.status()).toBe(201);
@@ -301,6 +303,7 @@ test("host-only room audit is redacted, causally ordered, and replay-safe across
     const events = [...firstPayload.events, ...(await secondPage.json()).events] as Array<{ id: string; sequence: number; action: string; targetId: string }>;
     expect(new Set(events.map((event) => event.id)).size).toBe(events.length);
     expect(events.filter((event) => event.action === "task.created")).toHaveLength(1);
+    expect(events.filter((event) => event.action === "run.state-changed")).toHaveLength(1);
     const approval = events.find((event) => event.action === "membership.approved");
     const assignment = events.find((event) => event.action === "task.created");
     expect(approval).toBeTruthy();

@@ -262,10 +262,20 @@ export function heartbeat(auth: RoomAuth, input: PresenceInput | string = {}) {
   if (presence.agentLabel && presence.agentLabel.length > 100 || presence.detail && presence.detail.length > 240) throw new Error("INVALID_INPUT");
   if (presence.position && (!Number.isFinite(presence.position.x) || !Number.isFinite(presence.position.y) || presence.position.x < 0 || presence.position.x > 1 || presence.position.y < 0 || presence.position.y > 1)) throw new Error("INVALID_INPUT");
   const lastSeenAt = isoNow(), clearPosition = !!presence.state && presence.state !== "idle" && !presence.position;
-  db().prepare(`UPDATE members SET last_seen_at=?,agent_label=COALESCE(?,agent_label),agent_state=COALESCE(?,agent_state),
-    agent_detail=COALESCE(?,agent_detail),position_x=CASE WHEN ? THEN NULL ELSE COALESCE(?,position_x) END,
-    position_y=CASE WHEN ? THEN NULL ELSE COALESCE(?,position_y) END WHERE id=?`)
+  const update=()=>db().prepare(`UPDATE members SET last_seen_at=?,agent_label=COALESCE(?,agent_label),agent_state=COALESCE(?,agent_state),
+      agent_detail=COALESCE(?,agent_detail),position_x=CASE WHEN ? THEN NULL ELSE COALESCE(?,position_x) END,
+      position_y=CASE WHEN ? THEN NULL ELSE COALESCE(?,position_y) END WHERE id=?`)
     .run(lastSeenAt,presence.agentLabel || null,presence.state || null,presence.detail || null,clearPosition?1:0,presence.position?.x ?? null,clearPosition?1:0,presence.position?.y ?? null,auth.memberId);
+  if(presence.state){
+    db().exec("BEGIN IMMEDIATE");try{
+      const current=db().prepare("SELECT agent_state FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL").get(auth.memberId,auth.roomId) as Row|undefined;
+      if(!current)throw new Error("FORBIDDEN");
+      update();
+      const previous=asString(current.agent_state)||"idle";
+      if(previous!==presence.state)auditEvent(auth,{capability:"run.control",targetType:"member",targetId:auth.memberId,action:"run.state-changed",before:{runStatus:previous},after:{runStatus:presence.state},requestId:`run-state:${auth.memberId}:${previous}:${presence.state}:${lastSeenAt}`,createdAt:lastSeenAt});
+      db().exec("COMMIT");
+    }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
+  }else update();
   return { memberId: auth.memberId, state: presence.state, detail: presence.detail, position: clearPosition ? null : presence.position, lastSeenAt };
 }
 
