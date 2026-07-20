@@ -173,6 +173,16 @@ Applicable state considerations resolved: 30 covered, 12 backstop, 0 unresolved
 | zero-one-many | membership, task/progress, credentials, audit | covered | Zero uses the contracted empty state, one uses the same labelled row without plural-only grammar, and many uses a stable counted list with local pagination/scrolling. |
 | long-text | all six surfaces | backstop | Held-out visual fixtures use 200-character names, 4,000-character messages, long Korean acceptance criteria, long IDs, and filenames to verify wrapping/reflow without hiding actions or state. |
 
+## User-Requested Refinements (2026-07-20)
+
+- Localization uses a dependency-free `한국어 | English` header toggle, persists only `ko` or `en` in local storage, and translates finite application chrome. User-authored posts, chat, and artifacts remain verbatim and are never sent to a translation service.
+- `모두의 삽질 WeDig` is the strongest header label. The GitHub mark and account ID share one vertical center line.
+- The board displays 12 posts per page with numbered pagination. Category labels pair text with semantic emoji: Game 🎮, Software 💻, AI/Data 🤖, Security 🔐, Education 🎓.
+- `주목받는 삽질` displays a deterministic Top 10. Rank 1-3 badges use the strongest contrast and weight; ranks 4-10 use a quieter treatment while retaining readable text.
+- The pixel office removes the Lounge and Debug overlay labels. Real member IDs/status labels and speech bubbles increase in fitted-canvas size and contrast, with desktop/mobile/fullscreen visual backstops.
+- Phaser must not globally prevent English or IME input while a chat field is focused. Movement pauses during editable focus and resumes after blur.
+- AI-authored MCP chat uses `[AI·model]` plus one or two concise Korean informal mole-style sentences. Common honorific endings are rejected with a rewrite instruction; human REST chat and professional artifact bodies are exempt.
+
 ## Registry Safety
 
 | Registry | Blocks Used | Safety Gate |
