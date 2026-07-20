@@ -291,6 +291,8 @@ test("artifact retries reuse one operation key until the submitted input changes
     await submit.click();
     await expect.poll(() => keys.length).toBe(2);
     expect(keys[1]).toBe(keys[0]);
+    await expect(submit).toBeEnabled();
+    await expect(text).toHaveValue("");
 
     await text.fill("committed before edit");
     await submit.click();
