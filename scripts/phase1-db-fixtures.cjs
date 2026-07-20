@@ -21,13 +21,17 @@ function removeFixture(target) {
   if (existsSync(target)) rmSync(target, { recursive: true, force: true });
 }
 
-function prepareLegacyDatabase() {
-  mkdirSync(testRoot, { recursive: true });
-  for (const target of [databasePath, `${databasePath}-wal`, `${databasePath}-shm`, artifactPath]) {
+function prepareLegacyDatabase(targetPath = databasePath) {
+  const resolvedDatabasePath = path.resolve(targetPath);
+  assertTestPath(resolvedDatabasePath);
+  mkdirSync(path.dirname(resolvedDatabasePath), { recursive: true });
+  const targets = [resolvedDatabasePath, `${resolvedDatabasePath}-wal`, `${resolvedDatabasePath}-shm`];
+  if (resolvedDatabasePath === databasePath) targets.push(artifactPath);
+  for (const target of targets) {
     removeFixture(target);
   }
 
-  const database = new DatabaseSync(databasePath);
+  const database = new DatabaseSync(resolvedDatabasePath);
   database.exec(`
     PRAGMA foreign_keys=ON;
     CREATE TABLE users(id TEXT PRIMARY KEY,github_id TEXT NOT NULL UNIQUE,login TEXT NOT NULL,display_name TEXT NOT NULL,avatar_url TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
@@ -56,7 +60,7 @@ function prepareLegacyDatabase() {
   database.prepare("INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
     .run("legacy-artifact", "legacy-room", null, "legacy-member", "legacy.md", "legacy.blob", "text/markdown", 12, hash("legacy bytes"), "approved", "legacy-key", null, "legacy-member", now, now);
   database.close();
-  return { databasePath, roomToken };
+  return { databasePath: resolvedDatabasePath, roomToken };
 }
 
 function runTests(extraArgs) {
@@ -77,7 +81,7 @@ function runTests(extraArgs) {
 if (require.main === module) {
   const [command, ...extraArgs] = process.argv.slice(2);
   if (command === "prepare") {
-    console.log(JSON.stringify(prepareLegacyDatabase()));
+    console.log(JSON.stringify(prepareLegacyDatabase(extraArgs[0])));
   } else if (command === "test") {
     runTests(extraArgs);
   } else {

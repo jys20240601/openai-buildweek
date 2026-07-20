@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, request as playwrightRequest, test, type APIRequestContext } from "@playwright/test";
+import { migrateDatabase } from "../src/lib/db";
 
 type JoinedRoom = {
   code: string;
@@ -77,15 +79,18 @@ async function mcpCall(client: APIRequestContext, token: string, name: string, a
   });
 }
 
-test("migration preserves representative legacy rows and is idempotent", async ({ request }) => {
-  expect(await request.get("/api/auth/me")).toBeTruthy();
-  expect(await request.get("/api/posts")).toBeOK();
+test("migration preserves representative legacy rows and is idempotent", async ({}, testInfo) => {
+  const databasePath = testInfo.outputPath("legacy.sqlite");
+  const fixture = spawnSync(process.execPath, [path.resolve("scripts", "phase1-db-fixtures.cjs"), "prepare", databasePath], {
+    cwd: path.resolve("."),
+    encoding: "utf8",
+  });
+  expect(fixture.status, fixture.stderr).toBe(0);
   const roomToken = `oc_${"A".repeat(43)}`;
-  expect(await request.get("/api/rooms/LEGACY", { headers: { Authorization: `Bearer ${roomToken}` } })).toBeOK();
-
-  const databasePath = path.resolve("test-results", "classroom-e2e-phase1-governance.db");
-  const database = new DatabaseSync(databasePath, { readOnly: true });
+  const database = new DatabaseSync(databasePath);
   try {
+    migrateDatabase(database);
+    migrateDatabase(database);
     expect(database.prepare("SELECT id FROM users WHERE id='legacy-user'").get()).toBeTruthy();
     expect(database.prepare("SELECT id FROM auth_sessions WHERE id='legacy-session' AND expires_at>'2026-01-01'").get()).toBeTruthy();
     expect(database.prepare("SELECT id FROM community_posts WHERE id='legacy-post-id'").get()).toBeTruthy();
@@ -93,9 +98,9 @@ test("migration preserves representative legacy rows and is idempotent", async (
     expect(database.prepare("SELECT id FROM members WHERE id='legacy-member'").get()).toBeTruthy();
     expect(database.prepare("SELECT id FROM artifacts WHERE id='legacy-artifact'").get()).toBeTruthy();
     expect(database.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({ count: 2 });
+    expect(database.prepare("SELECT token_hash FROM members WHERE id='legacy-member'").get()).toMatchObject({ token_hash: createHash("sha256").update(roomToken).digest("hex") });
     const memberColumns = database.prepare("PRAGMA table_info(members)").all() as Array<{ name: string }>;
     expect(memberColumns.map(({ name }) => name)).toEqual(expect.arrayContaining(["membership_status", "user_id", "agent_state"]));
-    expect(createHash("sha256").update(roomToken).digest("hex")).toHaveLength(64);
   } finally {
     database.close();
   }
