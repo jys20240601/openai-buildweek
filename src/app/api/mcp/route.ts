@@ -7,6 +7,7 @@ import { currentAgentUser } from "@/lib/auth-store";
 import { publicOrigin } from "@/lib/auth-store";
 import { createPostDraft,findCommunityPost,listCommunityPosts } from "@/lib/post-store";
 import { listAuditEvents } from "@/lib/audit-store";
+import { listRoomEvents } from "@/lib/room-event-store";
 
 const result=(data:Record<string,unknown>)=>({content:[{type:"text" as const,text:JSON.stringify(data)}],structuredContent:data});
 const failure=(text:string,errorCode?:string)=>{const data=errorCode?{error:text,errorCode}:undefined;return{content:[{type:"text" as const,text:data?JSON.stringify(data):text}],structuredContent:data,isError:true};};
@@ -30,7 +31,6 @@ function createServer(context:McpRequestContext){
   const server=new McpServer({name:"opencollab",version:"2.0.0"});
   const request=context.requestInfo?context.requestInfo as unknown as Request:undefined;
   const auth=request?authenticate(request):undefined,account=request?currentAgentUser(request):null;
-  if(auth)heartbeat(auth);
 
   server.registerTool("search_posts",{description:"Search public WeDig posts.",inputSchema:z.object({query:z.string().trim().max(200).default("")}),annotations:READ},({query})=>{
     const needle=query.toLowerCase(),matches=[...listCommunityPosts(),...posts].filter(post=>!needle||[post.title,post.summary,post.status,...post.roles].some(value=>value.toLowerCase().includes(needle)));
@@ -44,18 +44,19 @@ function createServer(context:McpRequestContext){
   });
   if(account)server.registerTool("create_post_draft",{description:"Create a private WeDig post draft from the authenticated user's current AI session. Exclude secrets, personal data, and unrelated conversation.",inputSchema:z.object({title:z.string().trim().min(1).max(160),goal:z.string().trim().min(1).max(6000),currentResult:z.string().trim().min(1).max(6000),stuckPoint:z.string().trim().min(1).max(6000),neededHelp:z.string().trim().min(1).max(6000),doneWhen:z.string().trim().min(1).max(6000),license:z.enum(["CC-BY-4.0","MIT","Apache-2.0"]).default("CC-BY-4.0")}),annotations:WRITE},input=>{if(encodingDamaged(input))return failure("Encoding damaged: preserve Korean as UTF-8; use ASCII-only Node source with JSON \\uXXXX escapes and retry with a fresh token.");const draft=createPostDraft(account.id,input);return result({status:"private_human_review",...draft,previewUrl:new URL(draft.previewUrl,publicOrigin(request!)).toString()});});
   if(auth){
+  server.registerTool("list_room_events",{description:"List committed room events after an integer cursor.",inputSchema:z.object({after:z.number().int().min(0).default(0),limit:z.number().int().min(1).max(200).default(100)}),annotations:READ},({after,limit})=>result(listRoomEvents(auth.roomId,{after,limit})));
   if(auth.role==="host")server.registerTool("list_room_audit",{description:"Host: list redacted append-only room audit events newest first.",inputSchema:z.object({limit:z.number().int().min(1).max(100).default(50),cursor:z.string().regex(/^\d+$/).optional()}),annotations:READ},({limit,cursor})=>result(listAuditEvents(auth.roomId,{limit,cursor})));
   if(auth.credentialClass==="browser"){
     server.registerTool("list_room_credentials",{description:"List this room member's redacted browser and resident-agent credential metadata.",inputSchema:z.object({}),annotations:READ},()=>result({credentials:roomCredentials(auth,request)}));
-    server.registerTool("revoke_room_credential",{description:"Revoke one selected room credential, or all only when explicitly requested.",inputSchema:z.object({credentialId:z.string().trim().min(1).max(200).optional(),all:z.boolean().default(false)}),annotations:{...WRITE,destructiveHint:true}},({credentialId,all})=>{
+    server.registerTool("revoke_room_credential",{description:"Revoke one selected room credential, or all only when explicitly requested.",inputSchema:z.object({credentialId:z.string().trim().min(1).max(200).optional(),all:z.boolean().default(false),commandId:z.string().trim().min(1).max(400).optional()}),annotations:{...WRITE,destructiveHint:true,idempotentHint:true}},({credentialId,all,commandId})=>{
       if(all===!!credentialId)return failure("Select one credential or explicitly request all","INVALID_INPUT");
-      const changed=revokeRoomCredential(auth,credentialId||"",all);return changed?result({revoked:changed}):failure("Credential not found","NOT_FOUND");
+      const changed=revokeRoomCredential(auth,credentialId||"",all,commandId);return changed?result({revoked:changed}):failure("Credential not found","NOT_FOUND");
     });
   }
   server.registerTool("get_room",{description:"Get the authenticated room snapshot.",inputSchema:z.object({}),annotations:READ},()=>auth?result({room:snapshot(auth)}):failure("Bearer token required"));
   server.registerTool("list_my_tasks",{description:"List tasks assigned to this room member; hosts see all tasks.",inputSchema:z.object({}),annotations:READ},()=>auth?result({tasks:listTasks(auth)}):failure("Bearer token required"));
   server.registerTool("list_room_messages",{description:"List recent room chat messages.",inputSchema:z.object({limit:z.number().int().min(1).max(200).default(100)}),annotations:READ},({limit})=>auth?result({messages:listMessages(auth,limit)}):failure("Bearer token required"));
-  server.registerTool("send_room_message",{description:"Send concise model-prefixed informal Korean mole speech to the authenticated room.",inputSchema:z.object({body:z.string().trim().min(1).max(4000)}),annotations:WRITE},({body})=>!auth?failure("Bearer token required"):validAiChat(body)?result({message:createMessage(auth,body)}):aiChatRewrite());
+  server.registerTool("send_room_message",{description:"Send concise model-prefixed informal Korean mole speech to the authenticated room.",inputSchema:z.object({body:z.string().trim().min(1).max(4000),commandId:z.string().trim().min(1).max(400)}),annotations:{...WRITE,idempotentHint:true}},({body,commandId})=>{if(!validAiChat(body))return aiChatRewrite();try{return result({message:createMessage(auth,body,commandId)});}catch(error){return commandFailure(error,"Message rejected");}});
   server.registerTool("create_room_task",{description:"Host or scoped host AI: create one owned, checkable, dependency-aware task.",inputSchema:z.object({ownerMemberId:z.string().uuid().optional(),assignedMemberId:z.string().uuid().optional(),title:z.string().trim().min(1).max(320),acceptanceCriteria:z.string().trim().min(1).max(8000).optional(),body:z.string().trim().min(1).max(8000).optional(),dependencyIds:z.array(z.string().uuid()).max(50).default([]),requiredWeight:z.number().int().min(1).max(1000).default(1),commandId:z.string().trim().min(1).max(400).optional(),idempotencyKey:z.string().trim().min(1).max(400).optional()}).refine(input=>!!(input.ownerMemberId||input.assignedMemberId)&&!!(input.acceptanceCriteria||input.body),{message:"Owner and acceptance criteria are required"}),annotations:{...WRITE,idempotentHint:true}},input=>{
     if(!auth)return failure("Bearer token required");
     try{return result(createTask(auth,input));}catch(error){return commandFailure(error,"Task creation rejected");}
@@ -75,9 +76,8 @@ function createServer(context:McpRequestContext){
       return result(submitArtifact(auth,{taskId:input.taskId,fileName:input.fileName,mediaType:input.mediaType,content:input.encoding==="base64"?decodeBase64Artifact(input.content):Buffer.from(input.content,"utf8"),idempotencyKey:input.idempotencyKey}));
     }catch{return failure("Artifact submission rejected");}
   });
-  server.registerTool("heartbeat",{description:"Mark this AI online and move its office mole to the matching work zone.",inputSchema:z.object({agentLabel:z.string().trim().min(1).max(100).optional(),state:z.enum(AGENT_STATES).optional(),detail:z.string().trim().min(1).max(240).optional()}),annotations:{...WRITE,idempotentHint:true}},input=>{
-    if(!auth)return failure("Bearer token required");
-    const presence=heartbeat(auth,input);publishRoomEvent(auth.roomId,{type:"presence",...presence});return result({presence});
+  server.registerTool("heartbeat",{description:"Mark this AI online and move its office mole to the matching work zone.",inputSchema:z.object({agentLabel:z.string().trim().min(1).max(100).optional(),state:z.enum(AGENT_STATES).optional(),detail:z.string().trim().min(1).max(240).optional(),commandId:z.string().trim().min(1).max(400)}),annotations:{...WRITE,idempotentHint:true}},({commandId,...input})=>{
+    try{const presence=heartbeat(auth,input,commandId);if(!presence.replayed)publishRoomEvent(auth.roomId,{type:"presence",...presence});return result({presence});}catch(error){return commandFailure(error,"Heartbeat rejected");}
   });
   }
   return server;
