@@ -1,6 +1,7 @@
 import path from "node:path";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { createHash,randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { expect,request as playwrightRequest,test,type APIRequestContext } from "@playwright/test";
 import { migrateDatabase } from "../src/lib/db";
@@ -28,17 +29,68 @@ async function mcpResult(response:Awaited<ReturnType<typeof mcp>>){
   const raw=await response.text(),data=raw.split(/\r?\n/).find(line=>line.startsWith("data: "));
   expect(data).toBeTruthy();return JSON.parse(data!.slice(6)).result as {structuredContent?:Record<string,unknown>;content?:Array<{text:string}>;isError?:boolean};
 }
+const phase2Database=path.resolve("test-results","classroom-e2e-phase2-events.db");
+function seedWakeup(code:string,memberId:string,kind="task.assigned"){
+  const connection=new DatabaseSync(phase2Database),id=randomUUID(),now=new Date().toISOString();
+  try{
+    const room=connection.prepare("SELECT id FROM rooms WHERE code=?").get(code) as {id:string};
+    const source=connection.prepare("SELECT id FROM room_events WHERE room_id=? ORDER BY sequence DESC LIMIT 1").get(room.id) as {id:string};
+    connection.prepare(`INSERT INTO agent_wakeups(id,room_id,source_event_id,target_member_id,wakeup_kind,state,version,fence_generation,created_at)
+      VALUES(?,?,?,?,?,'queued',0,0,?)`).run(id,room.id,source.id,memberId,kind,now);
+    return id;
+  }finally{connection.close();}
+}
+function runCredentialRows(roomCode:string){
+  const connection=new DatabaseSync(phase2Database);
+  try{return connection.prepare(`SELECT c.id,c.secret_hash,c.revoked_at,r.id run_id,r.version,r.fence_generation,r.credential_epoch,r.lease_expires_at
+    FROM credentials c JOIN agent_runs r ON r.room_id=c.room_id AND r.member_id=c.member_id
+    WHERE r.room_id=(SELECT id FROM rooms WHERE code=?) AND c.credential_class='run' ORDER BY c.created_at,c.id`).all(roomCode) as Array<Record<string,string|number|null>>;}
+  finally{connection.close();}
+}
 
 test("EVNT-01 migration is idempotent and empty cursor is zero",async({},testInfo)=>{
   const databasePath=testInfo.outputPath("legacy.sqlite"),prepared=spawnSync(process.execPath,[path.resolve("scripts","phase2-db-fixtures.cjs"),"prepare",databasePath],{encoding:"utf8"});
   expect(prepared.status,prepared.stderr).toBe(0);const database=new DatabaseSync(databasePath);
   try{
     migrateDatabase(database);migrateDatabase(database);
-    expect(database.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({count:9});
+    expect(database.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({count:10});
     expect(database.prepare("SELECT event_sequence FROM rooms WHERE id='legacy-room'").get()).toMatchObject({event_sequence:0});
     expect(database.prepare("SELECT COUNT(*) count FROM room_events").get()).toMatchObject({count:0});
     expect(database.prepare("SELECT COUNT(*) count FROM command_receipts").get()).toMatchObject({count:0});
   }finally{database.close();}
+});
+
+test("EVNT-03 REST claim race and lost response rekey preserve one fenced authority",async()=>{
+  const room=await fixture("run-claim"),firstAgent=await room.api.post(`/api/rooms/${room.code}/agent-token`,{headers:auth(room.token),data:{commandId:"claim-agent-one"}}),secondAgent=await room.api.post(`/api/rooms/${room.code}/agent-token`,{headers:auth(room.token),data:{commandId:"claim-agent-two"}});
+  try{
+    expect(firstAgent.status()).toBe(201);expect(secondAgent.status()).toBe(201);const agents=[await firstAgent.json(),await secondAgent.json()],wakeupId=seedWakeup(room.code,room.memberId),inputs=agents.map((_,index)=>({wakeupId,expectedVersion:0,expectedFence:0,commandId:`claim-race-${index}`}));
+    expect((await room.api.post(`/api/rooms/${room.code}/runs`,{headers:auth(room.token),data:inputs[0]})).status()).toBe(403);
+    const raced=await Promise.all(agents.map((agent,index)=>room.api.post(`/api/rooms/${room.code}/runs`,{headers:auth(agent.token),data:inputs[index]}))),statuses=raced.map(response=>response.status()).sort();expect(statuses).toEqual([201,409]);
+    const winnerIndex=raced.findIndex(response=>response.status()===201),winner=agents[winnerIndex],claim=await raced[winnerIndex].json();expect(claim.token).toMatch(/^ocr_/);expect(claim.run).toMatchObject({wakeupId,state:"claimed",version:1,fenceGeneration:1,credentialEpoch:1,replayed:false});
+    const replay=await room.api.post(`/api/rooms/${room.code}/runs`,{headers:auth(winner.token),data:inputs[winnerIndex]});expect(replay.status()).toBe(200);const replayed=await replay.json();expect(replayed.token).toBeUndefined();expect(replayed.run.id).toBe(claim.run.id);expect(replayed.run.receipt).toEqual(claim.run.receipt);
+    expect((await room.api.post(`/api/rooms/${room.code}/runs`,{headers:auth(winner.token),data:{...inputs[winnerIndex],expectedFence:9}})).status()).toBe(409);
+    const listed=await room.api.get(`/api/rooms/${room.code}/runs`,{headers:auth(winner.token)});expect(listed).toBeOK();expect((await listed.json()).runs).toEqual([expect.objectContaining({id:claim.run.id,wakeupId})]);
+
+    const recovery={claimCommandId:inputs[winnerIndex].commandId,expectedVersion:1,expectedFence:1,commandId:"rekey-after-lost-claim"},rekeyPath=`/api/rooms/${room.code}/runs/${claim.run.id}/rekey`;
+    const firstRekey=await room.api.post(rekeyPath,{headers:auth(winner.token),data:recovery});expect(firstRekey.status()).toBe(201);const recovered=await firstRekey.json();expect(recovered.token).toMatch(/^ocr_/);expect(recovered.run).toMatchObject({id:claim.run.id,wakeupId,version:2,fenceGeneration:2,credentialEpoch:2,replayed:false});
+    const rekeyReplay=await room.api.post(rekeyPath,{headers:auth(winner.token),data:recovery});expect(rekeyReplay.status()).toBe(200);expect((await rekeyReplay.json()).token).toBeUndefined();
+    const secondRecovery={claimCommandId:inputs[winnerIndex].commandId,expectedVersion:2,expectedFence:2,commandId:"rekey-after-lost-rekey"},secondRekey=await room.api.post(rekeyPath,{headers:auth(winner.token),data:secondRecovery});expect(secondRekey.status()).toBe(201);const finalAuthority=await secondRekey.json();expect(finalAuthority.token).toMatch(/^ocr_/);expect(finalAuthority.run).toMatchObject({id:claim.run.id,version:3,fenceGeneration:3,credentialEpoch:3});
+    const rows=runCredentialRows(room.code),hash=(secret:string)=>createHash("sha256").update(secret).digest("hex");expect(rows).toHaveLength(3);expect(rows.filter(row=>row.revoked_at===null)).toHaveLength(1);expect(rows.find(row=>row.secret_hash===hash(claim.token))?.revoked_at).toBeTruthy();expect(rows.find(row=>row.secret_hash===hash(recovered.token))?.revoked_at).toBeTruthy();expect(rows.find(row=>row.secret_hash===hash(finalAuthority.token))?.revoked_at).toBeNull();
+    const connection=new DatabaseSync(phase2Database);try{connection.prepare("UPDATE agent_runs SET lease_expires_at=? WHERE id=?").run(new Date().toISOString(),claim.run.id);}finally{connection.close();}
+    expect((await room.api.post(rekeyPath,{headers:auth(winner.token),data:{claimCommandId:inputs[winnerIndex].commandId,expectedVersion:3,expectedFence:3,commandId:"rekey-at-expiry"}})).status()).toBe(409);
+  }finally{await room.api.dispose();}
+});
+
+test("EVNT-03 separate members claim concurrently while revoked or removed authority fails closed",async()=>{
+  const room=await fixture("run-members"),member=await client();
+  try{
+    await login(member,`run-member-${Date.now().toString(36)}`);const joined=await member.post(`/api/posts/${room.slug}/room/join`,{data:{agentLabel:"Codex"}});expect(joined).toBeOK();const pending=await joined.json(),memberId=String(pending.member.id),memberToken=String(pending.token);
+    expect(await room.api.post(`/api/rooms/${room.code}/requests/${memberId}/review`,{headers:auth(room.token),data:{decision:"approved",commandId:"approve-run-member"}})).toBeOK();
+    const hostAgentResponse=await room.api.post(`/api/rooms/${room.code}/agent-token`,{headers:auth(room.token),data:{commandId:"parallel-host-agent"}}),memberAgentResponse=await member.post(`/api/rooms/${room.code}/agent-token`,{headers:auth(memberToken),data:{commandId:"parallel-member-agent"}});expect(hostAgentResponse.status()).toBe(201);expect(memberAgentResponse.status()).toBe(201);const hostAgent=await hostAgentResponse.json(),memberAgent=await memberAgentResponse.json(),hostWakeup=seedWakeup(room.code,room.memberId,"task.host"),memberWakeup=seedWakeup(room.code,memberId,"task.member");
+    const claimed=await Promise.all([[room.api,hostAgent,hostWakeup,"host"],[member,memberAgent,memberWakeup,"member"]].map(([api,agent,wakeup,label])=>(api as APIRequestContext).post(`/api/rooms/${room.code}/runs`,{headers:auth((agent as {token:string}).token),data:{wakeupId:wakeup,expectedVersion:0,expectedFence:0,commandId:`parallel-claim-${label}`}})));expect(claimed.map(response=>response.status())).toEqual([201,201]);
+    const revokedWakeup=seedWakeup(room.code,memberId,"task.revoked");expect((await member.delete(`/api/rooms/${room.code}/credentials`,{headers:auth(memberToken),data:{credentialId:memberAgent.credentialId,commandId:"revoke-claim-agent"}})).status()).toBe(204);expect((await member.post(`/api/rooms/${room.code}/runs`,{headers:auth(memberAgent.token),data:{wakeupId:revokedWakeup,expectedVersion:0,expectedFence:0,commandId:"revoked-claim"}})).status()).toBe(401);
+    const replacement=await member.post(`/api/rooms/${room.code}/agent-token`,{headers:auth(memberToken),data:{commandId:"removed-member-agent"}});expect(replacement.status()).toBe(201);const removedAgent=await replacement.json(),removedWakeup=seedWakeup(room.code,memberId,"task.removed");expect(await room.api.delete(`/api/rooms/${room.code}/members/${memberId}`,{headers:auth(room.token),data:{commandId:"remove-run-member"}})).toBeOK();expect((await member.post(`/api/rooms/${room.code}/runs`,{headers:auth(removedAgent.token),data:{wakeupId:removedWakeup,expectedVersion:0,expectedFence:0,commandId:"removed-claim"}})).status()).toBe(401);
+  }finally{await Promise.all([room.api.dispose(),member.dispose()]);}
 });
 
 test("EVNT-04 account and room receipt scopes cannot collide before room creation",async({},testInfo)=>{
