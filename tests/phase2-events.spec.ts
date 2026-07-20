@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { expect,request as playwrightRequest,test,type APIRequestContext } from "@playwright/test";
 import { migrateDatabase } from "../src/lib/db";
-import { appendRoomEvent } from "../src/lib/room-event-store";
+import { appendRoomEvent,readRoomEventRange } from "../src/lib/room-event-store";
 import { commandFingerprint,storeCommandReceipt } from "../src/lib/command-receipt-store";
 
 const baseURL="http://127.0.0.1:3107",auth=(token:string)=>({Authorization:`Bearer ${token}`});
@@ -96,6 +96,17 @@ test("EVNT-01 replay cursor repair restart and SSE expose one durable sequence",
     while(!stream.includes(`id: ${replay.latestSequence}\n`)){const chunk=await reader.read();if(chunk.done)break;stream+=decoder.decode(chunk.value,{stream:true});}
     controller.abort();expect([...stream.matchAll(/^id: (\d+)$/gm)].map(match=>Number(match[1]))).toEqual(Array.from({length:replay.latestSequence},(_,index)=>index+1));
   }finally{await room.api.dispose();}
+});
+
+test("EVNT-06 noncontiguous replay batch returns canonical repair",async({},testInfo)=>{
+  const database=new DatabaseSync(testInfo.outputPath("replay-gap.sqlite"));migrateDatabase(database);const now="2026-07-20T00:00:00.000Z";
+  try{
+    database.prepare("INSERT INTO rooms(id,code,title,created_at,event_sequence) VALUES(?,?,?,?,?)").run("gap-room","GAP123","Gap",now,3);
+    for(const sequence of [1,3])database.prepare(`INSERT INTO room_events(id,room_id,sequence,event_type,target_type,target_id,payload_json,created_at)
+      VALUES(?,?,?,?,?,?,?,?)`).run(`gap-${sequence}`,"gap-room",sequence,"message.created","message",`message-${sequence}`,JSON.stringify({bodyLength:1}),now);
+    const result=readRoomEventRange("gap-room",{after:0,limit:100},()=>({latestSequence:3}),database);
+    expect(result).toEqual({kind:"repair",reason:"gap",cursor:3,snapshot:{latestSequence:3}});
+  }finally{database.close();}
 });
 
 test("EVNT-06 room-agent ack is durable monotonic credential-bound and retry-safe",async()=>{
