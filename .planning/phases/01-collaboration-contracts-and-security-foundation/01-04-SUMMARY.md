@@ -2,7 +2,7 @@
 phase: 01-collaboration-contracts-and-security-foundation
 plan: "04"
 subsystem: ui
-tags: [react, playwright, phaser, mcp, credentials, audit, authorization]
+tags: [react, playwright, phaser, mcp, credentials, audit, authorization, reliability]
 
 requires:
   - phase: 01-02
@@ -14,11 +14,12 @@ provides:
   - server-owned task governance with expected-version transitions
   - redacted independent credential management and host-only audit pagination
   - IME-safe Phaser controls and MCP-only concise informal mole speech enforcement
+  - deterministic four-worker verification with bounded polling and revocation-race protection
 affects: [phase-02-events, resident-connector, live-room, pixel-office, evaluation]
 
 tech-stack:
   added: []
-  patterns: [server-returned UI affordances, protected snapshot clearing, host-gated fetch, MCP-boundary content validation]
+  patterns: [server-returned UI affordances, protected snapshot clearing, host-gated fetch, MCP-boundary content validation, single-flight polling]
 
 key-files:
   created:
@@ -31,13 +32,17 @@ key-files:
     - src/components/pixel-office-game.tsx
     - src/app/live-room.css
     - src/app/api/mcp/route.ts
+    - src/app/api/rooms/[code]/events/route.ts
     - public/wedig-agent.mjs
+    - playwright.config.ts
 
 key-decisions:
   - "Render task controls only from server-returned allowedActions and send the returned expected version on every transition."
   - "Clear the protected room snapshot after post-authorization 401/403 responses; permit legacy session recovery only before a protected snapshot has loaded."
   - "Validate character speech only at the AI MCP tool boundary so human REST chat and professional artifact bodies remain verbatim."
   - "Fetch credentials for every approved member but construct and fetch audit UI only for the server-confirmed host."
+  - "Track whether protected room authority was ever established so concurrent 401 handlers cannot reinterpret revocation as initial-session recovery."
+  - "Run local Playwright against a production build to remove HMR compilation resets from four-worker verification."
 
 patterns-established:
   - "Authority termination: clear React refs/state, local room capability, and office projection together before rendering recovery copy."
@@ -133,6 +138,7 @@ Each task was committed atomically:
 Additional verified correction:
 
 - `7a93d14` (fix) - retained the existing connector's `mole speech` proof phrase while preserving stricter informal guidance.
+- `e610a45` (fix) - stabilized four-worker loading, polling, stream cleanup, and post-revocation authority termination.
 
 ## Files Created/Modified
 
@@ -145,6 +151,8 @@ Additional verified correction:
 - `src/app/api/mcp/route.ts` - AI-only model prefix, sentence bound, and informal-register validation.
 - `public/wedig-agent.mjs` - Matching resident prompt contract.
 - `package.json` - Focused Plan 01-04 Playwright command.
+- `playwright.config.ts` - Deterministic local production-build test server with isolated storage.
+- `src/app/api/rooms/[code]/events/route.ts` - Explicit abort-listener removal for closed SSE streams.
 
 ## Decisions Made
 
@@ -152,6 +160,7 @@ Additional verified correction:
 - A 401/403 after protected content has loaded clears all protected React state instead of silently minting replacement authority.
 - Credential and audit panels poll at a bounded one-second cadence so their rows remain server-confirmed without optimistic security state.
 - AI character-style validation is deliberately limited to `send_room_message` through MCP; human REST messages and artifact bytes are untouched.
+- Once a protected snapshot has loaded, every later 401/403 is terminal for that connection even when concurrent panel and room requests finish out of order.
 
 ## Deviations from Plan
 
@@ -173,14 +182,30 @@ Additional verified correction:
 - **Verification:** Affected legacy/workflow group passes 9/9 and full serial suite passes 35/35.
 - **Committed in:** `7a93d14`
 
+**3. [Rule 1 - Test reliability] Removed parallel loading and server lifecycle races**
+- **Found during:** Independent post-merge four-worker verification
+- **Issue:** The loading fixture awaited navigation before observing its gated request, polling requests overlapped during cold compilation, and the dev server reset unrelated requests under HMR load.
+- **Fix:** Seeded and gated the exact approved session before navigation completion, guaranteed route/page cleanup, made credential and audit polling single-flight and abortable, removed SSE abort listeners, and ran local E2E against a production build.
+- **Files modified:** `tests/phase1-live-room-ui.spec.ts`, `src/components/credential-panel.tsx`, `src/components/audit-panel.tsx`, `src/app/api/rooms/[code]/events/route.ts`, `playwright.config.ts`
+- **Verification:** Loading scenario passes repeated focused runs; full four-worker suite passes 35/35 without listener warnings.
+- **Committed in:** `e610a45`
+
+**4. [Rule 1 - Security race] Prevented silent credential recovery after revocation**
+- **Found during:** Production-server focused verification
+- **Issue:** A concurrent 401 could observe `roomRef` after another handler cleared it and mistake post-authorization revocation for an initial missing snapshot, minting replacement authority.
+- **Fix:** Added a monotonic protected-snapshot marker and permit legacy session recovery only before the first authorized room snapshot.
+- **Files modified:** `src/components/live-room.tsx`, `tests/phase1-live-room-ui.spec.ts`
+- **Verification:** Revocation scenario passes twice consecutively and the full four-worker suite passes.
+- **Committed in:** `e610a45`
+
 ---
 
-**Total deviations:** 2 auto-fixed bugs.
-**Impact on plan:** Both fixes preserve existing contracts and test the intended authority boundaries; no feature scope was added.
+**Total deviations:** 4 auto-fixed bugs.
+**Impact on plan:** All fixes preserve existing contracts and test the intended authority boundaries; no feature scope was added.
 
 ## Issues Encountered
 
-- The default local four-worker full run passed 32 tests but hit two SQLite-backed workflow timeouts under shared-server contention. The CI-equivalent one-worker full run passed all 35 tests; the dedicated workflow suite also passed 7/7.
+- The original local four-worker run exposed cold-dev compilation, overlapping refresh, and a revocation/recovery race. The final production-server run passed all 35 tests at four workers with no request resets or listener warnings.
 
 ## Verification
 
@@ -190,6 +215,9 @@ Additional verified correction:
 - `npm run test:phase1-credentials-audit` - 4 passed
 - `npm run test:phase1-workflow` - 7 passed
 - `npm run test:e2e -- --workers=1` - 35 passed
+- repeated loading/revocation scenario - 2/2 passed after the final security fix
+- repeated transition-reachability scenario at four workers - 4/4 passed
+- `npm test` (four workers) - 35/35 passed
 
 ## User Setup Required
 
@@ -203,8 +231,8 @@ None - no packages, external services, credentials, or GPU resources were added.
 ## Self-Check: PASSED
 
 - Created files exist: credential panel, audit panel, focused UI test, and this summary.
-- Task commits exist: `0c66ba7`, `edbdfee`, `efe8675`, and `7a93d14`.
-- Protected-state, redaction, build, and full CI-equivalent browser verification all pass.
+- Task and correction commits exist: `0c66ba7`, `edbdfee`, `efe8675`, `7a93d14`, and `e610a45`.
+- Protected-state, redaction, production build, repeated focused tests, and the full four-worker browser suite all pass without listener warnings.
 
 ---
 *Phase: 01-collaboration-contracts-and-security-foundation*
