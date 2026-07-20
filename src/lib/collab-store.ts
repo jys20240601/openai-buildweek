@@ -10,6 +10,25 @@ type Value = string | number | bigint | Uint8Array | null;
 type Row = Record<string, Value>;
 export type RoomAuth = CollabPrincipal;
 export type ArtifactInput = { taskId?: string; fileName: string; mediaType: string; content: Buffer; idempotencyKey: string };
+export const TASK_STATES = ["queued", "in_progress", "submitted", "approved", "rejected", "cancelled"] as const;
+export type TaskState = typeof TASK_STATES[number];
+export type CreateTaskInput = {
+  ownerMemberId?: string;
+  assignedMemberId?: string;
+  title: string;
+  acceptanceCriteria?: string;
+  body?: string;
+  dependencyIds?: string[];
+  requiredWeight?: number;
+  commandId?: string;
+  idempotencyKey?: string;
+};
+export type TransitionTaskInput = {
+  toState: TaskState;
+  expectedVersion: number;
+  commandId: string;
+  reason?: string;
+};
 export const AGENT_STATES = ["idle", "working", "researching", "meeting", "error", "done"] as const;
 export type AgentState = typeof AGENT_STATES[number];
 export type PresenceInput = { agentLabel?: string; state?: AgentState; detail?: string; position?: { x: number; y: number } };
@@ -28,6 +47,9 @@ const asString = (value: Value | undefined) => value == null ? "" : String(value
 const farFuture = "9999-12-31T23:59:59.999Z";
 const legacyMarker = () => `credential:${randomUUID()}`;
 const roomScopes = ["room.read","room.write"];
+const TERMINAL_TASK_STATES = new Set<TaskState>(["approved", "rejected", "cancelled"]);
+const MAX_ROOM_TASKS = 200;
+const MAX_TASK_DEPENDENCIES = 50;
 
 // ponytail: DatabaseSync fits the <50-seat LAN MVP; switch to async Postgres before public scale.
 const db = database;
@@ -57,11 +79,70 @@ const memberView = (member: Row) => ({
   position: typeof member.position_x === "number" && typeof member.position_y === "number" ? { x: member.position_x, y: member.position_y } : null,
   online: Date.now() - Date.parse(asString(member.last_seen_at)) < 60_000,
 });
-const taskView = (task: Row) => ({
-  id: asString(task.id), assignedMemberId: asString(task.assigned_member_id), createdBy: asString(task.created_by),
-  title: asString(task.title), body: asString(task.body), status: asString(task.status),
-  createdAt: asString(task.created_at), updatedAt: asString(task.updated_at),
-});
+function normalizedText(value: unknown, maxCodePoints: number) {
+  if (typeof value !== "string") throw new Error("INVALID_INPUT");
+  const normalized = value.normalize("NFC").trim();
+  if (!normalized || [...normalized].length > maxCodePoints || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(normalized)) throw new Error("INVALID_INPUT");
+  return normalized;
+}
+
+function optionalNormalizedText(value: unknown, maxCodePoints: number) {
+  if (value === undefined || value === null || value === "") return null;
+  return normalizedText(value,maxCodePoints);
+}
+
+function taskDependencyIds(taskId:string) {
+  return (db().prepare(`SELECT d.dependency_task_id FROM task_dependencies d JOIN tasks t ON t.id=d.dependency_task_id
+    WHERE d.task_id=? ORDER BY t.created_at,t.id`).all(taskId) as Row[]).map((row)=>asString(row.dependency_task_id));
+}
+
+function taskState(task:Row):TaskState {
+  const value=asString(task.workflow_status)||asString(task.status);
+  if(TASK_STATES.includes(value as TaskState))return value as TaskState;
+  return value==="assigned"?"queued":value==="pending_review"?"submitted":value==="approved"?"approved":value==="rejected"?"rejected":"queued";
+}
+
+function dependenciesApproved(taskId:string) {
+  const blocked=db().prepare(`SELECT 1 FROM task_dependencies d JOIN tasks t ON t.id=d.dependency_task_id
+    WHERE d.task_id=? AND COALESCE(t.workflow_status,CASE t.status WHEN 'approved' THEN 'approved' ELSE 'queued' END)<>'approved' LIMIT 1`).get(taskId);
+  return !blocked;
+}
+
+function linkedArtifactExists(taskId:string,approved=false) {
+  return !!db().prepare(`SELECT 1 FROM artifacts WHERE task_id=?${approved?" AND status='approved'":""} LIMIT 1`).get(taskId);
+}
+
+function activeOwner(task:Row) {
+  return !!db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL")
+    .get(task.assigned_member_id,task.room_id);
+}
+
+function taskAllowedActions(auth:RoomAuth,task:Row) {
+  const state=taskState(task),isHost=auth.role==="host",isOwner=auth.memberId===asString(task.assigned_member_id),allowed:TaskState[]=[];
+  if(state==="queued"){
+    if((isHost||isOwner)&&activeOwner(task)&&dependenciesApproved(asString(task.id)))allowed.push("in_progress");
+    if(isHost)allowed.push("cancelled");
+  }else if(state==="in_progress"){
+    if(isOwner&&activeOwner(task)&&linkedArtifactExists(asString(task.id)))allowed.push("submitted");
+    if(isHost)allowed.push("cancelled");
+  }else if(state==="submitted"&&isHost){
+    allowed.push("in_progress");
+    if(dependenciesApproved(asString(task.id))&&linkedArtifactExists(asString(task.id),true))allowed.push("approved");
+    allowed.push("rejected","cancelled");
+  }
+  return allowed;
+}
+
+const taskView = (task: Row,auth?:RoomAuth,override?:{status:TaskState;version:number;terminalReason:string|null}) => {
+  const acceptanceCriteria=asString(task.acceptance_criteria)||asString(task.body),ownerMemberId=asString(task.assigned_member_id);
+  const status=override?.status??taskState(task),version=override?.version??Number(task.version||1),terminalReason=override?.terminalReason??(asString(task.terminal_reason)||null);
+  return {
+    id:asString(task.id),ownerMemberId,assignedMemberId:ownerMemberId,createdBy:asString(task.created_by),
+    title:asString(task.title),acceptanceCriteria,body:acceptanceCriteria,dependencyIds:taskDependencyIds(asString(task.id)),
+    requiredWeight:Number(task.required_weight||1),status,version,terminalReason,
+    allowedActions:auth&&!override?taskAllowedActions(auth,task):[],createdAt:asString(task.created_at),updatedAt:asString(task.updated_at),
+  };
+};
 const messageView = (message: Row) => ({
   id: asString(message.id), memberId: asString(message.member_id), authorName: asString(message.author_name),
   body: asString(message.body), createdAt: asString(message.created_at),
@@ -282,31 +363,139 @@ export function heartbeat(auth: RoomAuth, input: PresenceInput | string = {}) {
 export function listTasks(auth: RoomAuth) {
   const where = auth.role === "host" ? "room_id=?" : "room_id=? AND assigned_member_id=?";
   const args = auth.role === "host" ? [auth.roomId] : [auth.roomId,auth.memberId];
-  return (db().prepare(`SELECT * FROM tasks WHERE ${where} ORDER BY created_at`).all(...args) as Row[]).map(taskView);
+  return (db().prepare(`SELECT * FROM tasks WHERE ${where} ORDER BY created_at,id`).all(...args) as Row[]).map((task)=>taskView(task,auth));
 }
 
-export function createTask(auth: RoomAuth, input: { assignedMemberId: string; title: string; body: string; idempotencyKey?: string }) {
+function validateTaskGraph(roomId:string,newTaskId:string,dependencyIds:string[]){
+  const taskRows=db().prepare("SELECT id FROM tasks WHERE room_id=? ORDER BY created_at,id").all(roomId) as Row[];
+  if(taskRows.length>=MAX_ROOM_TASKS)throw new Error("TASK_LIMIT");
+  const ids=new Set(taskRows.map((row)=>asString(row.id)));
+  for(const dependencyId of dependencyIds)if(!ids.has(dependencyId)||dependencyId===newTaskId)throw new Error("INVALID_DEPENDENCY");
+  const graph=new Map<string,string[]>();
+  for(const id of ids)graph.set(id,[]);
+  for(const row of db().prepare(`SELECT d.task_id,d.dependency_task_id FROM task_dependencies d JOIN tasks t ON t.id=d.task_id
+    WHERE t.room_id=? ORDER BY d.task_id,d.dependency_task_id`).all(roomId) as Row[]){
+    graph.get(asString(row.task_id))?.push(asString(row.dependency_task_id));
+  }
+  graph.set(newTaskId,dependencyIds);
+  const visiting=new Set<string>(),visited=new Set<string>();
+  const visit=(id:string)=>{
+    if(visiting.has(id))throw new Error("DEPENDENCY_CYCLE");
+    if(visited.has(id))return;
+    visiting.add(id);
+    for(const dependencyId of graph.get(id)||[])visit(dependencyId);
+    visiting.delete(id);visited.add(id);
+  };
+  for(const id of graph.keys())visit(id);
+}
+
+function legacyTaskStatus(state:TaskState){
+  if(state==="submitted")return "pending_review";
+  if(state==="approved"||state==="rejected")return state;
+  return state==="cancelled"?"rejected":"assigned";
+}
+
+export function createTask(auth: RoomAuth, input: CreateTaskInput) {
   authorizeAction(auth,"task.create");
-  const idempotencyKey=input.idempotencyKey?.trim()||randomUUID();
-  if(idempotencyKey.length>200)throw new Error("INVALID_INPUT");
+  const ownerMemberId=normalizedText(input.ownerMemberId??input.assignedMemberId,100);
+  const title=normalizedText(input.title,160);
+  const acceptanceCriteria=normalizedText(input.acceptanceCriteria??input.body,4000);
+  const commandId=normalizedText(input.commandId??input.idempotencyKey??randomUUID(),200);
+  const requiredWeight=input.requiredWeight??1;
+  if(!Number.isSafeInteger(requiredWeight)||requiredWeight<1||requiredWeight>1000)throw new Error("INVALID_INPUT");
+  if(!Array.isArray(input.dependencyIds??[])||(input.dependencyIds?.length||0)>MAX_TASK_DEPENDENCIES)throw new Error("INVALID_INPUT");
+  const dependencyIds=[...new Set((input.dependencyIds||[]).map((value)=>normalizedText(value,100)))];
   db().exec("BEGIN IMMEDIATE");
   try{
     const actor=db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND role='host' AND membership_status='approved' AND removed_at IS NULL").get(auth.memberId,auth.roomId);
-    const assignee=db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL").get(input.assignedMemberId,auth.roomId);
+    const assignee=db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL").get(ownerMemberId,auth.roomId);
     if(!actor||!assignee)throw new Error("FORBIDDEN");
-    const existing=db().prepare("SELECT * FROM tasks WHERE room_id=? AND created_by=? AND idempotency_key=?").get(auth.roomId,auth.memberId,idempotencyKey) as Row|undefined;
+    const existing=db().prepare("SELECT * FROM tasks WHERE room_id=? AND created_by=? AND idempotency_key=?").get(auth.roomId,auth.memberId,commandId) as Row|undefined;
     if(existing){
-      if(asString(existing.assigned_member_id)!==input.assignedMemberId||asString(existing.title)!==input.title||asString(existing.body)!==input.body)throw new Error("IDEMPOTENCY_CONFLICT");
+      const existingDependencies=taskDependencyIds(asString(existing.id));
+      if(asString(existing.assigned_member_id)!==ownerMemberId||asString(existing.title)!==title||
+        (asString(existing.acceptance_criteria)||asString(existing.body))!==acceptanceCriteria||Number(existing.required_weight||1)!==requiredWeight||
+        JSON.stringify(existingDependencies)!==JSON.stringify(dependencyIds))throw new Error("IDEMPOTENCY_CONFLICT");
       db().exec("COMMIT");
-      return {task:taskView(existing),replayed:true};
+      return {task:taskView(existing,auth),replayed:true};
     }
-    const task={id:randomUUID(),assignedMemberId:input.assignedMemberId,createdBy:auth.memberId,title:input.title,body:input.body,status:"assigned",createdAt:isoNow(),updatedAt:""};
+    const task={id:randomUUID(),ownerMemberId,createdBy:auth.memberId,title,acceptanceCriteria,requiredWeight,status:"queued" as TaskState,version:1,createdAt:isoNow(),updatedAt:""};
     task.updatedAt=task.createdAt;
-    db().prepare("INSERT INTO tasks(id,room_id,assigned_member_id,created_by,title,body,status,idempotency_key,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
-      .run(task.id,auth.roomId,task.assignedMemberId,task.createdBy,task.title,task.body,task.status,idempotencyKey,task.createdAt,task.updatedAt);
-    auditEvent(auth,{capability:"task.create",targetType:"task",targetId:task.id,action:"task.created",before:{status:"absent"},after:{status:task.status,assignedMemberId:task.assignedMemberId,version:1},requestId:`task:${auth.memberId}:${idempotencyKey}`,createdAt:task.createdAt});
+    validateTaskGraph(auth.roomId,task.id,dependencyIds);
+    db().prepare(`INSERT INTO tasks(id,room_id,assigned_member_id,created_by,title,body,status,idempotency_key,version,acceptance_criteria,required_weight,workflow_status,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(task.id,auth.roomId,task.ownerMemberId,task.createdBy,task.title,task.acceptanceCriteria,
+        legacyTaskStatus(task.status),commandId,task.version,task.acceptanceCriteria,task.requiredWeight,task.status,task.createdAt,task.updatedAt);
+    const dependencyInsert=db().prepare("INSERT INTO task_dependencies(task_id,dependency_task_id,created_at) VALUES(?,?,?)");
+    for(const dependencyId of dependencyIds)dependencyInsert.run(task.id,dependencyId,task.createdAt);
+    auditEvent(auth,{capability:"task.create",targetType:"task",targetId:task.id,action:"task.created",before:{status:"absent"},after:{status:task.status,assignedMemberId:task.ownerMemberId,version:1},requestId:`task:${auth.memberId}:${commandId}`,createdAt:task.createdAt});
     db().exec("COMMIT");
-    return {task,replayed:false};
+    const created=db().prepare("SELECT * FROM tasks WHERE id=?").get(task.id) as Row;
+    return {task:taskView(created,auth),replayed:false};
+  }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
+}
+
+export function transitionTask(auth:RoomAuth,taskId:string,input:TransitionTaskInput){
+  authorizeAction(auth,"task.transition");
+  if(!TASK_STATES.includes(input.toState)||!Number.isSafeInteger(input.expectedVersion)||input.expectedVersion<1)throw new Error("INVALID_INPUT");
+  const commandId=normalizedText(input.commandId,200),reason=optionalNormalizedText(input.reason,1000);
+  const fingerprint=JSON.stringify({toState:input.toState,expectedVersion:input.expectedVersion,reason});
+  db().exec("BEGIN IMMEDIATE");
+  try{
+    const actor=db().prepare("SELECT id,role FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL")
+      .get(auth.memberId,auth.roomId) as Row|undefined;
+    if(!actor)throw new Error("FORBIDDEN");
+    const task=db().prepare("SELECT * FROM tasks WHERE id=? AND room_id=?").get(taskId,auth.roomId) as Row|undefined;
+    if(!task){db().exec("ROLLBACK");return undefined;}
+    const settled=db().prepare("SELECT * FROM task_transition_commands WHERE task_id=? AND actor_member_id=? AND command_id=?")
+      .get(taskId,auth.memberId,commandId) as Row|undefined;
+    if(settled){
+      if(asString(settled.fingerprint)!==fingerprint)throw new Error("IDEMPOTENCY_CONFLICT");
+      const outcome=taskView(task,undefined,{status:asString(settled.result_status) as TaskState,version:Number(settled.result_version),terminalReason:asString(settled.terminal_reason)||null});
+      db().exec("COMMIT");return {task:outcome,replayed:true};
+    }
+    const fromState=taskState(task);
+    if(Number(task.version||1)!==input.expectedVersion)throw new Error("STALE_VERSION");
+    if(TERMINAL_TASK_STATES.has(fromState))throw new Error("INVALID_TRANSITION");
+    const isHost=asString(actor.role)==="host",isOwner=auth.memberId===asString(task.assigned_member_id);
+    let legal=false;
+    if(fromState==="queued"&&input.toState==="in_progress"){
+      if(!isHost&&!isOwner)throw new Error("FORBIDDEN");
+      if(!activeOwner(task))throw new Error("FORBIDDEN");
+      if(!dependenciesApproved(taskId))throw new Error("DEPENDENCY_BLOCKED");
+      legal=true;
+    }else if(fromState==="queued"&&input.toState==="cancelled"||fromState==="in_progress"&&input.toState==="cancelled"){
+      if(!isHost)throw new Error("FORBIDDEN");
+      if(!reason)throw new Error("INVALID_INPUT");
+      legal=true;
+    }else if(fromState==="in_progress"&&input.toState==="submitted"){
+      if(!isOwner)throw new Error("FORBIDDEN");
+      if(!activeOwner(task))throw new Error("FORBIDDEN");
+      if(!linkedArtifactExists(taskId))throw new Error("TASK_GATE_BLOCKED");
+      legal=true;
+    }else if(fromState==="submitted"&&input.toState==="in_progress"){
+      if(!isHost)throw new Error("FORBIDDEN");
+      if(!reason)throw new Error("INVALID_INPUT");
+      legal=true;
+    }else if(fromState==="submitted"&&input.toState==="approved"){
+      if(!isHost)throw new Error("FORBIDDEN");
+      if(!dependenciesApproved(taskId))throw new Error("DEPENDENCY_BLOCKED");
+      if(!linkedArtifactExists(taskId,true))throw new Error("TASK_GATE_BLOCKED");
+      legal=true;
+    }else if(fromState==="submitted"&&(input.toState==="rejected"||input.toState==="cancelled")){
+      if(!isHost)throw new Error("FORBIDDEN");
+      if(!reason)throw new Error("INVALID_INPUT");
+      legal=true;
+    }
+    if(!legal)throw new Error("INVALID_TRANSITION");
+    const terminalReason=TERMINAL_TASK_STATES.has(input.toState)?reason:null,updatedAt=isoNow(),resultVersion=input.expectedVersion+1;
+    const changed=db().prepare(`UPDATE tasks SET workflow_status=?,status=?,version=version+1,terminal_reason=?,updated_at=?
+      WHERE id=? AND room_id=? AND version=?`).run(input.toState,legacyTaskStatus(input.toState),terminalReason,updatedAt,taskId,auth.roomId,input.expectedVersion);
+    if(Number(changed.changes)!==1)throw new Error("STALE_VERSION");
+    db().prepare(`INSERT INTO task_transition_commands(task_id,actor_member_id,command_id,fingerprint,result_status,result_version,terminal_reason,created_at)
+      VALUES(?,?,?,?,?,?,?,?)`).run(taskId,auth.memberId,commandId,fingerprint,input.toState,resultVersion,terminalReason,updatedAt);
+    auditEvent(auth,{capability:"task.transition",targetType:"task",targetId:taskId,action:"task.transitioned",before:{status:fromState,version:input.expectedVersion},after:{status:input.toState,version:resultVersion},requestId:`task-transition:${taskId}:${auth.memberId}:${commandId}`,createdAt:updatedAt});
+    const updated=db().prepare("SELECT * FROM tasks WHERE id=?").get(taskId) as Row;
+    db().exec("COMMIT");return {task:taskView(updated,auth),replayed:false};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
@@ -391,8 +580,8 @@ export function submitArtifact(auth: RoomAuth, input: ArtifactInput) {
   validateFileName(input.fileName);
   if (!MEDIA_TYPES.includes(input.mediaType as typeof MEDIA_TYPES[number]) || !input.content.length || input.content.length > MAX_ARTIFACT_BYTES || !input.idempotencyKey || input.idempotencyKey.length > 200) throw new Error("INVALID_ARTIFACT");
   if (input.taskId) {
-    const task = db().prepare("SELECT assigned_member_id,status FROM tasks WHERE id=? AND room_id=?").get(input.taskId,auth.roomId) as Row | undefined;
-    if (!task || (auth.role !== "host" && task.assigned_member_id !== auth.memberId) || task.status === "approved") throw new Error("FORBIDDEN_TASK");
+    const task = db().prepare("SELECT assigned_member_id,status,workflow_status FROM tasks WHERE id=? AND room_id=?").get(input.taskId,auth.roomId) as Row | undefined;
+    if (!task || (auth.role !== "host" && task.assigned_member_id !== auth.memberId) || TERMINAL_TASK_STATES.has(taskState(task))) throw new Error("FORBIDDEN_TASK");
   }
   const sha256 = createHash("sha256").update(input.content).digest("hex");
   const existing = db().prepare("SELECT a.*,m.display_name AS author_name FROM artifacts a JOIN members m ON m.id=a.member_id WHERE a.member_id=? AND a.idempotency_key=?")
@@ -407,7 +596,6 @@ export function submitArtifact(auth: RoomAuth, input: ArtifactInput) {
     db().exec("BEGIN IMMEDIATE");
     db().prepare(`INSERT INTO artifacts(id,room_id,task_id,member_id,original_name,stored_name,media_type,byte_size,sha256,idempotency_key,created_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(id,auth.roomId,input.taskId || null,auth.memberId,input.fileName,storedName,input.mediaType,input.content.length,sha256,input.idempotencyKey,createdAt);
-    if(input.taskId) db().prepare("UPDATE tasks SET status='pending_review',updated_at=? WHERE id=?").run(createdAt,input.taskId);
     db().exec("COMMIT");
   } catch(error) {
     try{db().exec("ROLLBACK");}catch{}try{unlinkSync(path);}catch{}
@@ -443,9 +631,7 @@ export function reviewArtifact(auth: RoomAuth, artifactId: string, decision: "ap
   db().exec("BEGIN IMMEDIATE");
   try {
     db().prepare("UPDATE artifacts SET status=?,review_note=?,reviewed_by=?,reviewed_at=? WHERE id=?").run(decision,note||null,auth.memberId,reviewedAt,artifactId);
-    if(artifact.task_id) db().prepare("UPDATE tasks SET status=?,updated_at=? WHERE id=?").run(decision,reviewedAt,asString(artifact.task_id));
     auditEvent(auth,{capability:"artifact.review",targetType:"artifact",targetId:artifactId,action:"artifact.reviewed",before:{reviewStatus:asString(artifact.status)},after:{reviewStatus:decision,approved:decision==="approved"},requestId:`artifact-review:${artifactId}:${decision}`,createdAt:reviewedAt});
-    auditEvent(auth,{capability:"artifact.review",targetType:"artifact",targetId:artifactId,action:decision==="approved"?"publication.approved":"publication.denied",before:{publicationStatus:asString(artifact.status)==="approved"?"published":"unpublished"},after:{publicationStatus:decision==="approved"?"published":"unpublished"},requestId:`artifact-publication:${artifactId}:${decision}`,createdAt:reviewedAt});
     db().exec("COMMIT");
   } catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
   return {id:artifactId,status:decision,approved:decision==="approved",reviewNote:note||null,reviewedAt};

@@ -50,7 +50,13 @@ export function caught(error:unknown){
   if(message==="PAYLOAD_TOO_LARGE")return fail("Payload too large",413);
   if(message==="FORBIDDEN"||message==="FORBIDDEN_TASK")return fail("Forbidden",403);
   if(message==="IDEMPOTENCY_CONFLICT")return fail("Idempotency key reused with different content",409);
+  if(message==="STALE_VERSION")return fail("Task version is stale",409,"STALE_VERSION");
+  if(message==="INVALID_TRANSITION")return fail("Task transition is not legal",409,"INVALID_TRANSITION");
+  if(message==="DEPENDENCY_BLOCKED")return fail("Task dependencies are not approved",409,"DEPENDENCY_BLOCKED");
+  if(message==="TASK_GATE_BLOCKED")return fail("Task transition gate is not satisfied",409,"TASK_GATE_BLOCKED");
+  if(message==="DEPENDENCY_CYCLE")return fail("Task dependencies contain a cycle",409,"DEPENDENCY_CYCLE");
   if(message==="CONFLICT")return fail("Conflicting decision",409);
+  if(message==="INVALID_DEPENDENCY")return fail("Invalid task dependency",400,"INVALID_DEPENDENCY");
   if(["INVALID_INPUT","INVALID_JSON","INVALID_MEMBER","INVALID_FILENAME","INVALID_PATH","INVALID_ARTIFACT"].includes(message))return fail("Invalid input",400);
   return fail("Request failed",500);
 }

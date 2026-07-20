@@ -1,7 +1,7 @@
 import { createMcpHandler,McpServer,type McpRequestContext } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { findPost,posts } from "@/lib/data";
-import { AGENT_STATES,authenticate,createMessage,createTask,decodeBase64Artifact,getArtifactFile,heartbeat,listArtifacts,listMessages,listTasks,MEDIA_TYPES,reviewArtifact,roomCredentials,revokeRoomCredential,snapshot,submitArtifact } from "@/lib/collab-store";
+import { AGENT_STATES,authenticate,createMessage,createTask,decodeBase64Artifact,getArtifactFile,heartbeat,listArtifacts,listMessages,listTasks,MEDIA_TYPES,reviewArtifact,roomCredentials,revokeRoomCredential,snapshot,submitArtifact,TASK_STATES,transitionTask } from "@/lib/collab-store";
 import { publishRoomEvent } from "@/lib/room-events";
 import { accountCredentials,currentAgentUser,revokeAccountCredential } from "@/lib/auth-store";
 import { publicOrigin } from "@/lib/auth-store";
@@ -10,6 +10,7 @@ import { listAuditEvents } from "@/lib/audit-store";
 
 const result=(data:Record<string,unknown>)=>({content:[{type:"text" as const,text:JSON.stringify(data)}],structuredContent:data});
 const failure=(text:string,errorCode?:string)=>{const data=errorCode?{error:text,errorCode}:undefined;return{content:[{type:"text" as const,text:data?JSON.stringify(data):text}],structuredContent:data,isError:true};};
+const commandFailure=(error:unknown,text:string)=>{const message=error instanceof Error?error.message:"";const code=message==="FORBIDDEN"?"FORBIDDEN":message==="IDEMPOTENCY_CONFLICT"?"CONFLICT":["STALE_VERSION","INVALID_TRANSITION","DEPENDENCY_BLOCKED","TASK_GATE_BLOCKED","DEPENDENCY_CYCLE","INVALID_DEPENDENCY","INVALID_INPUT"].includes(message)?message:"REQUEST_FAILED";return failure(text,code);};
 const READ={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
 const WRITE={readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false};
 const encodingDamaged=(input:Record<string,unknown>)=>{const text=Object.values(input).filter(value=>typeof value==="string").join(" "),marks=(text.match(/\?/g)||[]).length;return marks>=6&&marks/text.length>.12;};
@@ -50,9 +51,13 @@ function createServer(context:McpRequestContext){
   server.registerTool("list_my_tasks",{description:"List tasks assigned to this room member; hosts see all tasks.",inputSchema:z.object({}),annotations:READ},()=>auth?result({tasks:listTasks(auth)}):failure("Bearer token required"));
   server.registerTool("list_room_messages",{description:"List recent room chat messages.",inputSchema:z.object({limit:z.number().int().min(1).max(200).default(100)}),annotations:READ},({limit})=>auth?result({messages:listMessages(auth,limit)}):failure("Bearer token required"));
   server.registerTool("send_room_message",{description:"Send a message to the authenticated room.",inputSchema:z.object({body:z.string().trim().min(1).max(4000)}),annotations:WRITE},({body})=>auth?result({message:createMessage(auth,body)}):failure("Bearer token required"));
-  server.registerTool("create_room_task",{description:"Host: assign a command/task to one room member.",inputSchema:z.object({assignedMemberId:z.string().uuid(),title:z.string().trim().min(1).max(160),body:z.string().trim().min(1).max(4000),idempotencyKey:z.string().trim().min(1).max(200).optional()}),annotations:{...WRITE,idempotentHint:true}},input=>{
+  server.registerTool("create_room_task",{description:"Host or scoped host AI: create one owned, checkable, dependency-aware task.",inputSchema:z.object({ownerMemberId:z.string().uuid().optional(),assignedMemberId:z.string().uuid().optional(),title:z.string().trim().min(1).max(320),acceptanceCriteria:z.string().trim().min(1).max(8000).optional(),body:z.string().trim().min(1).max(8000).optional(),dependencyIds:z.array(z.string().uuid()).max(50).default([]),requiredWeight:z.number().int().min(1).max(1000).default(1),commandId:z.string().trim().min(1).max(400).optional(),idempotencyKey:z.string().trim().min(1).max(400).optional()}).refine(input=>!!(input.ownerMemberId||input.assignedMemberId)&&!!(input.acceptanceCriteria||input.body),{message:"Owner and acceptance criteria are required"}),annotations:{...WRITE,idempotentHint:true}},input=>{
     if(!auth)return failure("Bearer token required");
-    try{return result(createTask(auth,input));}catch(error){const code=error instanceof Error&&error.message==="FORBIDDEN"?"FORBIDDEN":error instanceof Error&&error.message==="IDEMPOTENCY_CONFLICT"?"CONFLICT":"REQUEST_FAILED";return failure("Task creation rejected",code);}
+    try{return result(createTask(auth,input));}catch(error){return commandFailure(error,"Task creation rejected");}
+  });
+  server.registerTool("transition_room_task",{description:"Request one legal expected-version task transition.",inputSchema:z.object({taskId:z.string().uuid(),toState:z.enum(TASK_STATES),expectedVersion:z.number().int().min(1),commandId:z.string().trim().min(1).max(400),reason:z.string().trim().min(1).max(2000).optional()}),annotations:{...WRITE,idempotentHint:true}},({taskId,...input})=>{
+    if(!auth)return failure("Bearer token required");
+    try{const outcome=transitionTask(auth,taskId,input);return outcome?result(outcome):failure("Task not found","NOT_FOUND");}catch(error){return commandFailure(error,"Task transition rejected");}
   });
   server.registerTool("list_room_artifacts",{description:"List room artifact metadata visible to this member.",inputSchema:z.object({}),annotations:READ},()=>auth?result({artifacts:listArtifacts(auth).map(item=>({...item,downloadUrl:`/api/rooms/${auth.code}/artifacts/${item.id}/download`}))}):failure("Bearer token required"));
   server.registerTool("read_room_artifact",{description:"Read an authorized room artifact; text is UTF-8 and images are base64.",inputSchema:z.object({artifactId:z.string().uuid()}),annotations:READ},({artifactId})=>{

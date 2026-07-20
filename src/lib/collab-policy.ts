@@ -3,6 +3,7 @@ export const COLLAB_ACTIONS = [
   "membership.review",
   "membership.remove",
   "task.create",
+  "task.transition",
   "message.create",
   "artifact.submit",
   "artifact.review",

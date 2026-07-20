@@ -195,6 +195,45 @@ const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 5,
+    name: "versioned-task-workflow",
+    up(database) {
+      addColumn(database, "tasks", "acceptance_criteria", "TEXT");
+      addColumn(database, "tasks", "required_weight", "INTEGER NOT NULL DEFAULT 1");
+      addColumn(database, "tasks", "workflow_status", "TEXT NOT NULL DEFAULT 'queued'");
+      addColumn(database, "tasks", "terminal_reason", "TEXT");
+      database.exec(`
+        UPDATE tasks SET
+          acceptance_criteria=COALESCE(NULLIF(TRIM(acceptance_criteria),''),NULLIF(TRIM(body),''),title),
+          workflow_status=CASE status
+            WHEN 'assigned' THEN 'queued'
+            WHEN 'pending_review' THEN 'submitted'
+            WHEN 'approved' THEN 'approved'
+            WHEN 'rejected' THEN 'rejected'
+            ELSE 'queued'
+          END;
+        CREATE TABLE IF NOT EXISTS task_dependencies(
+          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          dependency_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY(task_id,dependency_task_id),
+          CHECK(task_id<>dependency_task_id));
+        CREATE INDEX IF NOT EXISTS idx_task_dependencies_dependency
+          ON task_dependencies(dependency_task_id,task_id);
+        CREATE TABLE IF NOT EXISTS task_transition_commands(
+          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          actor_member_id TEXT NOT NULL REFERENCES members(id),
+          command_id TEXT NOT NULL,
+          fingerprint TEXT NOT NULL,
+          result_status TEXT NOT NULL,
+          result_version INTEGER NOT NULL,
+          terminal_reason TEXT,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY(task_id,actor_member_id,command_id));
+      `);
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync) {

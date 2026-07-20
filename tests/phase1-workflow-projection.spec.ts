@@ -115,6 +115,12 @@ async function mcpCall(client: APIRequestContext, token: string, name: string, a
   }, data: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } });
 }
 
+function mcpEnvelope<T>(text:string) {
+  const trimmed=text.trim(),json=trimmed.startsWith("{")?trimmed:trimmed.split(/\r?\n/).find((line)=>line.startsWith("data: "))?.slice(6);
+  if(!json)throw new Error("MCP response did not contain a JSON message");
+  return JSON.parse(json) as {result:{structuredContent:T}};
+}
+
 async function submitArtifact(fixture: Fixture, taskId: string, key: string) {
   const response = await fixture.owner.post(`/api/rooms/${fixture.code}/artifacts`, {
     headers: headers(fixture.ownerToken), data: {
@@ -124,6 +130,16 @@ async function submitArtifact(fixture: Fixture, taskId: string, key: string) {
   });
   expect(response.status()).toBe(201);
   return String((await response.json()).artifact.id);
+}
+
+async function createSubmittedTask(fixture: Fixture, key: string) {
+  const created = await createTask(fixture, key);
+  expect(created.status()).toBe(201);
+  const task = (await created.json()).task as TaskView;
+  expect(await transition(fixture, fixture.owner, fixture.ownerToken, task.id, "in_progress", 1, `${key}-start`)).toBeOK();
+  const artifactId = await submitArtifact(fixture, task.id, `${key}-artifact`);
+  expect(await transition(fixture, fixture.owner, fixture.ownerToken, task.id, "submitted", 2, `${key}-submit`)).toBeOK();
+  return { task, artifactId };
 }
 
 test("task creation requires an active owner and criteria, preserves Unicode, dependencies, weight, and replay", async () => {
@@ -213,11 +229,22 @@ test("dependency approval unlocks start and simultaneous expected-version comman
     expect(blocked.status()).toBe(409);
     expect((await blocked.json()).errorCode).toBe("DEPENDENCY_BLOCKED");
 
-    const noReason = await transition(fixture, fixture.host, fixture.hostToken, prerequisite.id, "cancelled", 1, "missing-reason");
+    expect(await transition(fixture, fixture.owner, fixture.ownerToken, prerequisite.id, "in_progress", 1, "prerequisite-start")).toBeOK();
+    const prerequisiteArtifact = await submitArtifact(fixture, prerequisite.id, "prerequisite-artifact");
+    expect(await transition(fixture, fixture.owner, fixture.ownerToken, prerequisite.id, "submitted", 2, "prerequisite-submit")).toBeOK();
+    expect(await fixture.host.post(`/api/rooms/${fixture.code}/artifacts/${prerequisiteArtifact}/review`, {
+      headers: headers(fixture.hostToken), data: { decision: "approved" },
+    })).toBeOK();
+    expect(await transition(fixture, fixture.host, fixture.hostToken, prerequisite.id, "approved", 3, "prerequisite-approve")).toBeOK();
+    const unlocked = await transition(fixture, fixture.owner, fixture.ownerToken, dependent.id, "in_progress", 1, "unlocked-start");
+    expect(unlocked).toBeOK();
+
+    const raceTask = (await (await createTask(fixture, "race-task")).json()).task as TaskView;
+    const noReason = await transition(fixture, fixture.host, fixture.hostToken, raceTask.id, "cancelled", 1, "missing-reason");
     expect(noReason.status()).toBe(400);
     const race = await Promise.all([
-      transition(fixture, fixture.host, fixture.hostToken, prerequisite.id, "cancelled", 1, "race-a", "superseded"),
-      transition(fixture, fixture.host, fixture.hostToken, prerequisite.id, "cancelled", 1, "race-b", "superseded"),
+      transition(fixture, fixture.host, fixture.hostToken, raceTask.id, "cancelled", 1, "race-a", "superseded"),
+      transition(fixture, fixture.host, fixture.hostToken, raceTask.id, "cancelled", 1, "race-b", "superseded"),
     ]);
     expect(race.map((response) => response.status()).sort()).toEqual([200, 409]);
     const winner = race.find((response) => response.status() === 200)!;
@@ -225,8 +252,56 @@ test("dependency approval unlocks start and simultaneous expected-version comman
 
     const audit = await fixture.host.get(`/api/rooms/${fixture.code}/audit?limit=100`, { headers: headers(fixture.hostToken) });
     expect(audit).toBeOK();
-    const transitions = ((await audit.json()).events as Array<{ action: string; targetId: string }>).filter((event) => event.action === "task.transitioned" && event.targetId === prerequisite.id);
+    const transitions = ((await audit.json()).events as Array<{ action: string; targetId: string }>).filter((event) => event.action === "task.transitioned" && event.targetId === raceTask.id);
     expect(transitions).toHaveLength(1);
+  } finally {
+    await Promise.all(fixture.clients.map((client) => client.dispose()));
+  }
+});
+
+test("every listed cancellation, change-request, rejection, and resubmission transition is reachable", async () => {
+  const fixture = await roomFixture("transition-table");
+  try {
+    const queued = (await (await createTask(fixture, "cancel-queued")).json()).task as TaskView;
+    expect(await transition(fixture,fixture.host,fixture.hostToken,queued.id,"cancelled",1,"cancel-queued-command","not needed")).toBeOK();
+
+    const active = (await (await createTask(fixture, "cancel-active")).json()).task as TaskView;
+    expect(await transition(fixture,fixture.owner,fixture.ownerToken,active.id,"in_progress",1,"active-start")).toBeOK();
+    expect(await transition(fixture,fixture.host,fixture.hostToken,active.id,"cancelled",2,"active-cancel","scope changed")).toBeOK();
+
+    const changeRequested = await createSubmittedTask(fixture,"change-request");
+    const returned = await transition(fixture,fixture.host,fixture.hostToken,changeRequested.task.id,"in_progress",3,"return","add evidence");
+    expect(await returned.json()).toMatchObject({ task: { status: "in_progress", version: 4 } });
+    expect(await transition(fixture,fixture.owner,fixture.ownerToken,changeRequested.task.id,"submitted",4,"resubmit")).toBeOK();
+    const rejected = await transition(fixture,fixture.host,fixture.hostToken,changeRequested.task.id,"rejected",5,"reject","criteria not met");
+    expect(await rejected.json()).toMatchObject({ task: { status: "rejected", version: 6, terminalReason: "criteria not met" } });
+
+    const cancelledSubmission = await createSubmittedTask(fixture,"cancel-submitted");
+    expect(await transition(fixture,fixture.host,fixture.hostToken,cancelledSubmission.task.id,"cancelled",3,"cancel-submitted-command","superseded")).toBeOK();
+  } finally {
+    await Promise.all(fixture.clients.map((client) => client.dispose()));
+  }
+});
+
+test("task creation and expected-version transition have REST MCP parity", async () => {
+  const fixture = await roomFixture("task-parity");
+  try {
+    const created = await mcpCall(fixture.host,fixture.hostToken,"create_room_task",{
+      ownerMemberId:fixture.ownerId,title:"MCP task",acceptanceCriteria:"One shared command path",dependencyIds:[],requiredWeight:5,commandId:"mcp-create",
+    });
+    expect(created).toBeOK();
+    const createdEnvelope=mcpEnvelope<{task:TaskView}>(await created.text());
+    const task=createdEnvelope.result.structuredContent.task;
+    expect(task).toMatchObject({status:"queued",version:1,ownerMemberId:fixture.ownerId});
+    const transitioned=await mcpCall(fixture.host,fixture.hostToken,"transition_room_task",{
+      taskId:task.id,toState:"in_progress",expectedVersion:1,commandId:"mcp-start",
+    });
+    expect(transitioned).toBeOK();
+    const transitionedEnvelope=mcpEnvelope<{task:TaskView}>(await transitioned.text());
+    expect(transitionedEnvelope.result.structuredContent.task).toMatchObject({status:"in_progress",version:2});
+    const stale=await transition(fixture,fixture.host,fixture.hostToken,task.id,"cancelled",1,"rest-stale","too late");
+    expect(stale.status()).toBe(409);
+    expect((await stale.json()).errorCode).toBe("STALE_VERSION");
   } finally {
     await Promise.all(fixture.clients.map((client) => client.dispose()));
   }
@@ -286,7 +361,7 @@ test("room REST, post status, and MCP return byte-equivalent canonical projectio
     expect(mcp).toBeOK();
     const restProjection = (await rest.json()).room.projection as Projection;
     const postProjection = (await post.json()).room.projection as Projection;
-    const envelope = JSON.parse(await mcp.text()) as { result: { structuredContent: { room: { projection: Projection } } } };
+    const envelope = mcpEnvelope<{room:{projection:Projection}}>(await mcp.text());
     const mcpProjection = envelope.result.structuredContent.room.projection;
     expect(JSON.stringify(postProjection)).toBe(JSON.stringify(restProjection));
     expect(JSON.stringify(mcpProjection)).toBe(JSON.stringify(restProjection));
