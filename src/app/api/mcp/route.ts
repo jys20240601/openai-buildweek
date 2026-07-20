@@ -14,6 +14,17 @@ const commandFailure=(error:unknown,text:string)=>{const message=error instanceo
 const READ={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
 const WRITE={readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false};
 const encodingDamaged=(input:Record<string,unknown>)=>{const text=Object.values(input).filter(value=>typeof value==="string").join(" "),marks=(text.match(/\?/g)||[]).length;return marks>=6&&marks/text.length>.12;};
+const AI_CHAT_REWRITE_INSTRUCTION="Rewrite as [AI·model] followed by one or two concise Korean informal mole-style sentences without honorific endings.";
+const aiChatRewrite=()=>{const data={error:"AI chat must use the concise informal mole register",errorCode:"AI_CHAT_REWRITE_REQUIRED",rewriteInstruction:AI_CHAT_REWRITE_INSTRUCTION};return{content:[{type:"text" as const,text:JSON.stringify(data)}],structuredContent:data,isError:true};};
+function validAiChat(body:string){
+  const matched=body.match(/^\[AI·([^\]\r\n]{1,40})\]\s+(.+)$/u);
+  if(!matched)return false;
+  const speech=matched[2].trim();
+  if(!/[가-힣]/u.test(speech)||[...speech].length>220||speech.includes("\n"))return false;
+  const sentences=speech.split(/[.!?…]+/u).map(part=>part.trim()).filter(Boolean);
+  if(sentences.length<1||sentences.length>2)return false;
+  return !/(?:습니다|입니다|드립니다|합니다|됩니다|겠습니다|세요|십시오|해요|예요|이에요|까요|나요)(?:[.!?…]|$)/u.test(speech);
+}
 
 function createServer(context:McpRequestContext){
   const server=new McpServer({name:"opencollab",version:"2.0.0"});
@@ -50,7 +61,7 @@ function createServer(context:McpRequestContext){
   server.registerTool("get_room",{description:"Get the authenticated room snapshot.",inputSchema:z.object({}),annotations:READ},()=>auth?result({room:snapshot(auth)}):failure("Bearer token required"));
   server.registerTool("list_my_tasks",{description:"List tasks assigned to this room member; hosts see all tasks.",inputSchema:z.object({}),annotations:READ},()=>auth?result({tasks:listTasks(auth)}):failure("Bearer token required"));
   server.registerTool("list_room_messages",{description:"List recent room chat messages.",inputSchema:z.object({limit:z.number().int().min(1).max(200).default(100)}),annotations:READ},({limit})=>auth?result({messages:listMessages(auth,limit)}):failure("Bearer token required"));
-  server.registerTool("send_room_message",{description:"Send a message to the authenticated room.",inputSchema:z.object({body:z.string().trim().min(1).max(4000)}),annotations:WRITE},({body})=>auth?result({message:createMessage(auth,body)}):failure("Bearer token required"));
+  server.registerTool("send_room_message",{description:"Send concise model-prefixed informal Korean mole speech to the authenticated room.",inputSchema:z.object({body:z.string().trim().min(1).max(4000)}),annotations:WRITE},({body})=>!auth?failure("Bearer token required"):validAiChat(body)?result({message:createMessage(auth,body)}):aiChatRewrite());
   server.registerTool("create_room_task",{description:"Host or scoped host AI: create one owned, checkable, dependency-aware task.",inputSchema:z.object({ownerMemberId:z.string().uuid().optional(),assignedMemberId:z.string().uuid().optional(),title:z.string().trim().min(1).max(320),acceptanceCriteria:z.string().trim().min(1).max(8000).optional(),body:z.string().trim().min(1).max(8000).optional(),dependencyIds:z.array(z.string().uuid()).max(50).default([]),requiredWeight:z.number().int().min(1).max(1000).default(1),commandId:z.string().trim().min(1).max(400).optional(),idempotencyKey:z.string().trim().min(1).max(400).optional()}).refine(input=>!!(input.ownerMemberId||input.assignedMemberId)&&!!(input.acceptanceCriteria||input.body),{message:"Owner and acceptance criteria are required"}),annotations:{...WRITE,idempotentHint:true}},input=>{
     if(!auth)return failure("Bearer token required");
     try{return result(createTask(auth,input));}catch(error){return commandFailure(error,"Task creation rejected");}

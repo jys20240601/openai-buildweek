@@ -15,10 +15,25 @@ type PendingSession = Session & { pending: true };
 type Member = { id: string; displayName: string; role?: string; agentLabel?: string; agentState?: AgentState; agentDetail?: string; position?: PresencePosition | null; online?: boolean; lastSeenAt?: string };
 type PresenceEvent = { memberId: string; state?: AgentState; detail?: string; position?: PresencePosition | null; lastSeenAt: string };
 type Message = { id: string; body: string; authorName?: string; displayName?: string; memberId?: string; createdAt?: string };
-type Task = { id: string; assignedMemberId?: string; title?: string; body: string; status?: string };
+type TaskState = "queued" | "in_progress" | "submitted" | "approved" | "rejected" | "cancelled";
+type Task = {
+  id: string;
+  ownerMemberId: string;
+  assignedMemberId: string;
+  title: string;
+  acceptanceCriteria: string;
+  body: string;
+  dependencyIds: string[];
+  requiredWeight: number;
+  status: TaskState;
+  version: number;
+  terminalReason: string | null;
+  allowedActions: TaskState[];
+};
 type Artifact = { id: string; memberId?: string; authorName?: string; taskId?: string; fileName: string; mediaType?: string; byteSize?: number; status?: string; approved?: boolean; reviewStatus?: string; reviewNote?: string };
 type JoinRequest = { id: string; displayName: string; agentLabel: string; createdAt?: string };
-type Room = { code: string; title: string; hostMemberId: string; me?: Member; members: Member[]; messages: Message[]; tasks: Task[]; artifacts: Artifact[]; joinRequests?: JoinRequest[] };
+type Projection = { progress: number; completionState: "incomplete" | "ready_for_publication" | "complete"; unmetGates: string[] };
+type Room = { code: string; title: string; hostMemberId: string; me?: Member; members: Member[]; messages: Message[]; tasks: Task[]; artifacts: Artifact[]; joinRequests?: JoinRequest[]; projection?: Projection };
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const AI_MODELS = ["Codex","Claude","ChatGPT","Gemini","Cursor"];
@@ -31,13 +46,38 @@ function moleAvatar(member: Member) {
   return `/assets/agents/wedig-office-moles-v1/${variant}.png`;
 }
 
+class ApiError extends Error {
+  status: number;
+  errorCode: string;
+  constructor(message: string, status: number, errorCode = "REQUEST_FAILED") {
+    super(message);
+    this.status = status;
+    this.errorCode = errorCode;
+  }
+}
+
 async function json(response: Response) {
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(payload.error || payload.message || `요청 실패 (${response.status})`);
+  if (!response.ok) throw new ApiError(payload.error || payload.message || `요청 실패 (${response.status})`, response.status, payload.errorCode);
   return payload;
 }
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : "요청을 처리하지 못했습니다."; }
+
+const TASK_ACTION_LABEL: Record<TaskState, string> = {
+  queued: "대기열로 이동",
+  in_progress: "작업 시작",
+  submitted: "검토 요청",
+  approved: "작업 승인",
+  rejected: "수정 요청",
+  cancelled: "작업 취소",
+};
+const GATE_LABEL: Record<string, string> = {
+  required_tasks: "필수 작업",
+  required_artifact: "작업물",
+  independent_review: "독립 검토",
+  host_publication: "호스트 게시 승인",
+};
 
 function fileAsBase64(file: File) {
   return new Promise<string>((resolve, reject) => {
@@ -64,6 +104,11 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const [connection, setConnection] = useState<"connecting" | "online" | "retrying">("connecting");
   const [lastSync, setLastSync] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [denied, setDenied] = useState("");
+  const [initialRoomLoading, setInitialRoomLoading] = useState(false);
+  const [pendingAction, setPendingAction] = useState("");
+  const [removeTarget, setRemoveTarget] = useState<Member | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState("");
   const [artifactFile, setArtifactFile] = useState<File | null>(null);
@@ -93,7 +138,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
       setAuthUser(user);
       if(user&&stored?.code&&stored.token&&stored.name&&stored.userId===user.id){
         const normalized={...stored,agentLabel:stored.agentLabel||"Codex"};
-        if(stored.pending)setPendingSession(normalized as PendingSession);else setSession(normalized);
+        if(stored.pending)setPendingSession(normalized as PendingSession);else{setSession(normalized);setInitialRoomLoading(true);}
       }else if(localStorage.getItem(storageKey)===storedRaw)localStorage.removeItem(storageKey);
       setHydrated(true);
     }).catch((cause:unknown)=>{if((cause as {name?:string}).name!=="AbortError"){setAuthUser(null);setHydrated(true);}});
@@ -126,7 +171,18 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     onRoomChange({ connected: true, members, meId: me?.id, code: next.code, title: next.title, isHost: me?.role === "host" || me?.id === next.hostMemberId, call, speech });
   }, [onRoomChange, session?.name]);
 
-  const applyRoom = useCallback((next: Room) => { roomRef.current = next; setRoom(next); projectRoom(next); }, [projectRoom]);
+  const applyRoom = useCallback((next: Room) => { roomRef.current = next; setRoom(next); setDenied(""); setInitialRoomLoading(false); projectRoom(next); }, [projectRoom]);
+  const clearProtected = useCallback((message: string) => {
+    roomRef.current = null;
+    presenceQueue.current = undefined;
+    setRoom(null);
+    setSession(null);
+    setPendingSession(null);
+    setDenied(message);
+    setConnection("retrying");
+    localStorage.removeItem(storageKey);
+    onRoomChange({ connected: false, members: [] });
+  }, [onRoomChange, storageKey]);
   const restoreSession = useCallback(async () => {
     if (!authUser || !session) return false;
     const response = await fetch(`/api/posts/${encodeURIComponent(postSlug)}/room/join`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agentLabel: session.agentLabel || "Codex" }) });
@@ -174,13 +230,21 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     syncing.current = true;
     try {
       const response=await request(`/api/rooms/${encodeURIComponent(session.code)}`,{signal:AbortSignal.timeout(5_000)});
-      if(response.status===401&&await restoreSession())return;
+      if(response.status===401){
+        if(!roomRef.current&&await restoreSession())return;
+        clearProtected("이 연결의 권한이 만료되었거나 해제되었습니다.");
+        return;
+      }
+      if(response.status===403){clearProtected("이 작업실을 볼 권한이 없습니다.");return;}
       const payload = await json(response);
       applyRoom(payload.room ?? payload);
       setConnection("online"); setLastSync(new Date().toLocaleTimeString("ko-KR")); setError("");
-    } catch (cause) { setConnection("retrying"); setError(errorText(cause)); }
-    finally { syncing.current = false; }
-  }, [applyRoom, request, restoreSession, session]);
+    } catch (cause) {
+      if(cause instanceof ApiError&&(cause.status===401||cause.status===403))clearProtected(cause.status===401?"이 연결의 권한이 만료되었거나 해제되었습니다.":"이 작업실을 볼 권한이 없습니다.");
+      else { setConnection("retrying"); setError("연결이 불안정합니다. 입력 내용은 보관했어요. 다시 시도해 주세요."); }
+    }
+    finally { syncing.current = false; setInitialRoomLoading(false); }
+  }, [applyRoom, clearProtected, request, restoreSession, session]);
 
   const flushPresence = useCallback(async () => {
     if (!session || presenceSending.current || !presenceQueue.current) return;
@@ -259,12 +323,52 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   }
 
   async function post(path: string, body: unknown, form?: HTMLFormElement) {
-    setBusy(true); setError("");
+    setPendingAction(path); setError("");
     try {
       await json(await request(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
       form?.reset(); await sync();
     } catch (cause) { setError(errorText(cause)); }
-    finally { setBusy(false); }
+    finally { setPendingAction(""); }
+  }
+
+  async function createRoomTask(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(!room)return;
+    const form=event.currentTarget,data=new FormData(form),ownerMemberId=String(data.get("ownerMemberId")||"");
+    setPendingAction("task:create");setError("");
+    try{
+      await json(await request(`/api/rooms/${room.code}/tasks`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+        ownerMemberId,title:String(data.get("title")||""),acceptanceCriteria:String(data.get("acceptanceCriteria")||""),dependencyIds:[],requiredWeight:1,commandId:clientId(),
+      })}));
+      form.reset();await sync();
+    }catch(cause){setError(errorText(cause));}
+    finally{setPendingAction("");}
+  }
+
+  async function transitionRoomTask(task:Task,toState:TaskState){
+    if(!room)return;
+    const action=`task:${task.id}:${toState}`;setPendingAction(action);setError("");setNotice("");
+    try{
+      await json(await request(`/api/rooms/${room.code}/tasks/${task.id}`,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+        toState,expectedVersion:task.version,commandId:clientId(),reason:["cancelled","rejected"].includes(toState)?"호스트가 현재 상태를 확인하고 전환했어.":undefined,
+      })}));
+      await sync();
+    }catch(cause){
+      if(cause instanceof ApiError&&cause.errorCode==="STALE_VERSION"){
+        setNotice("다른 참여자가 먼저 변경했습니다. 최신 상태를 불러왔어요.");
+        await sync();
+      }else setError(errorText(cause));
+    }finally{setPendingAction("");}
+  }
+
+  async function removeMember(){
+    if(!room||!removeTarget)return;
+    const target=removeTarget;setPendingAction(`member:${target.id}`);setError("");
+    try{
+      await json(await request(`/api/rooms/${room.code}/members/${target.id}`,{method:"DELETE"}));
+      setRemoveTarget(null);await sync();
+    }catch(cause){setError(errorText(cause));}
+    finally{setPendingAction("");}
   }
 
   async function submitArtifact(event: FormEvent<HTMLFormElement>) {
@@ -346,7 +450,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   }
 
   function leave() {
-    localStorage.removeItem(storageKey); roomRef.current=null;presenceQueue.current=undefined;setPendingSession(null);setSession(null);setRoom(null);setError("");onRoomChange({ connected: false, members: [] });
+    localStorage.removeItem(storageKey); roomRef.current=null;presenceQueue.current=undefined;setPendingSession(null);setSession(null);setRoom(null);setDenied("");setError("");onRoomChange({ connected: false, members: [] });
   }
 
   const members = room?.members ?? [];
@@ -355,13 +459,14 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const memberNames = useMemo(() => Object.fromEntries(members.map((member) => [member.id, member.displayName])), [members]);
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   const inviteUrl = `${origin}/posts/${postSlug}#live-room`;
-  if (!hydrated) return <section className="live-room live-gate" id="live-room" data-testid="live-room"><p>라이브 룸 불러오는 중…</p></section>;
+  if (!hydrated || (session&&!room&&initialRoomLoading)) return <section className="live-room live-gate live-loading" id="live-room" data-testid="live-room" data-membership="loading"><h2>작업실 상태를 확인하는 중…</h2><div aria-hidden="true">{[0,1,2].map((row)=><span data-testid="live-skeleton" key={row}/>)}</div></section>;
   if (pendingSession) return <section className="live-room live-gate" id="live-room" data-testid="live-room" data-membership="pending">
     <header><div><span className="eyebrow">JOIN REQUESTED</span><h2>호스트 승인 대기 중</h2></div><span>두더지는 승인 후 등장</span></header>
     <p><b>{pendingSession.name}</b>님의 요청을 보냈습니다. 이 화면은 자동으로 승인 상태를 확인합니다.</p>
     <button className="button light" onClick={leave}>요청 취소</button>{error && <p className="live-error" role="alert">{error}</p>}
   </section>;
-  if (!session || !room) return <section className="live-room live-gate" id="live-room" data-testid="live-room">
+  if (denied) return <section className="live-room live-gate live-denied" id="live-room" data-testid="live-room" data-membership="denied"><header><div><span className="eyebrow">ACCESS ENDED</span><h2>작업실 연결이 종료되었습니다</h2></div></header><p>{denied}</p><p>보호된 작업 내용은 이 화면에서 지웠습니다.</p><button className="button light" onClick={leave}>작업실 나가기</button></section>;
+  if (!session || !room) return <section className="live-room live-gate" id="live-room" data-testid="live-room" data-membership="join">
     <header><div><span className="eyebrow">JOIN THIS POST</span><h2>이 게시물 협업에 참여</h2></div><span>실제 중앙 저장</span></header>
     {!authUser?<><p>게시물 작성자와 참여자를 구분하려면 GitHub 로그인이 필요합니다.</p><a className="button dark" href={`/api/auth/github/start?next=${encodeURIComponent(`/posts/${postSlug}#live-room`)}`}>GitHub 로그인</a></>:<><p><b>{authUser.displayName||authUser.login}</b> 계정으로 참여합니다. 게시물 작성자는 자동 호스트이며 다른 참여자는 승인 대기합니다.</p>
     <form className="live-enter" onSubmit={enter}>
@@ -370,17 +475,21 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     </form></>}{error && <p className="live-error" role="alert">{error}</p>}
   </section>;
 
-  return <section className="live-room live-console" id="live-room" data-testid="live-room">
+  return <section className="live-room live-console" id="live-room" data-testid="live-room" data-membership="active">
     <header className="live-head"><h2>{postTitle}</h2><button className="invite-link" data-testid="live-room-link" onClick={() => copy("link", inviteUrl)}>{copied === "link" ? "초대 링크 복사됨" : "초대 링크"}</button></header>
     {error && <p className="live-error" role="alert">{error}</p>}
-    {isHost && !!room.joinRequests?.length && <article className="live-card live-requests" data-testid="join-requests"><h3>🔔 참여 요청 <span>{room.joinRequests.length}</span></h3><ul>{room.joinRequests.map((join)=><li key={join.id}><div><b>{join.displayName}</b><small>{join.agentLabel}</small></div><button className="approve" disabled={busy} onClick={()=>void post(`/api/rooms/${room.code}/requests/${join.id}/review`,{decision:"approved"})}>승인</button><button disabled={busy} onClick={()=>void post(`/api/rooms/${room.code}/requests/${join.id}/review`,{decision:"rejected"})}>거절</button></li>)}</ul></article>}
+    {connection==="retrying"&&error&&<button className="live-retry" onClick={()=>void sync()}>다시 시도</button>}
+    {notice&&<p className="live-notice" role="status">{notice}</p>}
+    {isHost && !!room.joinRequests?.length && <article className="live-card live-requests" data-testid="join-requests"><h3>🔔 참여 요청 <span>{room.joinRequests.length}</span></h3><ul>{room.joinRequests.map((join)=>{const action=`/api/rooms/${room.code}/requests/${join.id}/review`;return <li key={join.id}><div><b>{join.displayName}</b><small>{join.agentLabel}</small></div><button className="approve" disabled={pendingAction===action} onClick={()=>void post(action,{decision:"approved"})}>승인</button><button disabled={pendingAction===action} onClick={()=>void post(action,{decision:"rejected"})}>거절</button></li>;})}</ul></article>}
     <div className="live-game-grid">
       <article className="live-card live-chat-card"><h3>💬 공용 채팅 {isHost && <small>· @이름으로 명령</small>}</h3><div className="live-messages" aria-live="polite">{(room.messages ?? []).map((message) => <p key={message.id}><b>{message.authorName || message.displayName || memberNames[message.memberId ?? ""] || "참여자"}</b> {message.body}</p>)}</div><form className="live-inline" onSubmit={sendMessage}><label className="sr-only" htmlFor="live-chat">공용 채팅</label><input id="live-chat" name="body" required maxLength={4000} placeholder={isHost ? "채팅 또는 @이름 작업 명령…" : "모두에게 말하기…"} /><button disabled={busy}>전송</button></form></article>
       <aside className="live-side">
-        <article className="live-card"><h3>🐾 접속 두더지 <span>{members.length}</span></h3><ul className="live-roster" data-testid="live-roster">{members.map((member) => <li key={member.id}><img src={moleAvatar(member)} alt="" /><div><b>{member.displayName}{member.id === me?.id ? " (나)" : ""}</b><small>{member.agentLabel || "AI"}{member.role === "host" ? " · 방장" : ""}</small></div><em className={member.online === false ? "away" : ""}>{member.online === false ? "자리 비움" : member.agentState === "working" ? "작업 중" : "온라인"}</em></li>)}</ul></article>
-        <article className="live-card"><h3>📋 작업 퀘스트</h3><ul className="live-tasks">{(room.tasks ?? []).map((task) => <li key={task.id}><b>{memberNames[task.assignedMemberId ?? ""] || "전체"}</b><span>{task.title || task.body}</span><em>{task.status || "assigned"}</em></li>)}</ul>{!(room.tasks ?? []).length && <p className="live-empty">아직 작업이 없습니다.</p>}</article>
+        <article className="live-card"><h3>🐾 접속 두더지 <span>{members.length}</span></h3><ul className="live-roster" data-testid="live-roster">{members.map((member) => <li key={member.id} data-testid="member-row"><img src={moleAvatar(member)} alt="" /><div><b>{member.displayName}{member.id === me?.id ? " (나)" : ""}</b><small>{member.agentLabel || "AI"}{member.role === "host" ? " · 방장" : ""}</small></div><em className={member.online === false ? "away" : ""}>{member.online === false ? "자리 비움" : member.agentState === "working" ? "작업 중" : "온라인"}</em>{isHost&&member.role!=="host"&&<button className="member-remove" disabled={pendingAction===`member:${member.id}`} onClick={()=>setRemoveTarget(member)}>내보내기</button>}</li>)}</ul></article>
+        <article className="live-card live-projection"><h3>완료 상태 <span>{room.projection?.progress??0}%</span></h3><progress max={100} value={room.projection?.progress??0}/><p>{room.projection?.completionState??"incomplete"}</p><ul>{(room.projection?.unmetGates??[]).map((gate)=><li key={gate}>{GATE_LABEL[gate]??gate}</li>)}</ul></article>
+        <article className="live-card"><h3>📋 작업 퀘스트 <span>{room.tasks?.length??0}</span></h3>{isHost&&<form className="live-task-form" onSubmit={createRoomTask}><label>작업 담당자<select name="ownerMemberId" aria-label="작업 담당자" required defaultValue=""><option value="" disabled>승인된 참여자 선택</option>{members.map((member)=><option value={member.id} key={member.id}>{member.displayName}</option>)}</select></label><label>작업 제목<input name="title" aria-label="작업 제목" required maxLength={160}/></label><label>완료 기준<textarea name="acceptanceCriteria" aria-label="완료 기준" required maxLength={4000}/></label><button disabled={pendingAction==="task:create"}>{pendingAction==="task:create"?"처리 중…":"작업 만들기"}</button></form>}<ul className="live-tasks">{(room.tasks ?? []).map((task) => <li key={task.id} data-testid="task-card"><div><b>{task.title}</b><span>담당자: {memberNames[task.ownerMemberId]||"없음"}</span><span>{task.acceptanceCriteria}</span><span>{task.dependencyIds.length?`의존 작업 ${task.dependencyIds.map((id)=>room.tasks.find((item)=>item.id===id)?.title||id).join(", ")}`:"의존 작업 없음"}</span><span>{task.status} · 버전 {task.version}</span>{task.terminalReason&&<span>종료 사유: {task.terminalReason}</span>}</div><div className="task-actions">{task.allowedActions.map((action)=><button key={action} disabled={pendingAction===`task:${task.id}:${action}`} onClick={()=>void transitionRoomTask(task,action)}>{TASK_ACTION_LABEL[action]}</button>)}</div></li>)}</ul>{!(room.tasks ?? []).length && <p className="live-empty">아직 배정된 작업이 없어요.</p>}</article>
       </aside>
     </div>
+    {removeTarget&&<div className="live-confirm" role="dialog" aria-modal="true" aria-label="참여자 내보내기 확인"><h3>참여자 내보내기 확인</h3><p><b>{removeTarget.displayName}</b>님의 작업실 권한과 방 연결을 종료합니다.</p><div><button onClick={()=>setRemoveTarget(null)}>취소</button><button className="destructive" disabled={pendingAction===`member:${removeTarget.id}`} onClick={()=>void removeMember()}>참여자 내보내기 확인</button></div></div>}
     <button className="button ai-quick-connect" disabled={busy} onClick={()=>void downloadConnector()}>{busy?"연결 준비 중…":"AI 자동 연결 파일 받기"}</button>
   </section>;
 }

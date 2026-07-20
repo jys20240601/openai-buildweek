@@ -117,14 +117,11 @@ test("membership, protected state, legal task actions, stale recovery, and focus
   const protectedCanary = `보호된 작업 ${Date.now()}`;
 
   try {
-    const hostMemberId = await host.getByTestId("pixel-office-game").getAttribute("data-controlled-id");
-    expect(hostMemberId).toBeTruthy();
-    const pendingTask = await hostContextTask(host.context().request, code, hostSession.token, {
-      ownerMemberId: hostMemberId!,
-      title: protectedCanary,
-      acceptanceCriteria: "승인 전에는 보이면 안 된다.",
+    const protectedMessage = await host.context().request.post(`/api/rooms/${code}/messages`, {
+      headers: authorization(hostSession.token),
+      data: { body: protectedCanary },
     });
-    expect(pendingTask.id).toBeTruthy();
+    expect(protectedMessage).toBeOK();
 
     await expect(member.getByRole("heading", { name: "호스트 승인 대기 중" })).toBeVisible();
     await expect(member.getByRole("button", { name: "요청 취소" })).toBeVisible();
@@ -174,7 +171,7 @@ test("membership, protected state, legal task actions, stale recovery, and focus
       await route.continue();
     });
     await taskCard.getByRole("button", { name: "작업 시작" }).click();
-    await expect(member.getByRole("status")).toContainText("다른 참여자가 먼저 변경했습니다. 최신 상태를 불러왔어요.");
+    await expect(member.getByRole("status").filter({ hasText: "다른 참여자가 먼저 변경했습니다. 최신 상태를 불러왔어요." })).toBeVisible();
     expect(await chat.inputValue()).toBe(`${draft}d`);
     await member.unroute(`**/api/rooms/${code}/tasks/*`);
     await taskCard.getByRole("button", { name: "작업 시작" }).click();
@@ -361,20 +358,6 @@ test("the Phaser office releases global input capture and removes decorative deb
   expect(source).toContain("disableGlobalCapture()");
   expect(source).not.toContain("☕ 라운지");
   expect(source).not.toContain("⚠ 디버그");
-  expect(source).toMatch(/fontSize:\s*"1[68]px"[^\n]+member\.displayName/);
+  expect(source).toMatch(/member\.displayName[^\n]+fontSize:\s*"1[68]px"/);
   expect(source).toMatch(/fontSize:\s*"1[78]px"[^\n]+wordWrap:\s*\{\s*width:\s*(?:2[6-9]\d|3\d\d)/);
 });
-
-async function hostContextTask(
-  client: APIRequestContext,
-  code: string,
-  token: string,
-  input: { ownerMemberId: string; title: string; acceptanceCriteria: string },
-) {
-  const response = await client.post(`/api/rooms/${code}/tasks`, {
-    headers: authorization(token),
-    data: { ...input, dependencyIds: [], requiredWeight: 1, commandId: `ui-${Date.now()}-${Math.random()}` },
-  });
-  expect(response.status()).toBe(201);
-  return (await response.json()).task as { id: string };
-}

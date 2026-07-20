@@ -150,6 +150,7 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
           this.drawOffice();
           this.cursor = this.input.keyboard?.createCursorKeys();
           this.wasd = this.input.keyboard?.addKeys("W,A,S,D") as Record<string, PhaserType.Input.Keyboard.Key>;
+          this.input.keyboard?.disableGlobalCapture();
           this.input.on("pointerdown", (pointer: PhaserType.Input.Pointer) => {
             if (!this.moles.has(this.controlledId)) return;
             const point = pointer.positionToCamera(this.cameras.main) as PhaserType.Math.Vector2;
@@ -166,7 +167,7 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
         private drawOffice() {
           this.add.image(WIDTH / 2, HEIGHT / 2, "mine-office-v1").setDisplaySize(WIDTH, HEIGHT).setDepth(0);
           const label = (x: number, y: number, text: string) => this.add.text(x, y, text, { fontFamily: "monospace", fontSize: "13px", color: "#f6ffdf", backgroundColor: "#173c2dcc", fontStyle: "bold", padding: { x: 8, y: 5 } }).setDepth(5);
-          label(75, 105, "📚 자료 조사"); label(760, 92, "💻 제작 구역"); label(78, 425, "☕ 라운지"); label(520, 466, "● 회의"); label(1000, 430, "⚠ 디버그");
+          label(75, 105, "📚 자료 조사"); label(760, 92, "💻 제작 구역"); label(520, 466, "● 회의");
         }
 
         private animate(mole: MoleView, moving: boolean) {
@@ -234,9 +235,9 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
               const [x, y] = zonePoint(member, index);
               const shadow = this.add.ellipse(0, -4, 68, 16, 0x122419, .32);
               const image = this.add.sprite(0, 0, `mole-${variant}`).setOrigin(.5, 1).setDisplaySize(96, 88);
-              const name = this.add.text(0, 5, member.displayName, { fontFamily: "monospace", fontSize: "14px", color: "#173024", backgroundColor: MOLE_LABEL_COLOR[variant], fontStyle: "bold", padding: { x: 7, y: 3 } }).setOrigin(.5, 0);
-              const status = this.add.text(0, 31, STATE_LABEL[member.state], { fontFamily: "monospace", fontSize: "11px", color: "#e9ffd0", backgroundColor: "#254634", padding: { x: 6, y: 2 } }).setOrigin(.5, 0);
-              const bubble = this.add.text(0, -108, "", { fontFamily: "monospace", fontSize: "15px", color: "#173024", backgroundColor: "#fffbe8ee", fontStyle: "bold", align: "center", padding: { x: 10, y: 7 }, wordWrap: { width: 230 } }).setOrigin(.5, 1).setVisible(false);
+              const name = this.add.text(0, 5, member.displayName, { fontFamily: "monospace", fontSize: "16px", color: "#173024", backgroundColor: MOLE_LABEL_COLOR[variant], fontStyle: "bold", padding: { x: 9, y: 4 } }).setOrigin(.5, 0);
+              const status = this.add.text(0, 35, STATE_LABEL[member.state], { fontFamily: "monospace", fontSize: "14px", color: "#e9ffd0", backgroundColor: "#254634", padding: { x: 8, y: 3 } }).setOrigin(.5, 0);
+              const bubble = this.add.text(0, -112, "", { fontFamily: "monospace", fontSize: "18px", color: "#173024", backgroundColor: "#fffbe8f5", fontStyle: "bold", align: "center", padding: { x: 12, y: 9 }, wordWrap: { width: 280 } }).setOrigin(.5, 1).setVisible(false);
               const container = this.add.container(x, y, [shadow, image, name, status, bubble]).setDepth(y + 10);
               mole = { container, image, name, status, speech: bubble, speechUntil: 0, member, target: new Phaser.Math.Vector2(x, y), variant, direction: "south", moving: true }; this.moles.set(member.id, mole);
               this.animate(mole, false);
