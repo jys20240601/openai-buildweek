@@ -1,0 +1,380 @@
+import { expect, test, type APIRequestContext, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+
+type RoomSession = {
+  code: string;
+  token: string;
+  userId: string;
+  name: string;
+  agentLabel: string;
+};
+
+type UiFixture = {
+  baseURL: string;
+  hostContext: BrowserContext;
+  memberContext: BrowserContext;
+  host: Page;
+  member: Page;
+  slug: string;
+  code: string;
+  hostName: string;
+  memberName: string;
+  hostSession: RoomSession;
+  memberSession: RoomSession;
+};
+
+const authorization = (token: string) => ({ Authorization: `Bearer ${token}` });
+
+async function login(client: APIRequestContext, loginName: string, displayName: string) {
+  const response = await client.post("/api/auth/test-login", { data: { login: loginName, displayName } });
+  expect(response).toBeOK();
+}
+
+async function storedSession(page: Page, slug: string): Promise<RoomSession> {
+  await page.waitForFunction(
+    (value) => {
+      const stored = JSON.parse(localStorage.getItem(`opencollab:live-room:${value}`) || "{}") as Partial<RoomSession>;
+      return /^[A-Z0-9]{6}$/.test(stored.code || "") && Boolean(stored.token);
+    },
+    slug,
+  );
+  return page.evaluate((value) => JSON.parse(localStorage.getItem(`opencollab:live-room:${value}`) || "{}") as RoomSession, slug);
+}
+
+async function createPost(client: APIRequestContext, suffix: string) {
+  const response = await client.post("/api/posts", {
+    data: {
+      title: `라이브 거버넌스 ${suffix}`,
+      goal: "권한과 작업 상태를 서버 기준으로 관리한다.",
+      currentResult: "작업실이 준비되었다.",
+      stuckPoint: "브라우저 권한 상태를 검증해야 한다.",
+      neededHelp: "독립 참여자와 AI가 필요하다.",
+      doneWhen: "안전한 작업실 흐름이 보인다.",
+      license: "MIT",
+    },
+  });
+  expect(response).toBeOK();
+  return String((await response.json()).post.slug);
+}
+
+async function uiFixture(browser: Browser, baseURL: string, label: string): Promise<UiFixture> {
+  const suffix = `${label}-${Date.now().toString(36)}`;
+  const hostName = `방장-${suffix}`;
+  const memberName = `굴착-${suffix}`;
+  const hostContext = await browser.newContext({ baseURL });
+  const memberContext = await browser.newContext({ baseURL });
+  await login(hostContext.request, `host-${suffix}`.slice(0, 39), hostName);
+  await login(memberContext.request, `member-${suffix}`.slice(0, 39), memberName);
+  const slug = await createPost(hostContext.request, suffix);
+  const host = await hostContext.newPage();
+  const member = await memberContext.newPage();
+  const path = `/posts/${slug}#live-room`;
+
+  await host.goto(path);
+  await host.getByRole("button", { name: "협업 참여" }).click();
+  await expect(host.getByTestId("live-room")).toContainText(hostName, { timeout: 10_000 });
+  const hostSession = await storedSession(host, slug);
+
+  await member.goto(path);
+  await member.getByRole("button", { name: "협업 참여" }).click();
+  await expect(member.getByTestId("live-room")).toHaveAttribute("data-membership", "pending");
+  const pendingSession = await storedSession(member, slug);
+
+  return {
+    baseURL,
+    hostContext,
+    memberContext,
+    host,
+    member,
+    slug,
+    code: hostSession.code,
+    hostName,
+    memberName,
+    hostSession,
+    memberSession: pendingSession,
+  };
+}
+
+async function closeFixture(fixture: Pick<UiFixture, "hostContext" | "memberContext">) {
+  await Promise.all([fixture.hostContext.close(), fixture.memberContext.close()]);
+}
+
+async function mcpCall(client: APIRequestContext, token: string, name: string, args: Record<string, unknown>) {
+  return client.post("/api/mcp", {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18",
+    },
+    data: { jsonrpc: "2.0", id: Date.now(), method: "tools/call", params: { name, arguments: args } },
+  });
+}
+
+test("membership, protected state, legal task actions, stale recovery, and focused chat stay server-owned", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const fixture = await uiFixture(browser, String(testInfo.project.use.baseURL), "governance");
+  const { host, member, hostSession, memberSession, code, memberName } = fixture;
+  const protectedCanary = `보호된 작업 ${Date.now()}`;
+
+  try {
+    const hostMemberId = await host.getByTestId("pixel-office-game").getAttribute("data-controlled-id");
+    expect(hostMemberId).toBeTruthy();
+    const pendingTask = await hostContextTask(host.context().request, code, hostSession.token, {
+      ownerMemberId: hostMemberId!,
+      title: protectedCanary,
+      acceptanceCriteria: "승인 전에는 보이면 안 된다.",
+    });
+    expect(pendingTask.id).toBeTruthy();
+
+    await expect(member.getByRole("heading", { name: "호스트 승인 대기 중" })).toBeVisible();
+    await expect(member.getByRole("button", { name: "요청 취소" })).toBeVisible();
+    await expect(member.getByTestId("live-room")).not.toContainText(protectedCanary);
+    await expect(member.getByTestId("live-room").getByRole("button")).toHaveCount(1);
+
+    const request = host.getByTestId("join-requests").filter({ hasText: memberName });
+    await expect(request).toBeVisible({ timeout: 10_000 });
+    await request.getByRole("button", { name: "승인" }).click();
+    await expect(member.getByTestId("live-room")).toContainText(protectedCanary, { timeout: 10_000 });
+    const approvedSession = await storedSession(member, fixture.slug);
+
+    await host.getByLabel("작업 담당자").selectOption({ label: memberName });
+    await host.getByLabel("작업 제목").fill("근거 지도 만들기");
+    await host.getByLabel("완료 기준").fill("세 가지 검증 근거와 남은 위험을 적는다.");
+    await host.getByRole("button", { name: "작업 만들기" }).click();
+
+    const taskCard = member.getByTestId("task-card").filter({ hasText: "근거 지도 만들기" });
+    await expect(taskCard).toBeVisible({ timeout: 10_000 });
+    await expect(taskCard).toContainText(memberName);
+    await expect(taskCard).toContainText("세 가지 검증 근거와 남은 위험을 적는다.");
+    await expect(taskCard).toContainText("의존 작업 없음");
+    await expect(taskCard).toContainText("queued");
+    await expect(taskCard).toContainText("버전 1");
+    await expect(taskCard.getByRole("button", { name: "작업 시작" })).toBeVisible();
+    await expect(taskCard.getByRole("button", { name: "작업 승인" })).toHaveCount(0);
+
+    const draft = "WASD tunnel 한글 입력";
+    const chat = member.getByLabel("공용 채팅");
+    await chat.focus();
+    const game = member.getByTestId("pixel-office-game");
+    const beforeTyping = await game.getAttribute("data-player-x");
+    await chat.pressSequentially(draft, { delay: 18 });
+    await member.keyboard.down("d");
+    await member.waitForTimeout(260);
+    await member.keyboard.up("d");
+    expect(await chat.inputValue()).toBe(`${draft}d`);
+    expect(await game.getAttribute("data-player-x")).toBe(beforeTyping);
+
+    let staleReturned = false;
+    await member.route(`**/api/rooms/${code}/tasks/*`, async (route) => {
+      if (route.request().method() === "PATCH" && !staleReturned) {
+        staleReturned = true;
+        await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "Task version is stale", errorCode: "STALE_VERSION" }) });
+        return;
+      }
+      await route.continue();
+    });
+    await taskCard.getByRole("button", { name: "작업 시작" }).click();
+    await expect(member.getByRole("status")).toContainText("다른 참여자가 먼저 변경했습니다. 최신 상태를 불러왔어요.");
+    expect(await chat.inputValue()).toBe(`${draft}d`);
+    await member.unroute(`**/api/rooms/${code}/tasks/*`);
+    await taskCard.getByRole("button", { name: "작업 시작" }).click();
+    await expect(taskCard).toContainText("in_progress", { timeout: 10_000 });
+    await expect(taskCard).toContainText("버전 2");
+
+    await game.focus();
+    const beforeMove = Number(await game.getAttribute("data-player-x"));
+    await member.keyboard.down("d");
+    await member.waitForTimeout(320);
+    await member.keyboard.up("d");
+    await expect.poll(async () => Number(await game.getAttribute("data-player-x"))).toBeGreaterThan(beforeMove);
+
+    await host.getByTestId("member-row").filter({ hasText: memberName }).getByRole("button", { name: "내보내기" }).click();
+    await host.getByRole("button", { name: "참여자 내보내기 확인" }).click();
+    await expect(member.getByTestId("live-room")).toHaveAttribute("data-membership", "denied", { timeout: 10_000 });
+    await expect(member.getByTestId("live-room")).not.toContainText(protectedCanary);
+    await expect(member.getByTestId("live-room")).not.toContainText("근거 지도 만들기");
+    expect(await member.context().request.get(`/api/rooms/${code}`, { headers: authorization(approvedSession.token) }).then((response) => response.status())).toBe(401);
+    expect(memberSession.token).toMatch(/^oc_/);
+  } finally {
+    await closeFixture(fixture);
+  }
+});
+
+test("loading, retryable, revoked, credential, and host audit panels fail closed without leaking protected bodies", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const fixture = await uiFixture(browser, String(testInfo.project.use.baseURL), "security-ui");
+  const { host, member, code, hostSession, memberName } = fixture;
+  const messageCanary = `chat-secret-${Date.now()}`;
+  const artifactCanary = `artifact-secret-${Date.now()}`;
+
+  try {
+    const request = host.getByTestId("join-requests").filter({ hasText: memberName });
+    await expect(request).toBeVisible({ timeout: 10_000 });
+    await request.getByRole("button", { name: "승인" }).click();
+    await expect(member.getByTestId("live-room")).toContainText(memberName, { timeout: 10_000 });
+
+    await host.context().request.post(`/api/rooms/${code}/messages`, {
+      headers: authorization(hostSession.token),
+      data: { body: messageCanary },
+    });
+    await host.context().request.post(`/api/rooms/${code}/artifacts`, {
+      headers: authorization(hostSession.token),
+      data: { fileName: "audit-canary.txt", mediaType: "text/plain", encoding: "utf8", content: artifactCanary, idempotencyKey: `audit-${Date.now()}` },
+    });
+    await Promise.all([
+      host.context().request.post(`/api/rooms/${code}/agent-launch`, { headers: authorization(hostSession.token) }),
+      host.context().request.post(`/api/rooms/${code}/agent-launch`, { headers: authorization(hostSession.token) }),
+    ]);
+
+    const loadingPage = await host.context().newPage();
+    let releaseRoom: (() => void) | undefined;
+    const roomGate = new Promise<void>((resolve) => { releaseRoom = resolve; });
+    await loadingPage.route(`**/api/rooms/${code}`, async (route) => { await roomGate; await route.continue(); });
+    await loadingPage.goto(`/posts/${fixture.slug}#live-room`);
+    await expect(loadingPage.getByTestId("live-room")).toHaveAttribute("data-membership", "loading");
+    await expect(loadingPage.getByText("작업실 상태를 확인하는 중…")).toBeVisible();
+    await expect(loadingPage.getByTestId("live-skeleton")).toHaveCount(3);
+    await expect(loadingPage.getByTestId("live-room")).not.toContainText(messageCanary);
+    releaseRoom?.();
+    await expect(loadingPage.getByTestId("live-room")).toContainText(messageCanary, { timeout: 10_000 });
+    await loadingPage.close();
+
+    await host.getByRole("heading", { name: "연결 관리" }).scrollIntoViewIfNeeded();
+    const credentialRows = host.getByTestId("credential-row");
+    await expect(credentialRows).toHaveCount(3, { timeout: 10_000 });
+    const credentialsResponse = await host.context().request.get(`/api/rooms/${code}/credentials`, { headers: authorization(hostSession.token) });
+    expect(credentialsResponse).toBeOK();
+    const credentials = (await credentialsResponse.json()).credentials as Array<{ id: string; credentialClass: string; current: boolean }>;
+    for (const credential of credentials) await expect(host.getByTestId("credential-panel")).not.toContainText(credential.id);
+
+    const launchRows = credentialRows.filter({ hasText: "launch" });
+    await expect(launchRows).toHaveCount(2);
+    await launchRows.first().getByRole("button", { name: "이 연결 해제" }).click();
+    const oneDialog = host.getByRole("dialog", { name: "이 연결 해제" });
+    await expect(oneDialog).toContainText("이 연결 해제: 선택한 세션만 즉시 종료합니다. 다른 연결은 유지됩니다.");
+    await oneDialog.getByRole("button", { name: "선택한 연결 해제" }).click();
+    await expect(launchRows.filter({ hasText: "해제됨" })).toHaveCount(1);
+    await expect(credentialRows.filter({ hasText: "활성" })).toHaveCount(2);
+
+    await host.getByRole("button", { name: "모든 연결 해제" }).click();
+    const allDialog = host.getByRole("dialog", { name: "모든 연결 해제" });
+    await expect(allDialog).toContainText("모든 연결 해제: 이 범위의 모든 세션을 종료합니다. 계속할까요?");
+    await allDialog.getByRole("button", { name: "취소" }).click();
+
+    const audit = host.getByTestId("audit-panel");
+    await expect(audit).toBeVisible();
+    await expect(audit).toContainText("credential.revoked", { timeout: 10_000 });
+    await expect(audit).toContainText("request");
+    await expect(audit).not.toContainText(messageCanary);
+    await expect(audit).not.toContainText(artifactCanary);
+    await expect(audit).not.toContainText(hostSession.token);
+
+    const memberAuditRequests: string[] = [];
+    member.on("request", (requestEvent) => { if (requestEvent.url().includes(`/api/rooms/${code}/audit`)) memberAuditRequests.push(requestEvent.url()); });
+    await member.reload();
+    await expect(member.getByTestId("live-room")).toContainText(memberName, { timeout: 10_000 });
+    await expect(member.getByTestId("audit-panel")).toHaveCount(0);
+    expect(memberAuditRequests).toEqual([]);
+
+    const retryDraft = "연결이 돌아오면 보낼 내용";
+    await host.getByLabel("공용 채팅").fill(retryDraft);
+    let failedOnce = false;
+    await host.route(`**/api/rooms/${code}`, async (route) => {
+      if (!failedOnce) {
+        failedOnce = true;
+        await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "unavailable" }) });
+        return;
+      }
+      await route.continue();
+    });
+    await expect(host.getByRole("alert")).toContainText("연결이 불안정합니다. 입력 내용은 보관했어요. 다시 시도해 주세요.", { timeout: 5_000 });
+    expect(await host.getByLabel("공용 채팅").inputValue()).toBe(retryDraft);
+    await expect(host.getByRole("button", { name: "다시 시도" })).toBeVisible();
+    await host.unroute(`**/api/rooms/${code}`);
+
+    const current = credentials.find((credential) => credential.current);
+    expect(current).toBeTruthy();
+    expect(await host.context().request.delete(`/api/rooms/${code}/credentials`, {
+      headers: authorization(hostSession.token),
+      data: { credentialId: current!.id },
+    }).then((response) => response.status())).toBe(204);
+    await expect(host.getByTestId("live-room")).toHaveAttribute("data-membership", "denied", { timeout: 10_000 });
+    await expect(host.getByTestId("live-room")).not.toContainText(messageCanary);
+    await expect(host.getByTestId("live-room")).not.toContainText(artifactCanary);
+  } finally {
+    await closeFixture(fixture);
+  }
+});
+
+test("MCP AI speech requires a concise informal model-prefixed mole register while REST and artifacts stay verbatim", async ({ browser }, testInfo) => {
+  const baseURL = String(testInfo.project.use.baseURL);
+  const context = await browser.newContext({ baseURL });
+  const suffix = `speech-${Date.now().toString(36)}`;
+  try {
+    await login(context.request, suffix.slice(0, 39), "말투 두더지");
+    const slug = await createPost(context.request, suffix);
+    const joined = await context.request.post(`/api/posts/${slug}/room/join`, { data: { agentLabel: "Codex" } });
+    expect(joined).toBeOK();
+    const payload = await joined.json();
+    const code = String(payload.room.code);
+    const token = String(payload.token);
+
+    const missingPrefix = await mcpCall(context.request, token, "send_room_message", { body: "근거를 다 팠어." });
+    expect(await missingPrefix.text()).toContain("AI_CHAT_REWRITE_REQUIRED");
+
+    const honorific = await mcpCall(context.request, token, "send_room_message", { body: "[AI·Codex] 근거를 정리했습니다." });
+    const honorificText = await honorific.text();
+    expect(honorificText).toContain("AI_CHAT_REWRITE_REQUIRED");
+    expect(honorificText).toContain("rewriteInstruction");
+
+    const overlong = await mcpCall(context.request, token, "send_room_message", {
+      body: `[AI·Codex] ${"굴을 아주 길게 파면서 근거를 확인했어 ".repeat(10)}. 다음도 볼게. 마지막도 말할게.`,
+    });
+    expect(await overlong.text()).toContain("AI_CHAT_REWRITE_REQUIRED");
+
+    const acceptedBody = "[AI·Codex] 근거 굴을 세 군데 팠어. 남은 위험도 더 볼게.";
+    const accepted = await mcpCall(context.request, token, "send_room_message", { body: acceptedBody });
+    expect(accepted).toBeOK();
+    expect(await accepted.text()).not.toContain("AI_CHAT_REWRITE_REQUIRED");
+
+    const humanBody = "사람 메시지는 정중하게 작성했습니다.";
+    const human = await context.request.post(`/api/rooms/${code}/messages`, { headers: authorization(token), data: { body: humanBody } });
+    expect(human).toBeOK();
+    expect((await human.json()).message.body).toBe(humanBody);
+
+    const artifactBody = "전문 작업물 본문입니다. 기술 검토를 완료했습니다.";
+    const artifact = await context.request.post(`/api/rooms/${code}/artifacts`, {
+      headers: authorization(token),
+      data: { fileName: "formal-report.md", mediaType: "text/markdown", encoding: "utf8", content: artifactBody, idempotencyKey: suffix },
+    });
+    expect(artifact.status()).toBe(201);
+    const artifactId = String((await artifact.json()).artifact.id);
+    const downloaded = await context.request.get(`/api/rooms/${code}/artifacts/${artifactId}/download`, { headers: authorization(token) });
+    expect(await downloaded.text()).toBe(artifactBody);
+  } finally {
+    await context.close();
+  }
+});
+
+test("the Phaser office releases global input capture and removes decorative debug labels", async () => {
+  const source = await readFile("src/components/pixel-office-game.tsx", "utf8");
+  expect(source).toContain("disableGlobalCapture()");
+  expect(source).not.toContain("☕ 라운지");
+  expect(source).not.toContain("⚠ 디버그");
+  expect(source).toMatch(/fontSize:\s*"1[68]px"[^\n]+member\.displayName/);
+  expect(source).toMatch(/fontSize:\s*"1[78]px"[^\n]+wordWrap:\s*\{\s*width:\s*(?:2[6-9]\d|3\d\d)/);
+});
+
+async function hostContextTask(
+  client: APIRequestContext,
+  code: string,
+  token: string,
+  input: { ownerMemberId: string; title: string; acceptanceCriteria: string },
+) {
+  const response = await client.post(`/api/rooms/${code}/tasks`, {
+    headers: authorization(token),
+    data: { ...input, dependencyIds: [], requiredWeight: 1, commandId: `ui-${Date.now()}-${Math.random()}` },
+  });
+  expect(response.status()).toBe(201);
+  return (await response.json()).task as { id: string };
+}
