@@ -47,6 +47,90 @@ function runCredentialRows(roomCode:string){
     WHERE r.room_id=(SELECT id FROM rooms WHERE code=?) AND c.credential_class='run' ORDER BY c.created_at,c.id`).all(roomCode) as Array<Record<string,string|number|null>>;}
   finally{connection.close();}
 }
+async function issueAgent(api:APIRequestContext,code:string,token:string,commandId:string){
+  const response=await api.post(`/api/rooms/${code}/agent-token`,{headers:auth(token),data:{commandId}});expect(response.status()).toBe(201);return response.json();
+}
+async function claimRun(api:APIRequestContext,code:string,memberId:string,agentToken:string,label:string){
+  const wakeupId=seedWakeup(code,memberId,`task.${label}`),input={wakeupId,expectedVersion:0,expectedFence:0,commandId:`claim-${label}`};
+  const response=await api.post(`/api/rooms/${code}/runs`,{headers:auth(agentToken),data:input});expect(response.status()).toBe(201);return{body:await response.json(),input};
+}
+
+test("EVNT-03 run transition enforces fences, receipts, lease renewal, and exact expiry",async()=>{
+  const room=await fixture("run-transition");
+  try{
+    const empty=await room.api.get(`/api/rooms/${room.code}/runs`,{headers:auth(room.token)});expect(empty).toBeOK();expect((await empty.json()).runs).toEqual([]);
+    const agent=await issueAgent(room.api,room.code,room.token,"transition-agent"),claimed=await claimRun(room.api,room.code,room.memberId,agent.token,"transition");
+    const path=`/api/rooms/${room.code}/runs/${claimed.body.run.id}`,start={action:"transition",toState:"running",expectedVersion:1,expectedFence:1,commandId:"run-transition-start"};
+    const first=await room.api.patch(path,{headers:auth(claimed.body.token),data:start});expect(first).toBeOK();const started=await first.json();
+    expect(started.run).toMatchObject({state:"running",version:2,fenceGeneration:1,replayed:false,startedAt:expect.any(String)});expect(started.run.receipt).toMatchObject({id:expect.any(String),eventStartSequence:expect.any(Number),eventEndSequence:expect.any(Number)});
+    const replay=await room.api.patch(path,{headers:auth(claimed.body.token),data:start});expect(replay).toBeOK();const replayed=await replay.json();expect(replayed.run.receipt).toEqual(started.run.receipt);expect(replayed.run.replayed).toBe(true);
+    expect((await room.api.patch(path,{headers:auth(claimed.body.token),data:{...start,toState:"blocked"}})).status()).toBe(409);
+    const stale=await room.api.patch(path,{headers:auth(claimed.body.token),data:{action:"renew",expectedVersion:2,expectedFence:0,commandId:"run-stale-fence"}});expect(stale.status()).toBe(409);expect(await stale.json()).toMatchObject({errorCode:"STALE_FENCE"});
+    const renewed=await room.api.patch(path,{headers:auth(claimed.body.token),data:{action:"renew",expectedVersion:2,expectedFence:1,commandId:"run-renew"}});expect(renewed).toBeOK();expect(await renewed.json()).toMatchObject({run:{state:"running",version:3,fenceGeneration:1,leaseHealth:"active",receipt:expect.any(Object)}});
+    const connection=new DatabaseSync(phase2Database);try{connection.prepare("UPDATE agent_runs SET lease_expires_at=? WHERE id=?").run(new Date().toISOString(),claimed.body.run.id);}finally{connection.close();}
+    const expired=await room.api.patch(path,{headers:auth(claimed.body.token),data:{action:"transition",toState:"reviewing",expectedVersion:3,expectedFence:1,commandId:"run-at-exact-expiry"}});expect(expired.status()).toBe(409);expect(await expired.json()).toMatchObject({errorCode:"LEASE_EXPIRED"});
+    const hostList=await room.api.get(`/api/rooms/${room.code}/runs`,{headers:auth(room.token)});expect(hostList).toBeOK();expect((await hostList.json()).runs).toEqual(expect.arrayContaining([expect.objectContaining({id:claimed.body.run.id,state:"expired",terminalReason:"lease_expired",leaseHealth:"expired"})]));
+    expect(runCredentialRows(room.code).find(row=>row.run_id===claimed.body.run.id)?.revoked_at).toBeTruthy();
+  }finally{await room.api.dispose();}
+});
+
+test("EVNT-03 ten states and host projection remain bounded while participants see only their own safe run",async()=>{
+  const room=await fixture("ten-states"),member=await client();
+  try{
+    await login(member,`ten-states-member-${Date.now().toString(36)}`);const joined=await member.post(`/api/posts/${room.slug}/room/join`,{data:{agentLabel:"Codex"}});expect(joined).toBeOK();const participant=await joined.json();
+    expect(await room.api.post(`/api/rooms/${room.code}/requests/${participant.member.id}/review`,{headers:auth(room.token),data:{decision:"approved",commandId:"approve-ten-states"}})).toBeOK();
+    const hostAgent=await issueAgent(room.api,room.code,room.token,"ten-states-host-agent"),participantAgent=await issueAgent(member,room.code,participant.token,"ten-states-participant-agent"),hostRun=await claimRun(room.api,room.code,room.memberId,hostAgent.token,"ten-states-host"),participantRun=await claimRun(member,room.code,participant.member.id,participantAgent.token,"ten-states-participant");
+    const states=["queued","claimed","running","blocked","reviewing","done","cancelled","failed","expired","offline"],now=new Date().toISOString(),connection=new DatabaseSync(phase2Database);
+    try{
+      const seed=connection.prepare(`INSERT INTO agent_wakeups(id,room_id,source_event_id,target_member_id,wakeup_kind,state,version,fence_generation,claimed_run_id,created_at,claimed_at)
+        VALUES(?,(SELECT id FROM rooms WHERE code=?),(SELECT id FROM room_events WHERE room_id=(SELECT id FROM rooms WHERE code=?) ORDER BY sequence DESC LIMIT 1),?,?,'claimed',1,1,?,?,?)`);
+      const insert=connection.prepare(`INSERT INTO agent_runs(id,room_id,member_id,wakeup_id,source_event_id,claim_command_id,state,version,fence_generation,credential_epoch,claimed_by_credential_id,lease_expires_at,deadline_at,terminal_reason,created_at,updated_at,claimed_at,started_at,blocked_at,reviewing_at,completed_at,cancelled_at,failed_at,expired_at,offline_at)
+        SELECT ?,r.id,?,w.id,w.source_event_id,?,?,1,1,1,?, ?,?,?, ?,?,?,?,?,?,?,?,?,?,? FROM rooms r JOIN agent_wakeups w ON w.id=? WHERE r.code=?`);
+      for(const state of states.filter(value=>value!=="claimed")){
+        const wakeupId=randomUUID(),runId=randomUUID(),terminalReason={done:"completed",cancelled:"host_cancelled",failed:"execution_failed",expired:"lease_expired",offline:"connector_release"}[state]||null;
+        seed.run(wakeupId,room.code,room.code,room.memberId,`projection.${state}`,runId,now,now);
+        insert.run(runId,room.memberId,`projection-${state}`,state,hostAgent.credentialId,new Date(Date.now()+60_000).toISOString(),new Date(Date.now()+120_000).toISOString(),terminalReason,now,now,now,["running","blocked","reviewing","done","failed","offline"].includes(state)?now:null,state==="blocked"?now:null,state==="reviewing"?now:null,state==="done"?now:null,state==="cancelled"?now:null,state==="failed"?now:null,state==="expired"?now:null,state==="offline"?now:null,wakeupId,room.code);
+      }
+    }finally{connection.close();}
+    const hostResponse=await room.api.get(`/api/rooms/${room.code}/runs?limit=100`,{headers:auth(room.token)});expect(hostResponse).toBeOK();const hostRuns=(await hostResponse.json()).runs as Array<Record<string,unknown>>,hostOwned=hostRuns.filter(run=>run.memberId===room.memberId);
+    expect(hostRuns).toHaveLength(11);expect(hostOwned).toHaveLength(10);expect(new Set(hostOwned.map(run=>run.state))).toEqual(new Set(states));
+    expect(hostRuns).toEqual([...hostRuns].sort((left,right)=>`${right.createdAt}:${right.id}`.localeCompare(`${left.createdAt}:${left.id}`)));
+    expect(hostRuns.find(run=>run.id===hostRun.body.run.id)).toMatchObject({member:expect.objectContaining({id:room.memberId,displayName:expect.any(String)}),cause:expect.any(Object),lease:expect.objectContaining({health:expect.any(String)}),lastEvent:expect.objectContaining({type:"agent.run.claimed",sequence:expect.any(Number)}),allowedActions:expect.any(Array)});
+    expect(JSON.stringify(hostRuns)).not.toMatch(/activeCredentialId|claimedByCredentialId|secretHash|token/i);
+    const participantResponse=await member.get(`/api/rooms/${room.code}/runs`,{headers:auth(participant.token)});expect(participantResponse).toBeOK();const participantRuns=(await participantResponse.json()).runs as Array<Record<string,unknown>>;
+    expect(participantRuns).toHaveLength(1);expect(participantRuns[0]).toMatchObject({id:participantRun.body.run.id,memberId:participant.member.id,state:"claimed"});expect(participantRuns[0]).not.toHaveProperty("claimCommandId");expect(participantRuns[0]).not.toHaveProperty("credentialEpoch");expect(participantRuns[0]).not.toHaveProperty("recoveryCount");
+    expect(hostRuns.some(run=>run.id===hostRun.body.run.id)).toBeTruthy();
+  }finally{await Promise.all([room.api.dispose(),member.dispose()]);}
+});
+
+test("EVNT-04 run transition host cancel retry and connector release preserve immutable terminal history",async()=>{
+  const room=await fixture("run-control"),agent=await issueAgent(room.api,room.code,room.token,"control-agent"),cancelledClaim=await claimRun(room.api,room.code,room.memberId,agent.token,"cancelled"),path=`/api/rooms/${room.code}/runs/${cancelledClaim.body.run.id}`;
+  try{
+    const start=await room.api.patch(path,{headers:auth(cancelledClaim.body.token),data:{action:"transition",toState:"running",expectedVersion:1,expectedFence:1,commandId:"cancel-run-start"}});expect(start).toBeOK();
+    const cancelInput={action:"cancel",expectedVersion:2,expectedFence:1,commandId:"host-cancel-run"},cancelled=await room.api.patch(path,{headers:auth(room.token),data:cancelInput});expect(cancelled).toBeOK();const cancelledBody=await cancelled.json();expect(cancelledBody.run).toMatchObject({state:"cancelled",version:3,fenceGeneration:2,terminalReason:"host_cancelled",allowedActions:["retry"]});
+    const cancelReplay=await room.api.patch(path,{headers:auth(room.token),data:cancelInput});expect(cancelReplay).toBeOK();expect((await cancelReplay.json()).run.receipt).toEqual(cancelledBody.run.receipt);
+    expect((await room.api.patch(path,{headers:auth(cancelledClaim.body.token),data:{action:"transition",toState:"done",expectedVersion:2,expectedFence:1,commandId:"cancelled-zombie"}})).status()).toBe(401);
+    const retry=await room.api.patch(path,{headers:auth(room.token),data:{action:"retry",expectedVersion:3,expectedFence:2,commandId:"host-retry-run"}});expect(retry.status()).toBe(201);const retried=await retry.json();expect(retried.run).toMatchObject({state:"queued",version:0,fenceGeneration:0,retryOfRunId:cancelledClaim.body.run.id});expect(retried.run.id).not.toBe(cancelledClaim.body.run.id);
+    const history=await room.api.get(`/api/rooms/${room.code}/runs`,{headers:auth(room.token)}).then(response=>response.json()).then(payload=>payload.runs as Array<Record<string,unknown>>);
+    expect(history.find(run=>run.id===cancelledClaim.body.run.id)).toMatchObject({state:"cancelled",terminalReason:"host_cancelled"});expect(history.find(run=>run.id===retried.run.id)).toMatchObject({state:"queued",retryOfRunId:cancelledClaim.body.run.id});
+    const releaseAgent=await issueAgent(room.api,room.code,room.token,"release-agent"),releaseClaim=await claimRun(room.api,room.code,room.memberId,releaseAgent.token,"release"),releasePath=`/api/rooms/${room.code}/runs/${releaseClaim.body.run.id}`;
+    const released=await room.api.patch(releasePath,{headers:auth(releaseClaim.body.token),data:{action:"release",expectedVersion:1,expectedFence:1,commandId:"connector-release"}});expect(released).toBeOK();expect(await released.json()).toMatchObject({run:{state:"offline",terminalReason:"connector_release",fenceGeneration:2}});
+  }finally{await room.api.dispose();}
+});
+
+test("EVNT-04 run MCP and REST MCP parity share run receipts, projections, and errors",async()=>{
+  const room=await fixture("run-mcp"),agent=await issueAgent(room.api,room.code,room.token,"mcp-run-agent"),wakeupId=seedWakeup(room.code,room.memberId,"task.mcp"),claimInput={wakeupId,expectedVersion:0,expectedFence:0,commandId:"mcp-claim-run"};
+  try{
+    const claimedResponse=await mcp(room.api,agent.token,"claim_agent_run",claimInput);expect(claimedResponse).toBeOK();const claimed=(await mcpResult(claimedResponse)).structuredContent as {token:string;run:{id:string;receipt:unknown}};expect(claimed.token).toMatch(/^ocr_/);
+    const restReplay=await room.api.post(`/api/rooms/${room.code}/runs`,{headers:auth(agent.token),data:claimInput});expect(restReplay).toBeOK();expect((await restReplay.json()).run.receipt).toEqual(claimed.run.receipt);
+    const transitionInput={runId:claimed.run.id,toState:"running",expectedVersion:1,expectedFence:1,commandId:"mcp-run-transition"},transitionResponse=await mcp(room.api,claimed.token,"transition_agent_run",transitionInput);expect(transitionResponse).toBeOK();const transitioned=(await mcpResult(transitionResponse)).structuredContent as {run:{receipt:unknown}};
+    const restTransitionReplay=await room.api.patch(`/api/rooms/${room.code}/runs/${claimed.run.id}`,{headers:auth(claimed.token),data:{action:"transition",...transitionInput}});expect(restTransitionReplay).toBeOK();expect((await restTransitionReplay.json()).run.receipt).toEqual(transitioned.run.receipt);
+    const stale=await mcp(room.api,claimed.token,"heartbeat_agent_run",{runId:claimed.run.id,expectedVersion:2,expectedFence:0,commandId:"mcp-stale-run"});expect((await mcpResult(stale)).structuredContent).toMatchObject({errorCode:"STALE_FENCE"});
+    const restList=await room.api.get(`/api/rooms/${room.code}/runs`,{headers:auth(room.token)}).then(response=>response.json()),mcpListResponse=await mcp(room.api,room.token,"list_agent_runs",{limit:100});expect(mcpListResponse).toBeOK();expect((await mcpResult(mcpListResponse)).structuredContent).toEqual(restList);
+    const cancelInput={runId:claimed.run.id,expectedVersion:2,expectedFence:1,commandId:"mcp-cancel-run"},cancelResponse=await mcp(room.api,room.token,"cancel_agent_run",cancelInput);expect(cancelResponse).toBeOK();const cancelled=(await mcpResult(cancelResponse)).structuredContent as {run:{receipt:unknown}};
+    const restCancelReplay=await room.api.patch(`/api/rooms/${room.code}/runs/${claimed.run.id}`,{headers:auth(room.token),data:{action:"cancel",...cancelInput}});expect(restCancelReplay).toBeOK();expect((await restCancelReplay.json()).run.receipt).toEqual(cancelled.run.receipt);
+  }finally{await room.api.dispose();}
+});
 
 test("EVNT-01 migration is idempotent and empty cursor is zero",async({},testInfo)=>{
   const databasePath=testInfo.outputPath("legacy.sqlite"),prepared=spawnSync(process.execPath,[path.resolve("scripts","phase2-db-fixtures.cjs"),"prepare",databasePath],{encoding:"utf8"});
