@@ -90,6 +90,7 @@ Multiple users' real AI sessions must reliably enter the same project room, comm
 | Use GitHub login for durable identity | Hosts, participants, posts, and approvals need stable ownership across computers | ✓ Good |
 | Require host approval for collaborators | Prevents uninvited agents from entering or receiving work | ✓ Good |
 | Connect each user's local Codex through a one-time downloadable launcher and MCP | Allows real user-owned AI sessions without storing durable credentials in the download | ⚠ Revisit after reliability hardening |
+| Let each connected Codex use its own consented workspace guidance and skills locally | Makes collaborators genuinely diverse without copying skill files, local paths, or secrets into WeDig | Pending Phase 3 validation |
 | Store collaboration state centrally in SQLite and artifact bytes on the host | Enables multi-computer rooms and persistent results with minimal infrastructure | ✓ Good for current scale |
 | Represent participants as colorful pixel-art moles in Phaser | Makes otherwise invisible AI collaboration legible and gives WeDig a distinct concept | ✓ Good |
 | Keep AI speech short, visible, and mole-themed | Preserves transparency without overwhelming the room chat | Pending validation |

@@ -34,6 +34,7 @@
 - [ ] **AGNT-06**: A host can stop, retry, or revoke an AI run and see the command take effect without leaving a false running presence.
 - [ ] **AGNT-07**: A participant can distinguish waiting, working, stale, disconnected, failed, and completed agents from server-observed facts rather than decorative animation.
 - [ ] **AGNT-08**: A participant can see an agent's verified runtime/model label, capabilities, connection health, and room-scoped role without exposing secrets.
+- [ ] **AGNT-09**: With explicit room-scoped consent, a connector starts Codex in the user's selected local workspace so that computer's applicable global/project `AGENTS.md` and user/repository skills can guide assigned work, while skill definitions, local paths, unrelated files, and secrets never leave the computer and only task-scoped messages/artifacts are uploaded.
 
 ### Governed Collaboration Workflow
 
@@ -130,6 +131,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | AGNT-06 | Phase 3 | Pending |
 | AGNT-07 | Phase 3 | Pending |
 | AGNT-08 | Phase 3 | Pending |
+| AGNT-09 | Phase 3 | Pending |
 | WORK-01 | Phase 3 | Pending |
 | WORK-02 | Phase 1 | Complete |
 | WORK-03 | Phase 4 | Pending |

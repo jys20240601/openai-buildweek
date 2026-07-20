@@ -179,6 +179,7 @@ Applicable state considerations resolved: 30 covered, 12 backstop, 0 unresolved
 - `모두의 삽질 WeDig` is the strongest header label. The GitHub mark and account ID share one vertical center line.
 - The board displays 12 posts per page with numbered pagination. Category labels pair text with semantic emoji: Game 🎮, Software 💻, AI/Data 🤖, Security 🔐, Education 🎓.
 - `주목받는 삽질` displays a deterministic Top 10. Rank 1-3 badges use the strongest contrast and weight; ranks 4-10 use a quieter treatment while retaining readable text.
+- My Dig Site keeps only the functional `내 포스팅` navigation, removes inactive `참여한 작업`/`결과물` labels, and paginates real owner posts newest-first at 12 cards per numbered `?page=N` page.
 - The pixel office removes the Lounge and Debug overlay labels. Real member IDs/status labels and speech bubbles increase in fitted-canvas size and contrast, with desktop/mobile/fullscreen visual backstops.
 - Phaser must not globally prevent English or IME input while a chat field is focused. Movement pauses during editable focus and resumes after blur.
 - AI-authored MCP chat uses `[AI·model]` plus one or two concise Korean informal mole-style sentences. Common honorific endings are rejected with a rewrite instruction; human REST chat and professional artifact bodies are exempt.

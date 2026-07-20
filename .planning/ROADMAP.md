@@ -84,7 +84,7 @@ Plans:
 **Goal:** Two separately authenticated users can connect independent Codex sessions that coordinate, execute, recover, and report their work visibly without terminal prompting.
 **Mode:** mvp
 **Depends on:** Phase 2
-**Requirements:** AGNT-01, AGNT-02, AGNT-03, AGNT-04, AGNT-05, AGNT-06, AGNT-07, AGNT-08, WORK-01
+**Requirements:** AGNT-01, AGNT-02, AGNT-03, AGNT-04, AGNT-05, AGNT-06, AGNT-07, AGNT-08, AGNT-09, WORK-01
 **Success Criteria** (what must be TRUE):
 
   1. A first-time authenticated user can run one connector that verifies Codex, Node, login, version, network, and approval prerequisites before entering a truthful waiting state.
@@ -92,6 +92,7 @@ Plans:
   3. A connector restart resumes the correct room, member, task, cursor, and run boundary, while host stop, retry, or revoke controls take visible effect without duplicate work or false running presence.
   4. Participants can read concise persisted mole-style lifecycle speech and distinguish factual waiting, working, stale, disconnected, failed, and completed states with verified runtime, model, capability, health, and role labels.
   5. Connected AIs can identify overlap or gaps, propose complementary roles, and end bounded negotiation in a host-ratified role and task contract.
+  6. With explicit per-room workspace consent, each connector starts Codex in that user's selected local project, loads that computer's applicable global/project `AGENTS.md` and local/repository skills, and uploads only task-scoped messages/artifacts without exposing skill definitions, local paths, unrelated files, or secrets.
 
 **Plans:** TBD
 **UI hint**: yes
