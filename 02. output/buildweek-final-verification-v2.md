@@ -11,7 +11,7 @@ Live demo: https://wedig.dev
 - Claude independent score: **77/100** (`claude-buildweek-final-review.md`)
 - Codex independent score: **82/100** (`codex-buildweek-final-review.md`)
 - Honest current range: **77–82/100**
-- Submission readiness: **source and stable-domain P0s fixed; repository access and final Submit remain**
+- Submission readiness: **source, stable domain, public repository, and Devpost links fixed; final user consent and Submit remain**
 
 ## Persistent collaboration corpus
 
@@ -41,10 +41,11 @@ The repaired race was a stale asynchronous authentication snapshot deleting a ne
 
 ## Remaining P0
 
-1. Make the repository public or grant `testing@devpost.com` and `build-week-event@openai.com` access; verify from a clean account.
-2. Confirm the YouTube video is Public and complete the final Devpost Submit before the deadline.
+1. The user must read and accept the Official Rules/Devpost Terms and press the final `Submit project` button before the deadline.
 
-Fixed on 2026-07-20: the reviewed application source, assets, tests, scripts, and evidence are committed and pushed (`92abfeb`, 228 tracked files), and `https://wedig.dev` serves through the fixed `wedig-prod` Cloudflare named tunnel.
+Fixed on 2026-07-20: the reviewed application source, assets, tests, scripts, and evidence are committed and pushed (`687c5a4`), the repository is public and anonymously reachable, CI passes, and `https://wedig.dev` serves through the fixed `wedig-prod` Cloudflare named tunnel. The public 2:14 YouTube demo, narration references to Codex/GPT-5.6, repository link, category, feedback Session ID, and judge testing instructions were rechecked on the Devpost finalization screen.
+
+Final-reminder hardening: judge-only instructions now start with a completed room that is readable without login, distinguish the optional free two-account end-to-end path, and state availability through August 5, 2026 at 5:00pm PT. README records the July 19 first commit, July 20 application commit, MIT license, and third-party notices.
 
 ## Highest-value P1
 

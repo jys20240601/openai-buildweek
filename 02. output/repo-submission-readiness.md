@@ -2,58 +2,52 @@
 
 Checked: 2026-07-20 KST
 
-Scope: repository hygiene only; no staging, commit, push, deletion, runtime data, server, or tunnel changes.
-
 ## Verdict
 
-**P0 — not judge-ready yet.** `main` points to `5c54ec0` (`2026-07-19 chore: number project folders`), but Git tracks only **15 files**. The production application (`src/`, `public/`, `scripts/`, `tests/`, package/config files) is still untracked. The GitHub repository is **PRIVATE**.
+**Judge-ready; final user consent and Submit remain.** The full application is committed at `687c5a4`, pushed to `main`, and the repository is public. Anonymous GitHub access returns HTTP 200. The matching GitHub Actions run completed successfully.
 
-Snapshot after the safe ignore update and before this report was written: **2 modified tracked files, 93 untracked paths**. Do not use `git add -A`; select source and evidence deliberately.
+## Verified release state
 
-## Commands and observed status
-
-| Command | Observed status |
+| Item | Result |
 |---|---|
-| `git branch --show-current` | `main` |
-| `git log -1 --format='%h %cs %s'` | `5c54ec0 2026-07-19 chore: number project folders` |
-| `git ls-files \| Measure-Object` | 15 tracked files |
-| `git status --porcelain=v1` | Snapshot: 2 modified tracked; 93 untracked after ignores, before this report |
-| `gh repo view --json nameWithOwner,visibility,url,defaultBranchRef` | `jys20240601/openai-buildweek`, `PRIVATE`, default `main` |
-| `git diff --check` | PASS; existing LF→CRLF warnings for README and submission log |
-| `git check-ignore -v --no-index ...` | `.env*`, `.next-*`, `.data`, logs, SQLite, test output, and TS build info are ignored |
-| Read-only regex scan of non-generated text files | No private-key header, GitHub/OpenAI key, bearer value, JWT, URL credential, or named-secret assignment detected |
+| Source repository | `https://github.com/jys20240601/openai-buildweek` · PUBLIC |
+| Candidate commit | `687c5a4` |
+| CI | TypeScript, production build, Playwright · PASS |
+| Local E2E | 14/14 with 4 workers |
+| Dependency audit | `npm audit --omit=dev` · 0 vulnerabilities |
+| Secret-pattern scan | Private-key, GitHub/OpenAI token patterns · 0 real credentials |
+| Public demo | `https://wedig.dev` · HTTP 200 |
+| OAuth | GitHub redirect and `https://wedig.dev/api/auth/github/callback` verified |
+| Public MCP | `get_post`, `list_tasks`, `search_posts` · PASS |
 
-The regex scan is a guardrail, not a guarantee. Review staged content again before commit, especially generated reports and downloaded HTML.
+## Devpost final-reminder audit
 
-## Safe `.gitignore` update
+- [x] Video is public, 2:14, under three minutes, and the YouTube link responds.
+- [x] Voiceover explicitly explains the product, Codex, and the pinned GPT-5.6 connector.
+- [x] `/feedback` Codex Session ID is entered.
+- [x] Repository is public, so separate private-repository invitations are unnecessary.
+- [x] README contains setup, test commands, and separate Codex/GPT-5.6 usage evidence.
+- [x] Web and Windows connector installation/testing paths are in the judge-only field.
+- [x] Submitter type is Individual; there are no unaccepted teammate invitations.
+- [x] Category is Work & Productivity.
+- [ ] The project remains DRAFT until the user accepts the rules and presses `Submit project`.
 
-Added only clear local/generated or credential-risk patterns:
+## Devpost corrections applied
 
-- `.next-*/`
-- `.env`, `.env.*`, with `!.env.example`
-- `*.log`
-- `*.sqlite`, `*.sqlite-shm`, `*.sqlite-wal`
+- Replaced the expired Quick Tunnel demo link with `https://wedig.dev`.
+- Added the public GitHub repository as a second project link.
+- Replaced the judge-only Quick Tunnel instructions with the fixed domain, public source link, GitHub two-account workflow, and Windows connector path.
+- Saved through the finalization screen without checking the legal-consent box or pressing Submit.
 
-Existing exclusions remain: `node_modules/`, `.next/`, `*.tsbuildinfo`, `.data/`, `playwright-report/`, `test-results/`.
+## Operational caution
 
-## Track deliberately
+`wedig.dev` is served by the mini-PC. The `WeDig Production` scheduled task starts the app and named tunnel at Windows logon, but the machine must remain powered, online, and logged in during judging. A managed host plus off-machine backup is the remaining reliability upgrade.
 
-- Product: `.gitignore`, `package.json`, `package-lock.json`, `next.config.ts`, `tsconfig.json`, `next-env.d.ts`, `playwright.config.ts`
-- Runtime source/assets: `src/`, `public/`
-- Reproducibility: `scripts/`, `tests/`
-- Judge documentation: `README.md`, `THIRD_PARTY_NOTICES.md`, `remote-collab-runbook.md`, relevant `01. docs/`
-- Selected evidence only: final rubric/review, final loop manifest/report, submission draft, and a small set of final screenshots from `02. output/`
+## Official-rules cautions
 
-## Keep out or review manually
-
-- Already ignored: `.data/`, all `.next*` build trees, `node_modules/`, test reports, logs, SQLite files, `.env*`, TS build info
-- Do not bulk-stage: `.design-import-20260720/`, `.design-office-import-20260720/`, `02. output/devpost-video/`, raw workflow artifacts, temporary HTML, and the many intermediate screenshots
-- `03. prototype/`: track only if it remains part of the submitted product; otherwise leave out as obsolete prototype material
-
-## Required next actions
-
-1. Selectively stage the track list and only final evidence; rerun secret scan on the staged diff.
-2. Build/test from a clean checkout of the candidate commit.
-3. Commit and push the complete app.
-4. Before submission, either make the repo public or grant the judge accounts required by the official rules access to the private repo.
-5. Verify the judge can open the exact commit without the owner's GitHub session.
+- Deadline: July 21, 2026 at 5:00pm PT. After that, submission materials cannot be substantively changed.
+- Test access must remain free and available through August 5, 2026 at 5:00pm PT.
+- The public repository includes an MIT license and third-party notices.
+- README now records the July 19 first commit and July 20 application commit, clearly placing the submitted implementation inside the Build Week period.
+- Submitted material is in English. The project description was manually proofread against implemented behavior and measured evidence; it is not an unedited AI-generated description.
+- Remaining user-only action: read the Official Rules and Devpost Terms, accept them, and press `Submit project`.

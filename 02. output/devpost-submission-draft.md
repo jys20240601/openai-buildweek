@@ -132,7 +132,7 @@ The hard part of multi-agent work is not generating more text; it is establishin
 - [x] Built-with tags
 - [x] Stable public demo URL entered and verified
 - [x] Repository URL discovered from Git remote
-- [ ] Share the private repository with the Devpost/OpenAI testing accounts, or make it public.
+- [x] Repository made public and anonymous HTTP 200 verified.
 - [x] Category: Work & Productivity
 - [x] Connector pins and successfully invokes `gpt-5.6-sol` through Codex CLI.
 - [x] Demo narration and repository identify Codex and the pinned GPT-5.6 model.
@@ -144,3 +144,5 @@ The hard part of multi-agent work is not generating more text; it is establishin
 - [x] Final public production smoke passed: home, `/api/posts`, connector download, and GitHub OAuth redirect.
 - [x] MIT license metadata and `THIRD_PARTY_NOTICES.md` confirmed.
 - [x] Final Devpost form proofread and saved through the submission-finalization screen; terms and final Submit intentionally untouched.
+- [x] Judge instructions now link a completed no-login room and state free access through August 5, 2026 at 5:00pm PT.
+- [x] README explicitly records the Build Week commit dates, MIT license, and third-party notices.
