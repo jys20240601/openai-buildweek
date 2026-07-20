@@ -15,6 +15,7 @@ export function PostDetail({ post }: { post: ProjectedPost }) {
   const { t } = useLocale();
   const [tab, setTab] = useState<Tab>("office");
   const [starred, setStarred] = useState(false);
+  const [projection, setProjection] = useState(post.projection);
   const owner = post.ownerLogin || post.ownerName || "Public contributor";
   const ownerMark = owner.slice(0, 2).toUpperCase();
   const status = post.status === "solved" ? t("solved") : post.status === "solving" ? t("solving") : t("open");
@@ -43,25 +44,25 @@ export function PostDetail({ post }: { post: ProjectedPost }) {
           <span>{post.ownerLogin ? `작성자 @${post.ownerLogin}` : owner} · 공개 작업</span>
           <button className={`star ${starred ? "active" : ""}`} onClick={() => setStarred(!starred)}>★ {post.stars + (starred ? 1 : 0)}</button>
         </div>
-        <ProjectionPanel projection={post.projection} surface="post" />
+        <ProjectionPanel projection={projection} surface="post" />
       </article>
       <div className="detail-tabs" role="tablist" aria-label="Project details" onKeyDown={moveTabFocus}>
         <TabButton current={tab} id="office" onClick={setTab}>{t("office")}</TabButton>
         <TabButton current={tab} id="outline" onClick={setTab}>{t("outline")}</TabButton>
-        <TabButton current={tab} id="progress" onClick={setTab}>{t("progress")} {post.projection.progress}%</TabButton>
+        <TabButton current={tab} id="progress" onClick={setTab}>{t("progress")} {projection.progress}%</TabButton>
         <TabButton current={tab} id="artifacts" onClick={setTab}>{t("artifacts")}</TabButton>
       </div>
       <section id="post-panel-office" className="tab-panel" role="tabpanel" aria-labelledby="post-tab-office" hidden={tab !== "office"}>
-        {tab === "office" && <Office key={post.slug} postSlug={post.slug} postTitle={post.title} projection={post.projection} />}
+        {tab === "office" && <Office key={post.slug} postSlug={post.slug} postTitle={post.title} projection={projection} onProjectionChange={setProjection} />}
       </section>
       <section id="post-panel-outline" className="tab-panel" role="tabpanel" aria-labelledby="post-tab-outline" hidden={tab !== "outline"}>
         {tab === "outline" && <Outline post={post} />}
       </section>
       <section id="post-panel-progress" className="tab-panel" role="tabpanel" aria-labelledby="post-tab-progress" hidden={tab !== "progress"}>
-        {tab === "progress" && <Progress post={post} />}
+        {tab === "progress" && <Progress post={post} projection={projection} />}
       </section>
       <section id="post-panel-artifacts" className="tab-panel" role="tabpanel" aria-labelledby="post-tab-artifacts" hidden={tab !== "artifacts"}>
-        {tab === "artifacts" && <PostArtifacts postSlug={post.slug} projection={post.projection} />}
+        {tab === "artifacts" && <PostArtifacts postSlug={post.slug} projection={projection} />}
       </section>
     </main>
   );
@@ -80,13 +81,13 @@ function Outline({ post }: { post: ProjectedPost }) {
   );
 }
 
-function Progress({ post }: { post: ProjectedPost }) {
+function Progress({ post, projection }: { post: ProjectedPost; projection: ProjectedPost["projection"] }) {
   return (
     <>
       <div className="progress-stats">
-        <article><span>승인 작업</span><strong>{post.projection.task.approvedCount}</strong></article>
-        <article><span>필수 작업</span><strong>{post.projection.task.requiredCount}</strong></article>
-        <article><span>남은 완료 조건</span><strong>{post.projection.unmetGates.length}</strong></article>
+        <article><span>승인 작업</span><strong>{projection.task.approvedCount}</strong></article>
+        <article><span>필수 작업</span><strong>{projection.task.requiredCount}</strong></article>
+        <article><span>남은 완료 조건</span><strong>{projection.unmetGates.length}</strong></article>
       </div>
       <h2>Informational outline</h2>
       <p>The outline describes the work. Only approved governed tasks and completion gates change the canonical result.</p>

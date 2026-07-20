@@ -246,6 +246,27 @@ test("board, post, and office serialize one projection across refresh and accoun
   }
 });
 
+test("an accepted live mutation updates post office progress and artifact projections without reload", async ({ page }) => {
+  test.setTimeout(120_000);
+  const fixture = await roomFixture("live-projection");
+  try {
+    await login(page.request, fixture.hostLogin, "Cross Surface Host");
+    await page.goto(`/posts/${fixture.slug}`);
+    await page.getByRole("button", { name: "협업 참여" }).click();
+    await expect(page.getByTestId("live-room")).toHaveAttribute("data-membership", "active");
+    const { projection } = await completeRequiredWork(fixture);
+    const expected = JSON.stringify(projection);
+    await expect(page.getByTestId("projection-post")).toHaveAttribute("data-projection", expected, { timeout: 15_000 });
+    expect(await projectionValue(page, "projection-office")).toBe(expected);
+    await page.locator('[data-tab="progress"]').click();
+    await expect(page.locator(".progress-stats article").filter({ hasText: "승인 작업" }).locator("strong")).toHaveText(String(projection.task.approvedCount));
+    await page.locator('[data-tab="artifacts"]').click();
+    expect(await projectionValue(page, "projection-artifacts")).toBe(expected);
+  } finally {
+    await Promise.all(fixture.clients.map((client) => client.dispose()));
+  }
+});
+
 test("Results, artifacts, and My Dig Site preserve equality and public approval privacy", async ({ page }) => {
   const fixture = await roomFixture("result-surface");
   try {

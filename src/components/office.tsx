@@ -8,13 +8,17 @@ import type { CollaborationProjection } from "@/lib/collab-projection";
 
 const emptyRoom = (projection: CollaborationProjection): LiveRoomView => ({ connected: false, members: [], projection });
 
-export function Office({ postSlug, postTitle, projection }: { postSlug: string; postTitle: string; projection: CollaborationProjection }) {
+export function Office({ postSlug, postTitle, projection, onProjectionChange }: { postSlug: string; postTitle: string; projection: CollaborationProjection; onProjectionChange?: (projection: CollaborationProjection) => void }) {
   const [room, setRoom] = useState<LiveRoomView>(() => emptyRoom(projection));
   const [position, setPosition] = useState<PresencePosition>();
   const [fullscreen, setFullscreen] = useState(false);
   const members = room.members.filter((member) => member.online);
   const busy = members.filter((member) => member.state !== "idle").length;
-  const handleRoomChange = useCallback((next: LiveRoomView) => setRoom({ ...next, projection: next.projection ?? projection }), [projection]);
+  const handleRoomChange = useCallback((next: LiveRoomView) => {
+    const currentProjection=next.projection??projection;
+    setRoom({ ...next, projection: currentProjection });
+    if(next.projection)onProjectionChange?.(next.projection);
+  }, [onProjectionChange,projection]);
   useEffect(() => { const sync=()=>setFullscreen(document.fullscreenElement?.id==="mission-office"); document.addEventListener("fullscreenchange",sync); return ()=>document.removeEventListener("fullscreenchange",sync); },[]);
   const toggleFullscreen = async () => { if (fullscreen) await document.exitFullscreen(); else await document.querySelector("#mission-office")?.requestFullscreen(); };
 
