@@ -53,6 +53,8 @@ function prepareLegacyDatabase() {
   database.prepare("INSERT INTO community_posts VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").run("legacy-post-id", "legacy-post", "legacy-user", "legacy-user", "Legacy User", "Legacy Post", "Legacy summary", "open", 0, "[]", "MIT", "[]", now);
   database.prepare("INSERT INTO rooms VALUES(?,?,?,?)").run("legacy-room", "LEGACY", "Legacy Room", now);
   database.prepare("INSERT INTO members VALUES(?,?,?,?,?,?,?,?)").run("legacy-member", "legacy-room", "Legacy User", "host", hash(roomToken), "Codex", now, now);
+  database.prepare("INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .run("legacy-artifact", "legacy-room", null, "legacy-member", "legacy.md", "legacy.blob", "text/markdown", 12, hash("legacy bytes"), "approved", "legacy-key", null, "legacy-member", now, now);
   database.close();
   return { databasePath, roomToken };
 }

@@ -87,9 +87,12 @@ test("migration preserves representative legacy rows and is idempotent", async (
   const database = new DatabaseSync(databasePath, { readOnly: true });
   try {
     expect(database.prepare("SELECT id FROM users WHERE id='legacy-user'").get()).toBeTruthy();
+    expect(database.prepare("SELECT id FROM auth_sessions WHERE id='legacy-session' AND expires_at>'2026-01-01'").get()).toBeTruthy();
     expect(database.prepare("SELECT id FROM community_posts WHERE id='legacy-post-id'").get()).toBeTruthy();
     expect(database.prepare("SELECT id FROM rooms WHERE id='legacy-room'").get()).toBeTruthy();
     expect(database.prepare("SELECT id FROM members WHERE id='legacy-member'").get()).toBeTruthy();
+    expect(database.prepare("SELECT id FROM artifacts WHERE id='legacy-artifact'").get()).toBeTruthy();
+    expect(database.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({ count: 2 });
     const memberColumns = database.prepare("PRAGMA table_info(members)").all() as Array<{ name: string }>;
     expect(memberColumns.map(({ name }) => name)).toEqual(expect.arrayContaining(["membership_status", "user_id", "agent_state"]));
     expect(createHash("sha256").update(roomToken).digest("hex")).toHaveLength(64);
