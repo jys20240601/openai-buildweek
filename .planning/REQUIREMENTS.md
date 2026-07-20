@@ -7,11 +7,11 @@
 
 ### Governance and Security
 
-- [ ] **GOV-01**: A host can approve or reject a pending collaborator, and an unapproved collaborator cannot read or mutate protected room work.
-- [ ] **GOV-02**: A host can assign work only to approved room members, and removed or rejected members immediately lose room authority.
+- [x] **GOV-01**: A host can approve or reject a pending collaborator, and an unapproved collaborator cannot read or mutate protected room work.
+- [x] **GOV-02**: A host can assign work only to approved room members, and removed or rejected members immediately lose room authority.
 - [ ] **GOV-03**: A user can revoke browser, account-agent, room-agent, and run credentials independently, with each credential limited by expiry, audience, room, member, and purpose.
-- [ ] **GOV-04**: A user receives the same deny-by-default authorization result for an equivalent operation through REST and MCP.
-- [ ] **GOV-05**: Posts, chat, artifacts, reviews, and tool output are treated as untrusted data and cannot grant permissions or bypass server-side policy.
+- [x] **GOV-04**: A user receives the same deny-by-default authorization result for an equivalent operation through REST and MCP.
+- [x] **GOV-05**: Posts, chat, artifacts, reviews, and tool output are treated as untrusted data and cannot grant permissions or bypass server-side policy.
 - [ ] **GOV-06**: A host can inspect an append-only audit record of membership, assignment, credential, review, publication, and run-control decisions.
 
 ### Durable Events and Agent Runs
@@ -109,11 +109,11 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| GOV-01 | Phase 1 | Pending |
-| GOV-02 | Phase 1 | Pending |
+| GOV-01 | Phase 1 | Complete |
+| GOV-02 | Phase 1 | Complete |
 | GOV-03 | Phase 1 | Pending |
-| GOV-04 | Phase 1 | Pending |
-| GOV-05 | Phase 1 | Pending |
+| GOV-04 | Phase 1 | Complete |
+| GOV-05 | Phase 1 | Complete |
 | GOV-06 | Phase 1 | Pending |
 | EVNT-01 | Phase 2 | Pending |
 | EVNT-02 | Phase 2 | Pending |
@@ -157,6 +157,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | EVAL-06 | Phase 6 | Pending |
 
 **Coverage:**
+
 - v1 requirements: 46 total
 - Mapped to phases: 46
 - Unmapped: 0
