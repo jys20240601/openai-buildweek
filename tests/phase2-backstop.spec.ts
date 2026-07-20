@@ -557,6 +557,24 @@ test("EVNT-05 T2-BCK-06 a retry gets a fresh wall clock and a no-op budget stop 
   }finally{await room.api.dispose();}
 });
 
+test("EVNT-06 T2-BCK-07 replaying a terminal command with the revoked run token is rejected before the receipt is resolved",async()=>{
+  const room=await makeRoom("revokedreplay");
+  try{
+    const agent=await issueAgent(room.api,room.code,room.token,"revoked-replay-agent");
+    const claimed=await claimRun(room.api,room.code,room.memberId,agent.token,"revoked-replay");
+    const runId=claimed.body.run.id,runPath=`/api/rooms/${room.code}/runs/${runId}`,runToken=claimed.body.token;
+    expect(await room.api.patch(runPath,{headers:auth(runToken),data:{action:"transition",toState:"running",expectedVersion:1,expectedFence:1,commandId:"revoked-replay-start"}})).toBeOK();
+    const finish={action:"transition",toState:"done",expectedVersion:2,expectedFence:1,commandId:"revoked-replay-finish"};
+    const done=await room.api.patch(runPath,{headers:auth(runToken),data:finish});
+    expect(done).toBeOK();
+    expect((await done.json()).run).toMatchObject({state:"done",terminalReason:"completed",replayed:false});
+    const replayed=await room.api.patch(runPath,{headers:auth(runToken),data:finish});
+    expect(replayed.status()).toBe(401);
+    expect(await replayed.json()).toMatchObject({errorCode:"UNAUTHORIZED"});
+    expect(JSON.stringify(await replayed.json())).not.toContain("fenceGeneration");
+  }finally{await room.api.dispose();}
+});
+
 test("EVNT-02 T2-BCK-02 self chatter and injected target text never create a wakeup",async()=>{
   const room=await makeRoom("routing"),participant=await addMember(room,"routed");
   try{

@@ -273,8 +273,10 @@ export function rekeyAgentRunAuthority(auth:AgentRunAuth,runIdInput:string,input
 export function authenticateAgentRunRequest(request:Request,expectedCode?:string,expectedRunId?:string,connection:DatabaseSync=database()){
   const header=request.headers.get("authorization")||"";if(!header.startsWith("Bearer "))return undefined;
   const token=header.slice(7).trim();if(!token||token.length>200)return undefined;
-  const credential=credentialForSecretRecord(token,connection);
+  const credential=credentialForSecretRecord(token,connection),now=new Date().toISOString();
   if(credential?.credentialClass!=="run"||credential.purpose!=="agent-run"||!credential.roomId||!credential.memberId||!credential.scopes.includes("run.execute"))return undefined;
+  // A terminal transition, host cancel, lease expiry, or rekey has already retired this capability; replay must not restore it.
+  if(credential.revokedAt||credential.consumedAt||credential.expiresAt<=now)return undefined;
   const runId=credential.audience.startsWith("run:")?credential.audience.slice(4):"";if(!runId||expectedRunId&&runId!==expectedRunId)return undefined;
   const member=connection.prepare(`SELECT m.id member_id,m.room_id,m.display_name,m.role,r.code FROM members m JOIN rooms r ON r.id=m.room_id
     WHERE m.id=? AND m.room_id=? AND m.membership_status='approved' AND m.removed_at IS NULL`).get(credential.memberId,credential.roomId) as Row|undefined;
@@ -288,7 +290,6 @@ export function commandAgentRun(auth:AgentRunCommandAuth,runIdInput:string,input
   const targetState=requestedAction==="complete"?"done":toState,capability=`agent.run.${action}`,fingerprint=commandFingerprint({runId,action,toState:targetState||null,expectedVersion,expectedFence,reason:reason||null,toolActions}),receiptKey=key(auth,capability,commandId),now=new Date().toISOString();
   connection.exec("BEGIN IMMEDIATE");
   try{
-    const replay=findCommandReceipt(connection,receiptKey,fingerprint);if(replay){connection.exec("COMMIT");return mutationReplayResult(replay);}
     if(auth.credentialClass==="run"&&auth.revokedAt)throw new Error("UNAUTHORIZED");
     const row=connection.prepare("SELECT * FROM agent_runs WHERE id=? AND room_id=?").get(runId,auth.roomId) as Row|undefined;if(!row)throw new Error("RUN_NOT_FOUND");
     assertMember(auth,connection);
@@ -302,6 +303,8 @@ export function commandAgentRun(auth:AgentRunCommandAuth,runIdInput:string,input
         AND purpose='agent-run' AND revoked_at IS NULL AND consumed_at IS NULL AND expires_at>?`).get(auth.credentialId,`run:${runId}`,auth.roomId,auth.memberId,now);
       if(!credential||text(row.active_credential_id)!==auth.credentialId)throw new Error("FORBIDDEN");
     }
+    // Claim and rekey authorize before resolving a receipt; a replay must never hand run state to a retired capability.
+    const replay=findCommandReceipt(connection,receiptKey,fingerprint);if(replay){connection.exec("COMMIT");return mutationReplayResult(replay);}
     if(Number(row.fence_generation)!==expectedFence)throw new Error("FENCE_MISMATCH");
     if(Number(row.version)!==expectedVersion)throw new Error("STALE_VERSION");
     const fromState=stateOf(row);
