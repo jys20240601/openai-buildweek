@@ -25,7 +25,7 @@ async function mcp(api:APIRequestContext,token:string,name:string,args:Record<st
 }
 async function mcpResult(response:Awaited<ReturnType<typeof mcp>>){
   const raw=await response.text(),data=raw.split(/\r?\n/).find(line=>line.startsWith("data: "));
-  expect(data).toBeTruthy();return JSON.parse(data!.slice(6)).result as {structuredContent?:Record<string,any>;content?:Array<{text:string}>;isError?:boolean};
+  expect(data).toBeTruthy();return JSON.parse(data!.slice(6)).result as {structuredContent?:Record<string,unknown>;content?:Array<{text:string}>;isError?:boolean};
 }
 
 test("EVNT-01 migration is idempotent and empty cursor is zero",async({},testInfo)=>{
@@ -216,7 +216,7 @@ test("EVNT-04 message parity shares one receipt across REST and MCP without pres
     expect((await room.api.post(`/api/rooms/${room.code}/messages`,{headers:{...auth(room.token),"x-wedig-command-id":"header-id"},data:{body,commandId:"body-id"}})).status()).toBe(400);
     const first=await room.api.post(`/api/rooms/${room.code}/messages`,{headers:auth(room.token),data:{body,commandId:"message-parity"}});expect(first.status()).toBe(201);const firstMessage=(await first.json()).message;
     const cursor=(await range(room.api,room.code,room.token)).latestSequence;expect(seen()).toBe(beforeSeen);
-    const replay=await mcp(room.api,room.token,"send_room_message",{body,commandId:"message-parity"});expect(replay).toBeOK();const replayMessage=(await mcpResult(replay)).structuredContent!.message;
+    const replay=await mcp(room.api,room.token,"send_room_message",{body,commandId:"message-parity"});expect(replay).toBeOK();const replayMessage=(await mcpResult(replay)).structuredContent!.message as {id:string;receipt:unknown};
     expect(replayMessage.id).toBe(firstMessage.id);expect(replayMessage.receipt).toEqual(firstMessage.receipt);expect((await range(room.api,room.code,room.token)).latestSequence).toBe(cursor);expect(seen()).toBe(beforeSeen);
     const conflict=await mcp(room.api,room.token,"send_room_message",{body:"[AI·Codex] 다른 근거를 파서 정리했어.",commandId:"message-parity"});expect((await mcpResult(conflict)).structuredContent).toMatchObject({errorCode:"CONFLICT"});
     expect((await range(room.api,room.code,room.token)).latestSequence).toBe(cursor);expect(seen()).toBe(beforeSeen);
@@ -231,10 +231,26 @@ test("EVNT-04 explicit heartbeat is receipt-backed and emits no durable event",a
     expect((await room.api.post(`/api/rooms/${room.code}/heartbeat`,{headers:auth(room.token),data:{state:"working",detail:"digging"}})).status()).toBe(400);
     const first=await room.api.post(`/api/rooms/${room.code}/heartbeat`,{headers:auth(room.token),data:{state:"working",detail:"digging",commandId:"heartbeat-parity"}});expect(first).toBeOK();const firstPresence=(await first.json()).presence;
     expect(firstPresence.lastSeenAt).not.toBe(beforeSeen);expect((await range(room.api,room.code,room.token)).latestSequence).toBe(cursor);
-    const replay=await mcp(room.api,room.token,"heartbeat",{state:"working",detail:"digging",commandId:"heartbeat-parity"});expect(replay).toBeOK();const replayPresence=(await mcpResult(replay)).structuredContent!.presence;
+    const replay=await mcp(room.api,room.token,"heartbeat",{state:"working",detail:"digging",commandId:"heartbeat-parity"});expect(replay).toBeOK();const replayPresence=(await mcpResult(replay)).structuredContent!.presence as {receipt:unknown;lastSeenAt:string};
     expect(replayPresence.receipt).toEqual(firstPresence.receipt);expect(replayPresence.lastSeenAt).toBe(firstPresence.lastSeenAt);expect(seen()).toBe(firstPresence.lastSeenAt);
     const conflict=await room.api.post(`/api/rooms/${room.code}/heartbeat`,{headers:auth(room.token),data:{state:"done",detail:"digging",commandId:"heartbeat-parity"}});expect(conflict.status()).toBe(409);
     expect((await range(room.api,room.code,room.token)).latestSequence).toBe(cursor);expect(seen()).toBe(firstPresence.lastSeenAt);
+  }finally{await room.api.dispose();}
+});
+
+test("EVNT-04 read purity covers room message task artifact and download purity",async()=>{
+  const room=await fixture("read-purity"),databasePath=path.resolve("test-results","classroom-e2e-phase2-events.db");
+  try{
+    const taskResponse=await room.api.post(`/api/rooms/${room.code}/tasks`,{headers:auth(room.token),data:{ownerMemberId:room.memberId,title:"Pure read task",acceptanceCriteria:"No database writes",commandId:"read-purity-task"}});expect(taskResponse.status()).toBe(201);const task=(await taskResponse.json()).task;
+    const artifactResponse=await room.api.post(`/api/rooms/${room.code}/artifacts`,{headers:auth(room.token),data:{taskId:task.id,fileName:"purity.md",mediaType:"text/markdown",encoding:"utf8",content:"proof",idempotencyKey:"read-purity-artifact"}});expect(artifactResponse.status()).toBe(201);const artifact=(await artifactResponse.json()).artifact;
+    const database=new DatabaseSync(databasePath);try{database.prepare("UPDATE members SET last_seen_at=? WHERE id=?").run("2000-01-01T00:00:00.000Z",room.memberId);}finally{database.close();}
+    const state=()=>{const current=new DatabaseSync(databasePath);try{return{member:current.prepare("SELECT last_seen_at,agent_state,agent_detail,position_x,position_y FROM members WHERE id=?").get(room.memberId),counts:current.prepare("SELECT (SELECT COUNT(*) FROM room_events) events,(SELECT COUNT(*) FROM command_receipts) receipts,(SELECT COUNT(*) FROM messages) messages,(SELECT COUNT(*) FROM tasks) tasks,(SELECT COUNT(*) FROM artifacts) artifacts").get()};}finally{current.close();}},before=state();
+    const reads=[`/api/rooms/${room.code}`,`/api/rooms/${room.code}/messages`,`/api/rooms/${room.code}/tasks`,`/api/rooms/${room.code}/artifacts`,`/api/rooms/${room.code}/artifacts/${artifact.id}/download`];
+    for(let pass=0;pass<2;pass+=1)for(const url of reads)expect(await room.api.get(url,{headers:auth(room.token)})).toBeOK();
+    expect(state()).toEqual(before);
+    const heartbeatResponse=await room.api.post(`/api/rooms/${room.code}/heartbeat`,{headers:auth(room.token),data:{state:"idle",commandId:"read-purity-heartbeat"}});expect(heartbeatResponse).toBeOK();const afterHeartbeat=state();
+    expect((afterHeartbeat.member as {last_seen_at:string}).last_seen_at).not.toBe((before.member as {last_seen_at:string}).last_seen_at);
+    expect(afterHeartbeat.counts).toMatchObject({...before.counts as object,receipts:Number((before.counts as {receipts:number}).receipts)+1});
   }finally{await room.api.dispose();}
 });
 
