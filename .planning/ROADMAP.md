@@ -76,32 +76,56 @@ Plans:
   3. Two different members can hold independent active work leases, while duplicate connectors for one member cannot both complete the same fenced run.
   4. Agent routing excludes self-generated chatter, halts at configured budgets, and exposes each queued-through-terminal run state and terminal reason to the host.
 
-**Plans:** 6 plans
+**Plans:** 1/12 plans executed
 
 Plans:
 **Wave 1**
 
-- [ ] 02-01-PLAN.md — Atomic ordered room events and stable command receipts
+- [x] 02-01-PLAN.md — Scoped receipt/event foundation through one real message replay slice
 
 **Wave 2** *(blocked on Wave 1 completion)*
 
-- [ ] 02-02-PLAN.md — Cursor replay, acknowledgement, repair, and durable SSE
+- [ ] 02-02-PLAN.md — Account-scoped room/join creation and recoverable launch exchange
 
 **Wave 3** *(blocked on Wave 2 completion)*
 
-- [ ] 02-03-PLAN.md — Ten-state agent runs with short-lived fenced leases
+- [ ] 02-03-PLAN.md — Idempotent membership and credential governance
 
 **Wave 4** *(blocked on Wave 3 completion)*
 
-- [ ] 02-04-PLAN.md — Typed targeted wakeups and causal budget enforcement
+- [ ] 02-04-PLAN.md — REST/MCP chat and explicit heartbeat parity
 
 **Wave 5** *(blocked on Wave 4 completion)*
 
-- [ ] 02-05-PLAN.md — Localized replay status and truthful host run UI
+- [ ] 02-05-PLAN.md — Side-effect-free room, task, message, and artifact reads
 
 **Wave 6** *(blocked on Wave 5 completion)*
 
-- [ ] 02-06-PLAN.md — Restart, concurrency, parity, responsive, and CI backstops
+- [ ] 02-06-PLAN.md — Task, mention, artifact, and review receipt parity
+
+**Wave 7** *(blocked on Wave 6 completion)*
+
+- [ ] 02-07-PLAN.md — Cursor replay, acknowledgement, repair, and durable SSE
+
+**Wave 8** *(blocked on Wave 7 completion)*
+
+- [ ] 02-08-PLAN.md — Hash-only fenced claim and lost-response rekey flow
+
+**Wave 9** *(blocked on Wave 8 completion)*
+
+- [ ] 02-09-PLAN.md — Ten-state run lifecycle, host projection, and MCP parity
+
+**Wave 10** *(blocked on Wave 9 completion)*
+
+- [ ] 02-10-PLAN.md — Typed targeted wakeups and causal budget enforcement
+
+**Wave 11** *(blocked on Wave 10 completion)*
+
+- [ ] 02-11-PLAN.md — Localized replay status and truthful host run UI
+
+**Wave 12** *(blocked on Wave 11 completion)*
+
+- [ ] 02-12-PLAN.md — Restart, concurrency, parity, responsive, and CI backstops
 
 Cross-cutting constraints:
 
@@ -188,7 +212,7 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Collaboration Contracts and Security Foundation | 6/6 | Complete    | 2026-07-20 |
-| 2. Durable Event, Replay, and Trigger Engine | 0/TBD | Not started | - |
+| 2. Durable Event, Replay, and Trigger Engine | 1/12 | In Progress|  |
 | 3. Resident Connector and Observable Two-Agent Loop | 0/TBD | Not started | - |
 | 4. Reviewed Artifacts and Causal Collaboration UX | 0/TBD | Not started | - |
 | 5. Durable Deployment, Onboarding, and Release Freeze | 0/TBD | Not started | - |
