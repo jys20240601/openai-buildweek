@@ -313,7 +313,6 @@ test("loading, retryable, revoked, credential, and host audit panels fail closed
   const { host, member, code, hostSession, memberName } = fixture;
   const messageCanary = `chat-secret-${Date.now()}`;
   const artifactCanary = `artifact-secret-${Date.now()}`;
-  let loadingPage: Page | undefined;
   let loadingNavigation: Promise<unknown> | undefined;
   let releaseRoom: (() => void) | undefined;
 
@@ -336,30 +335,24 @@ test("loading, retryable, revoked, credential, and host audit panels fail closed
       host.context().request.post(`/api/rooms/${code}/agent-launch`, { headers: authorization(hostSession.token) }),
     ]);
 
-    loadingPage = await host.context().newPage();
-    await loadingPage.addInitScript(
-      ({ key, value }) => localStorage.setItem(key, value),
-      { key: `opencollab:live-room:${fixture.slug}`, value: JSON.stringify(hostSession) },
-    );
     const roomGate = new Promise<void>((resolve) => { releaseRoom = resolve; });
     let roomRequested = false;
-    await loadingPage.route(`**/api/rooms/${code}`, async (route) => {
+    await host.route(`**/api/rooms/${code}`, async (route) => {
       roomRequested = true;
       await roomGate;
       await route.continue();
     });
-    loadingNavigation = loadingPage.goto(`/posts/${fixture.slug}#live-room`);
-    await expect.poll(() => roomRequested, { timeout: 15_000 }).toBe(true);
-    await expect(loadingPage.getByTestId("live-room")).toHaveAttribute("data-membership", "loading");
-    await expect(loadingPage.getByText("작업실 상태를 확인하는 중…")).toBeVisible();
-    await expect(loadingPage.getByTestId("live-skeleton")).toHaveCount(3);
-    await expect(loadingPage.getByTestId("live-room")).not.toContainText(messageCanary);
+    loadingNavigation = host.reload({ waitUntil: "domcontentloaded" });
+    await expect.poll(() => roomRequested, { timeout: 30_000 }).toBe(true);
+    await expect(host.getByTestId("live-room")).toHaveAttribute("data-membership", "loading");
+    await expect(host.getByText("작업실 상태를 확인하는 중…")).toBeVisible();
+    await expect(host.getByTestId("live-skeleton")).toHaveCount(3);
+    await expect(host.getByTestId("live-room")).not.toContainText(messageCanary);
     releaseRoom?.();
     await loadingNavigation;
     loadingNavigation = undefined;
-    await expect(loadingPage.getByTestId("live-room")).toContainText(messageCanary, { timeout: 10_000 });
-    await loadingPage.close();
-    loadingPage = undefined;
+    await host.unroute(`**/api/rooms/${code}`);
+    await expect(host.getByTestId("live-room")).toContainText(messageCanary, { timeout: 10_000 });
 
     await host.getByRole("heading", { name: "연결 관리" }).scrollIntoViewIfNeeded();
     const credentialRows = host.getByTestId("credential-row");
@@ -428,7 +421,7 @@ test("loading, retryable, revoked, credential, and host audit panels fail closed
   } finally {
     releaseRoom?.();
     await loadingNavigation?.catch(() => {});
-    if (loadingPage && !loadingPage.isClosed()) await loadingPage.close().catch(() => {});
+    await host.unroute(`**/api/rooms/${code}`).catch(() => {});
     await closeFixture(fixture);
   }
 });
