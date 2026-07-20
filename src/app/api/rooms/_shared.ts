@@ -72,6 +72,7 @@ export function caught(error:unknown){
   if(message==="CLAIM_COMMAND_MISMATCH")return fail("Run claim identity does not match",409,"CLAIM_COMMAND_MISMATCH");
   if(message==="LEASE_EXPIRED")return fail("Run lease has expired",409,"LEASE_EXPIRED");
   if(message==="RECOVERY_LIMIT")return fail("Run authority recovery limit reached",409,"RECOVERY_LIMIT");
+  if(message==="BUDGET_EXHAUSTED")return fail("Run causal budget is exhausted",409,"BUDGET_EXHAUSTED");
   if(message==="INVALID_DEPENDENCY")return fail("Invalid task dependency",400,"INVALID_DEPENDENCY");
   if(["INVALID_INPUT","INVALID_JSON","INVALID_MEMBER","INVALID_FILENAME","INVALID_PATH","INVALID_ARTIFACT","INVALID_CREDENTIAL","INVALID_COMMAND_ID"].includes(message))return fail("Invalid input",400);
   return fail("Request failed",500);

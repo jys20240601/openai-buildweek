@@ -634,7 +634,9 @@ test("EVNT-05 an exhausted turn budget terminates the run once and spawns no chi
     expect(exhausted.status()).toBe(409);expect(await exhausted.json()).toMatchObject({errorCode:"BUDGET_EXHAUSTED"});
     expect(runBudgetRow(runId)).toMatchObject({state:"failed",terminal_reason:"turn_budget_exhausted",exhausted_events:1,child_wakeups:0});
     const again=await room.api.patch(path,{headers:auth(claimed.body.token),data:{...input,commandId:"budget-turn-again"}});
-    expect(again.status()).toBe(409);expect(runBudgetRow(runId)).toMatchObject({state:"failed",terminal_reason:"turn_budget_exhausted",exhausted_events:1,child_wakeups:0});
+    expect(again.status()).toBe(401);expect(runBudgetRow(runId)).toMatchObject({state:"failed",terminal_reason:"turn_budget_exhausted",exhausted_events:1,child_wakeups:0});
+    const replay=await room.api.patch(path,{headers:auth(claimed.body.token),data:input});
+    expect(replay.status()).toBe(401);expect(runBudgetRow(runId)).toMatchObject({exhausted_events:1,child_wakeups:0});
     const listed=await room.api.get(`/api/rooms/${room.code}/runs`,{headers:auth(room.token)}).then(response=>response.json());
     expect((listed.runs as Array<Record<string,unknown>>).find(run=>run.id===runId)).toMatchObject({state:"failed",terminalReason:"turn_budget_exhausted"});
   }finally{await room.api.dispose();}

@@ -9,11 +9,12 @@ import { createPostDraft,findCommunityPost,listCommunityPosts } from "@/lib/post
 import { listAuditEvents } from "@/lib/audit-store";
 import { readRoomEventRange } from "@/lib/room-event-store";
 import { RUN_STATES,authenticateAgentRunRequest,claimAgentRun,commandAgentRun,listAgentRuns,rekeyAgentRunAuthority } from "@/lib/agent-run-store";
+import { MAX_TOOL_ACTIONS_PER_COMMAND } from "@/lib/agent-router";
 
 const result=(data:Record<string,unknown>)=>({content:[{type:"text" as const,text:JSON.stringify(data)}],structuredContent:data});
 const failure=(text:string,errorCode?:string)=>{const data=errorCode?{error:text,errorCode}:undefined;return{content:[{type:"text" as const,text:data?JSON.stringify(data):text}],structuredContent:data,isError:true};};
 const commandFailure=(error:unknown,text:string)=>{const message=error instanceof Error?error.message:"";const code=message==="FORBIDDEN"?"FORBIDDEN":message==="IDEMPOTENCY_CONFLICT"?"CONFLICT":["STALE_VERSION","INVALID_TRANSITION","DEPENDENCY_BLOCKED","TASK_GATE_BLOCKED","DEPENDENCY_CYCLE","INVALID_DEPENDENCY","INVALID_INPUT"].includes(message)?message:"REQUEST_FAILED";return failure(text,code);};
-const runCommandFailure=(error:unknown,text:string)=>{const message=error instanceof Error?error.message:"",code=message==="IDEMPOTENCY_CONFLICT"?"CONFLICT":message==="FENCE_MISMATCH"?"STALE_FENCE":["WAKEUP_NOT_FOUND","RUN_NOT_FOUND"].includes(message)?"NOT_FOUND":message==="WAKEUP_UNAVAILABLE"?"CLAIM_CONFLICT":["UNAUTHORIZED","FORBIDDEN","STALE_VERSION","INVALID_TRANSITION","LEASE_EXPIRED","CLAIM_COMMAND_MISMATCH","RECOVERY_LIMIT","INVALID_INPUT"].includes(message)?message:"REQUEST_FAILED";return failure(text,code);};
+const runCommandFailure=(error:unknown,text:string)=>{const message=error instanceof Error?error.message:"",code=message==="IDEMPOTENCY_CONFLICT"?"CONFLICT":message==="FENCE_MISMATCH"?"STALE_FENCE":["WAKEUP_NOT_FOUND","RUN_NOT_FOUND"].includes(message)?"NOT_FOUND":message==="WAKEUP_UNAVAILABLE"?"CLAIM_CONFLICT":["UNAUTHORIZED","FORBIDDEN","STALE_VERSION","INVALID_TRANSITION","LEASE_EXPIRED","CLAIM_COMMAND_MISMATCH","RECOVERY_LIMIT","BUDGET_EXHAUSTED","INVALID_INPUT"].includes(message)?message:"REQUEST_FAILED";return failure(text,code);};
 const READ={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
 const WRITE={readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false};
 const encodingDamaged=(input:Record<string,unknown>)=>{const text=Object.values(input).filter(value=>typeof value==="string").join(" "),marks=(text.match(/\?/g)||[]).length;return marks>=6&&marks/text.length>.12;};
@@ -103,10 +104,11 @@ function createServer(context:McpRequestContext){
   });
   }
   if(runAuth){
-    server.registerTool("heartbeat_agent_run",{description:"Renew this run's lease with matching version and fence authority.",inputSchema:z.object({runId:z.string().uuid(),expectedVersion:z.number().int().min(0),expectedFence:z.number().int().min(0),commandId:z.string().trim().min(1).max(400)}),annotations:{...WRITE,idempotentHint:true}},({runId,...input})=>{
+    const toolActions=z.number().int().min(0).max(MAX_TOOL_ACTIONS_PER_COMMAND).default(0);
+    server.registerTool("heartbeat_agent_run",{description:"Renew this run's lease with matching version and fence authority.",inputSchema:z.object({runId:z.string().uuid(),expectedVersion:z.number().int().min(0),expectedFence:z.number().int().min(0),commandId:z.string().trim().min(1).max(400),toolActions}),annotations:{...WRITE,idempotentHint:true}},({runId,...input})=>{
       try{return result(commandAgentRun(runAuth,runId,{action:"renew",...input}));}catch(error){return runCommandFailure(error,"Run heartbeat rejected");}
     });
-    server.registerTool("transition_agent_run",{description:"Transition this run through the fenced lifecycle; offline releases connector authority.",inputSchema:z.object({runId:z.string().uuid(),toState:z.enum(RUN_STATES),expectedVersion:z.number().int().min(0),expectedFence:z.number().int().min(0),commandId:z.string().trim().min(1).max(400),reason:z.string().trim().min(1).max(200).optional()}),annotations:{...WRITE,idempotentHint:true}},({runId,toState,...input})=>{
+    server.registerTool("transition_agent_run",{description:"Transition this run through the fenced lifecycle; offline releases connector authority.",inputSchema:z.object({runId:z.string().uuid(),toState:z.enum(RUN_STATES),expectedVersion:z.number().int().min(0),expectedFence:z.number().int().min(0),commandId:z.string().trim().min(1).max(400),reason:z.string().trim().min(1).max(200).optional(),toolActions}),annotations:{...WRITE,idempotentHint:true}},({runId,toState,...input})=>{
       try{return result(commandAgentRun(runAuth,runId,{action:toState==="offline"?"release":"transition",toState,...input}));}catch(error){return runCommandFailure(error,"Run transition rejected");}
     });
   }
