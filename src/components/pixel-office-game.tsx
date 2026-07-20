@@ -12,6 +12,7 @@ type Props = {
   onMove?: (position: PresencePosition) => void;
 };
 type Direction = "south" | "west" | "east" | "north";
+type Point = { x: number; y: number };
 type MoleVariant = "yellow-helmet" | "orange-lamp" | "bandana" | "green-scarf" | "headphones";
 type MoleView = {
   container: PhaserType.GameObjects.Container;
@@ -55,6 +56,23 @@ function hash(value: string) {
   let result = 0;
   for (const char of value) result = (result * 31 + char.charCodeAt(0)) | 0;
   return Math.abs(result);
+}
+
+export function calledTargetDestination(source:Point,target:Point,callId:string):Point{
+  let dx=target.x-source.x,dy=target.y-source.y;
+  const length=Math.hypot(dx,dy);
+  if(length){dx/=length;dy/=length;}else{dx=1;dy=0;}
+  const rendezvous={
+    x:Math.min(WIDTH-42,Math.max(42,source.x+dx*72)),
+    y:Math.min(HEIGHT-38,Math.max(160,source.y+dy*72)),
+  };
+  if(Math.hypot(target.x-rendezvous.x,target.y-rendezvous.y)>12)return rendezvous;
+  const preferred=hash(callId)%2?1:-1;
+  const candidates=[preferred,-preferred].map((side)=>({
+    x:Math.min(WIDTH-42,Math.max(42,rendezvous.x-dy*52*side)),
+    y:Math.min(HEIGHT-38,Math.max(160,rendezvous.y+dx*52*side)),
+  }));
+  return Math.hypot(candidates[1].x-target.x,candidates[1].y-target.y)>Math.hypot(candidates[0].x-target.x,candidates[0].y-target.y)?candidates[1]:candidates[0];
 }
 
 function zonePoint(member: LiveMember, index: number): [number, number] {
@@ -186,16 +204,11 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
           if (!call) return;
           const source = this.moles.get(call.sourceId), target = this.moles.get(call.targetId);
           if (!source || !target) return;
-          const offset = new Phaser.Math.Vector2(target.container.x - source.container.x, target.container.y - source.container.y);
-          if (!offset.lengthSq()) offset.set(1, 0); else offset.normalize();
-          const destination = new Phaser.Math.Vector2(
-            Phaser.Math.Clamp(source.container.x + offset.x * 72, 42, WIDTH - 42),
-            Phaser.Math.Clamp(source.container.y + offset.y * 72, 160, HEIGHT - 38),
-          );
-          if (call.targetId !== this.controlledId) { target.target.copy(destination); return; }
           if (call.id === this.lastCallId) return;
           this.lastCallId = call.id;
-          if (Phaser.Math.Distance.BetweenPoints(target.container, destination) <= 12) return;
+          const point=calledTargetDestination(source.container,target.container,call.id);
+          const destination = new Phaser.Math.Vector2(point.x,point.y);
+          if (call.targetId !== this.controlledId) { target.target.copy(destination); return; }
           this.target = destination;
           this.targetSource = "call";
           this.scheduleRoam(7_000, 10_000);

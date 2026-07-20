@@ -1,5 +1,18 @@
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
+import { calledTargetDestination } from "../src/components/pixel-office-game";
+
+test("a called target visibly sidesteps when already at the rendezvous point", () => {
+  const source = { x: 200, y: 300 }, target = { x: 272, y: 300 };
+  const first = calledTargetDestination(source,target,"call-near-rendezvous");
+  const replay = calledTargetDestination(source,target,"call-near-rendezvous");
+  expect(Math.hypot(first.x-target.x,first.y-target.y)).toBeGreaterThanOrEqual(40);
+  expect(first).toEqual(replay);
+  expect(first.x).toBeGreaterThanOrEqual(42);
+  expect(first.x).toBeLessThanOrEqual(1238);
+  expect(first.y).toBeGreaterThanOrEqual(160);
+  expect(first.y).toBeLessThanOrEqual(682);
+});
 
 test("두 컴퓨터가 명령과 작업물을 중앙 방에서 공유한다", async ({ browser }, testInfo) => {
   test.setTimeout(80_000);
