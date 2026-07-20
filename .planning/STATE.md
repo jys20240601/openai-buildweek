@@ -5,10 +5,10 @@ milestone_name: milestone
 current_phase: 2
 current_phase_name: Durable Event, Replay, and Trigger Engine
 status: executing
-stopped_at: Completed 02-03-PLAN.md
-last_updated: "2026-07-20T15:03:09.674Z"
+stopped_at: Completed 02-04-PLAN.md
+last_updated: "2026-07-20T15:05:16.729Z"
 last_activity: 2026-07-20
-last_activity_desc: Retry-safe membership and credential governance completed
+last_activity_desc: REST MCP message and explicit heartbeat parity completed
 progress:
   total_phases: 6
   completed_phases: 1
@@ -28,9 +28,9 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 ## Current Position
 
 Phase: 2 — Durable Event, Replay, and Trigger Engine
-Plan: 3 of 12 complete
-Status: Executing — ready for Plan 04
-Last activity: 2026-07-20 — Retry-safe membership and credential governance completed
+Plan: 4 of 12 complete
+Status: Executing — ready for Plan 05
+Last activity: 2026-07-20 — REST MCP message and explicit heartbeat parity completed
 
 Progress: [█████░░░░░] 50%
 
@@ -68,6 +68,7 @@ Progress: [█████░░░░░] 50%
 | Phase 2 P1 | 55min | 3 tasks | 10 files |
 | Phase 2 P2 | 20min | 3 tasks | 7 files |
 | Phase 2 P3 | 18min | 3 tasks | 7 files |
+| Phase 2 P4 | 12min | 2 tasks | 4 files |
 
 ## Accumulated Context
 
