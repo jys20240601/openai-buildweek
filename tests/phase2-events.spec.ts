@@ -47,6 +47,24 @@ test("EVNT-04 account and room receipt scopes cannot collide before room creatio
   }finally{if(database.isTransaction)database.exec("ROLLBACK");database.close();}
 });
 
+test("EVNT-04 room create and join retry preserve account-scoped identities",async()=>{
+  const host=await client(),member=await client(),other=await client(),commandId="bootstrap-same";
+  try{
+    await login(host,`create-${Date.now().toString(36)}`);await login(member,`join-${Date.now().toString(36)}`);await login(other,`other-${Date.now().toString(36)}`);
+    const input={title:"NFC Room é",hostName:"Bootstrap Host",commandId};
+    const first=await host.post("/api/rooms",{data:input});expect(first.status()).toBe(201);const created=await first.json();
+    const replay=await host.post("/api/rooms",{data:{...input,title:"NFC Room e\u0301"}});expect(replay.status()).toBe(200);const replayed=await replay.json();
+    expect(replayed.room.code).toBe(created.room.code);expect(replayed.member.id).toBe(created.member.id);expect(replayed.receipt.id).toBe(created.receipt.id);expect(replayed.token).toBeUndefined();
+    expect((await host.post("/api/rooms",{data:{...input,title:"Changed"}})).status()).toBe(409);
+    const crossAccount=await other.post("/api/rooms",{data:{...input,hostName:"Other Host"}});expect(crossAccount.status()).toBe(201);expect((await crossAccount.json()).room.code).not.toBe(created.room.code);
+    const joinInput={displayName:"Join Member",agentLabel:"Codex",commandId:"join-retry"};
+    const joined=await member.post(`/api/rooms/${created.room.code}/join`,{data:joinInput});expect(joined.status()).toBe(201);const joinedBody=await joined.json();
+    const joinReplay=await member.post(`/api/rooms/${created.room.code}/join`,{data:joinInput});expect(joinReplay.status()).toBe(200);const joinReplayed=await joinReplay.json();
+    expect(joinReplayed.member.id).toBe(joinedBody.member.id);expect(joinReplayed.receipt.id).toBe(joinedBody.receipt.id);expect(joinReplayed.token).toBeUndefined();
+    expect((await member.post(`/api/rooms/${created.room.code}/join`,{data:{...joinInput,agentLabel:"Claude"}})).status()).toBe(409);
+  }finally{await Promise.all([host.dispose(),member.dispose(),other.dispose()]);}
+});
+
 test("EVNT-01 events serialize parallel mutations and REST MCP envelopes agree",async()=>{
   const room=await fixture("order");
   try{
@@ -131,6 +149,20 @@ test("EVNT-04 one-time credential receipt supports explicit single-authority rep
     const replaced=await replacement.json();expect(replaced.credentialId).not.toBe(issued.credentialId);
     expect((await room.api.get(`/api/rooms/${room.code}`,{headers:auth(issued.token)})).status()).toBe(401);
     expect((await room.api.get(`/api/rooms/${room.code}`,{headers:auth(replaced.token)})).status()).toBe(200);
+  }finally{await room.api.dispose();}
+});
+
+test("EVNT-04 launch exchange lost response replays metadata and recovery keeps one authority",async()=>{
+  const room=await fixture("launch-exchange");
+  try{
+    const launch=await room.api.post(`/api/rooms/${room.code}/agent-launch`,{headers:auth(room.token),data:{commandId:"launch-issue"}});expect(launch.status()).toBe(201);const launched=await launch.json();
+    const first=await room.api.post("/api/agent-launch/exchange",{data:{launchCode:launched.launchCode,commandId:"exchange-once"}});expect(first).toBeOK();const issued=await first.json();expect(issued.token).toBeTruthy();
+    const replay=await room.api.post("/api/agent-launch/exchange",{data:{launchCode:launched.launchCode,commandId:"exchange-once"}});expect(replay).toBeOK();const replayed=await replay.json();expect(replayed.credentialId).toBe(issued.credentialId);expect(replayed.token).toBeUndefined();
+    const recovery=await room.api.post("/api/agent-launch/exchange",{data:{launchCode:launched.launchCode,commandId:"exchange-recovery",recoverCredentialId:issued.credentialId}});expect(recovery).toBeOK();const recovered=await recovery.json();expect(recovered.token).toBeTruthy();
+    expect((await room.api.get(`/api/rooms/${room.code}`,{headers:auth(issued.token)})).status()).toBe(401);expect((await room.api.get(`/api/rooms/${room.code}`,{headers:auth(recovered.token)})).status()).toBe(200);
+    const recoveryReplay=await room.api.post("/api/agent-launch/exchange",{data:{launchCode:launched.launchCode,commandId:"exchange-recovery",recoverCredentialId:issued.credentialId}});expect(recoveryReplay).toBeOK();expect((await recoveryReplay.json()).credentialId).toBe(recovered.credentialId);
+    const listed=await room.api.get(`/api/rooms/${room.code}/credentials`,{headers:auth(room.token)});expect(listed).toBeOK();
+    const active=(await listed.json()).credentials.filter((item:{credentialClass:string;revokedAt:string|null})=>item.credentialClass==="room-agent"&&!item.revokedAt);expect(active).toHaveLength(1);
   }finally{await room.api.dispose();}
 });
 
