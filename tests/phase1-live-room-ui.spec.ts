@@ -454,6 +454,28 @@ test("a mention call pauses while chat has focus and resumes after blur", async 
   }
 });
 
+test("runtime reduced-motion changes stop active Phaser traversal", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const fixture = await uiFixture(browser, String(testInfo.project.use.baseURL), "runtime-motion");
+  const { host, member, memberName } = fixture;
+  try {
+    await host.getByTestId("join-requests").filter({ hasText: memberName }).getByRole("button", { name: "승인" }).click();
+    await expect(member.getByTestId("live-room")).toHaveAttribute("data-membership", "active", { timeout: 10_000 });
+    const game = member.getByTestId("pixel-office-game");
+    await game.focus();
+    await member.keyboard.down("d");
+    await expect.poll(async () => Number(await game.getAttribute("data-player-x"))).toBeGreaterThan(0.5);
+    await member.emulateMedia({ reducedMotion: "reduce" });
+    await expect(game).toHaveAttribute("data-reduced-motion", "true");
+    const stopped = await game.evaluate((element) => [element.getAttribute("data-player-x"), element.getAttribute("data-player-y")]);
+    await member.waitForTimeout(500);
+    expect(await game.evaluate((element) => [element.getAttribute("data-player-x"), element.getAttribute("data-player-y")])).toEqual(stopped);
+    await member.keyboard.up("d");
+  } finally {
+    await closeFixture(fixture);
+  }
+});
+
 test("MCP AI speech requires a concise informal model-prefixed mole register while REST and artifacts stay verbatim", async ({ browser }, testInfo) => {
   const baseURL = String(testInfo.project.use.baseURL);
   const context = await browser.newContext({ baseURL });

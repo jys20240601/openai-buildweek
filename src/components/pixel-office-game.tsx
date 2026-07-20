@@ -27,7 +27,10 @@ type MoleView = {
   direction: Direction;
   moving: boolean;
 };
-type Bridge = { syncMembers: (members: LiveMember[], controlledId: string, call?: CharacterCall, speech?: CharacterSpeech) => void };
+type Bridge = {
+  syncMembers: (members: LiveMember[], controlledId: string, call?: CharacterCall, speech?: CharacterSpeech) => void;
+  setReducedMotion: (reduced: boolean) => void;
+};
 
 const WIDTH = 1280;
 const HEIGHT = 720;
@@ -123,7 +126,7 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const sync = () => { reducedMotionRef.current = media.matches; setReducedMotion(media.matches); };
+    const sync = () => { reducedMotionRef.current = media.matches; setReducedMotion(media.matches); bridgeRef.current?.setReducedMotion(media.matches); };
     sync();
     media.addEventListener("change", sync);
     return () => media.removeEventListener("change", sync);
@@ -167,9 +170,11 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
             this.target = new Phaser.Math.Vector2(Phaser.Math.Clamp(point.x, 42, WIDTH - 42), Phaser.Math.Clamp(point.y, 160, HEIGHT - 38));
             this.targetSource = "pointer";
             this.scheduleRoam(5_000, 8_000);
+            if(reducedMotionRef.current)this.setReducedMotion(true);
             mountRef.current?.focus();
           });
           this.syncMembers(membersRef.current, controlledRef.current, callRef.current, speechRef.current);
+          this.setReducedMotion(reducedMotionRef.current);
           this.scheduleRoam();
           bridgeRef.current = this;
         }
@@ -189,6 +194,20 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
           mole.image.setY(0);
           if (reducedMotionRef.current) return;
           this.tweens.add({ targets: mole.image, y: moving ? -5 : -2, duration: moving ? 140 : 700, yoyo: true, repeat: -1, ease: "Linear" });
+        }
+
+        setReducedMotion(reduced: boolean) {
+          for(const [id,mole] of this.moles){
+            this.tweens.killTweensOf(mole.image);mole.image.setY(0);mole.moving=false;
+            if(!reduced)continue;
+            const destination=id===this.controlledId?this.target:mole.target;
+            if(destination){mole.container.setPosition(destination.x,destination.y);mole.container.setDepth(destination.y+10);}
+          }
+          if(reduced){
+            const controlled=this.moles.get(this.controlledId);
+            this.target=undefined;this.targetSource=undefined;this.movingLastFrame=false;
+            if(controlled)this.publishPosition(controlled);
+          }
         }
 
         private publishPosition(mole: MoleView) {
@@ -224,6 +243,7 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
           this.target = destination;
           this.targetSource = "call";
           this.scheduleRoam(7_000, 10_000);
+          if(reducedMotionRef.current)this.setReducedMotion(true);
         }
 
         private receiveSpeech(speech?: CharacterSpeech) {
@@ -269,6 +289,7 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
           });
           this.receiveCall(call);
           this.receiveSpeech(speech);
+          if(reducedMotionRef.current)this.setReducedMotion(true);
         }
 
         update(_time: number, delta: number) {
@@ -291,6 +312,10 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
           if (isTyping) {
             if (this.movingLastFrame) this.publishPosition(mole);
             this.movingLastFrame = false; this.animate(mole, false); return;
+          }
+          if(reducedMotionRef.current){
+            if(this.movingLastFrame)this.publishPosition(mole);
+            this.movingLastFrame=false;this.animate(mole,false);return;
           }
           const left = !isTyping && !!(this.cursor?.left.isDown || this.wasd?.A.isDown);
           const right = !isTyping && !!(this.cursor?.right.isDown || this.wasd?.D.isDown);
