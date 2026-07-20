@@ -208,6 +208,57 @@ test("membership, protected state, legal task actions, stale recovery, and focus
   }
 });
 
+test("rendered task controls collect real reasons for change request, rejection, and cancellation", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const fixture = await uiFixture(browser, String(testInfo.project.use.baseURL), "task-reasons");
+  const { host, member, memberName } = fixture;
+  try {
+    const request = host.getByTestId("join-requests").filter({ hasText: memberName });
+    await request.getByRole("button", { name: "승인" }).click();
+    await expect(member.getByTestId("live-room")).toHaveAttribute("data-membership", "active", { timeout: 10_000 });
+
+    await host.getByLabel("작업 담당자").selectOption({ label: memberName });
+    await host.getByLabel("작업 제목").fill("전환 사유 검증");
+    await host.getByLabel("완료 기준").fill("사람이 실제 사유를 기록한다.");
+    await host.getByRole("button", { name: "작업 만들기" }).click();
+    const memberTask = member.getByTestId("task-card").filter({ hasText: "전환 사유 검증" });
+    await expect(memberTask).toBeVisible({ timeout: 10_000 });
+    await memberTask.getByRole("button", { name: "작업 시작" }).click();
+    await expect(memberTask).toContainText("in_progress", { timeout: 10_000 });
+
+    const memberArtifacts = member.getByTestId("artifact-panel");
+    await memberArtifacts.getByLabel("연결 작업").selectOption({ label: "전환 사유 검증" });
+    await memberArtifacts.getByLabel("텍스트 작업물").fill("검토 가능한 근거");
+    await memberArtifacts.getByRole("button", { name: "작업물 제출" }).click();
+    await expect(memberArtifacts.getByTestId("artifact-row")).toHaveCount(1, { timeout: 10_000 });
+    await memberTask.getByRole("button", { name: "검토 요청" }).click();
+
+    const hostTask = host.getByTestId("task-card").filter({ hasText: "전환 사유 검증" });
+    await expect(hostTask).toContainText("submitted", { timeout: 10_000 });
+    await hostTask.getByLabel("전환 사유 검증 전환 사유").fill("검증 근거를 한 항목 더 보강해 줘");
+    await hostTask.getByRole("button", { name: "수정 요청" }).click();
+    await expect(hostTask).toContainText("in_progress", { timeout: 10_000 });
+    await expect(memberTask).toContainText("in_progress", { timeout: 10_000 });
+    await memberTask.getByRole("button", { name: "검토 요청" }).click();
+    await expect(hostTask).toContainText("submitted", { timeout: 10_000 });
+    await hostTask.getByLabel("전환 사유 검증 전환 사유").fill("완료 기준을 충족하지 못함");
+    await hostTask.getByRole("button", { name: "작업 반려" }).click();
+    await expect(hostTask).toContainText("종료 사유: 완료 기준을 충족하지 못함", { timeout: 10_000 });
+
+    await host.getByLabel("작업 담당자").selectOption({ label: memberName });
+    await host.getByLabel("작업 제목").fill("취소 사유 검증");
+    await host.getByLabel("완료 기준").fill("취소 사유를 보존한다.");
+    await host.getByRole("button", { name: "작업 만들기" }).click();
+    const cancelledTask = host.getByTestId("task-card").filter({ hasText: "취소 사유 검증" });
+    await expect(cancelledTask).toBeVisible({ timeout: 10_000 });
+    await cancelledTask.getByLabel("취소 사유 검증 전환 사유").fill("중복 작업이라 종료함");
+    await cancelledTask.getByRole("button", { name: "작업 취소" }).click();
+    await expect(cancelledTask).toContainText("종료 사유: 중복 작업이라 종료함", { timeout: 10_000 });
+  } finally {
+    await closeFixture(fixture);
+  }
+});
+
 test("loading, retryable, revoked, credential, and host audit panels fail closed without leaking protected bodies", async ({ browser }, testInfo) => {
   test.setTimeout(120_000);
   const fixture = await uiFixture(browser, String(testInfo.project.use.baseURL), "security-ui");

@@ -71,7 +71,7 @@ const TASK_ACTION_LABEL: Record<TaskState, string> = {
   in_progress: "작업 시작",
   submitted: "검토 요청",
   approved: "작업 승인",
-  rejected: "수정 요청",
+  rejected: "작업 반려",
   cancelled: "작업 취소",
 };
 const GATE_LABEL: Record<string, string> = {
@@ -116,6 +116,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const [artifactFile, setArtifactFile] = useState<File | null>(null);
   const [artifactText, setArtifactText] = useState("");
   const [artifactReviewNotes, setArtifactReviewNotes] = useState<Record<string, string>>({});
+  const [taskReasons, setTaskReasons] = useState<Record<string, string>>({});
   const [selectedModels,setSelectedModels] = useState(["Codex"]);
   const syncing = useRef(false);
   const roomRef = useRef<Room | null>(null);
@@ -351,11 +352,15 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
 
   async function transitionRoomTask(task:Task,toState:TaskState){
     if(!room)return;
+    const reasonRequired=toState==="cancelled"||toState==="rejected"||task.status==="submitted"&&toState==="in_progress";
+    const reason=taskReasons[task.id]?.trim();
+    if(reasonRequired&&!reason){setError("수정 요청, 반려, 취소에는 실제 사유를 입력하세요.");return;}
     const action=`task:${task.id}:${toState}`;setPendingAction(action);setError("");setNotice("");
     try{
       await json(await request(`/api/rooms/${room.code}/tasks/${task.id}`,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({
-        toState,expectedVersion:task.version,commandId:clientId(),reason:["cancelled","rejected"].includes(toState)?"호스트가 현재 상태를 확인하고 전환했어.":undefined,
+        toState,expectedVersion:task.version,commandId:clientId(),reason,
       })}));
+      if(reasonRequired)setTaskReasons((current)=>({...current,[task.id]:""}));
       await sync();
     }catch(cause){
       if(cause instanceof ApiError&&cause.errorCode==="STALE_VERSION"){
@@ -505,7 +510,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
       <aside className="live-side">
         <article className="live-card"><h3>🐾 접속 두더지 <span>{members.length}</span></h3><ul className="live-roster" data-testid="live-roster">{members.map((member) => <li key={member.id} data-testid="member-row"><img src={moleAvatar(member)} alt="" /><div><b>{member.displayName}{member.id === me?.id ? " (나)" : ""}</b><small>{member.agentLabel || "AI"}{member.role === "host" ? " · 방장" : ""}</small></div><em className={member.online === false ? "away" : ""}>{member.online === false ? "자리 비움" : member.agentState === "working" ? "작업 중" : "온라인"}</em>{isHost&&member.role!=="host"&&<button className="member-remove" disabled={pendingAction===`member:${member.id}`} onClick={()=>setRemoveTarget(member)}>내보내기</button>}</li>)}</ul></article>
         <article className="live-card live-projection"><h3>완료 상태 <span>{room.projection?.progress??0}%</span></h3><progress max={100} value={room.projection?.progress??0}/><p>{room.projection?.completionState??"incomplete"}</p><ul>{(room.projection?.unmetGates??[]).map((gate)=><li key={gate}>{GATE_LABEL[gate]??gate}</li>)}</ul></article>
-        <article className="live-card"><h3>📋 작업 퀘스트 <span>{room.tasks?.length??0}</span></h3>{isHost&&<form className="live-task-form" onSubmit={createRoomTask}><label>작업 담당자<select name="ownerMemberId" aria-label="작업 담당자" required defaultValue=""><option value="" disabled>승인된 참여자 선택</option>{members.map((member)=><option value={member.id} key={member.id}>{member.displayName}</option>)}</select></label><label>작업 제목<input name="title" aria-label="작업 제목" required maxLength={160}/></label><label>완료 기준<textarea name="acceptanceCriteria" aria-label="완료 기준" required maxLength={4000}/></label><button disabled={pendingAction==="task:create"}>{pendingAction==="task:create"?"처리 중…":"작업 만들기"}</button></form>}<ul className="live-tasks">{(room.tasks ?? []).map((task) => <li key={task.id} data-testid="task-card"><div><b>{task.title}</b><span>담당자: {memberNames[task.ownerMemberId]||"없음"}</span><span>{task.acceptanceCriteria}</span><span>{task.dependencyIds.length?`의존 작업 ${task.dependencyIds.map((id)=>room.tasks.find((item)=>item.id===id)?.title||id).join(", ")}`:"의존 작업 없음"}</span><span>{task.status} · 버전 {task.version}</span>{task.terminalReason&&<span>종료 사유: {task.terminalReason}</span>}</div><div className="task-actions">{task.allowedActions.map((action)=><button key={action} disabled={pendingAction===`task:${task.id}:${action}`} onClick={()=>void transitionRoomTask(task,action)}>{TASK_ACTION_LABEL[action]}</button>)}</div></li>)}</ul>{!(room.tasks ?? []).length && <div className="live-empty"><strong>아직 배정된 작업이 없어요</strong><p>호스트가 작업을 만들면 이곳에 바로 나타납니다.</p></div>}</article>
+        <article className="live-card"><h3>📋 작업 퀘스트 <span>{room.tasks?.length??0}</span></h3>{isHost&&<form className="live-task-form" onSubmit={createRoomTask}><label>작업 담당자<select name="ownerMemberId" aria-label="작업 담당자" required defaultValue=""><option value="" disabled>승인된 참여자 선택</option>{members.map((member)=><option value={member.id} key={member.id}>{member.displayName}</option>)}</select></label><label>작업 제목<input name="title" aria-label="작업 제목" required maxLength={160}/></label><label>완료 기준<textarea name="acceptanceCriteria" aria-label="완료 기준" required maxLength={4000}/></label><button disabled={pendingAction==="task:create"}>{pendingAction==="task:create"?"처리 중…":"작업 만들기"}</button></form>}<ul className="live-tasks">{(room.tasks ?? []).map((task) => <li key={task.id} data-testid="task-card"><div><b>{task.title}</b><span>담당자: {memberNames[task.ownerMemberId]||"없음"}</span><span>{task.acceptanceCriteria}</span><span>{task.dependencyIds.length?`의존 작업 ${task.dependencyIds.map((id)=>room.tasks.find((item)=>item.id===id)?.title||id).join(", ")}`:"의존 작업 없음"}</span><span>{task.status} · 버전 {task.version}</span>{task.terminalReason&&<span>종료 사유: {task.terminalReason}</span>}{task.allowedActions.some((action)=>action==="cancelled"||action==="rejected"||task.status==="submitted"&&action==="in_progress")&&<label>전환 사유<input aria-label={`${task.title} 전환 사유`} maxLength={2000} value={taskReasons[task.id]??""} onChange={(event)=>setTaskReasons((current)=>({...current,[task.id]:event.target.value}))}/></label>}</div><div className="task-actions">{task.allowedActions.map((action)=><button key={action} disabled={pendingAction===`task:${task.id}:${action}`} onClick={()=>void transitionRoomTask(task,action)}>{task.status==="submitted"&&action==="in_progress"?"수정 요청":TASK_ACTION_LABEL[action]}</button>)}</div></li>)}</ul>{!(room.tasks ?? []).length && <div className="live-empty"><strong>아직 배정된 작업이 없어요</strong><p>호스트가 작업을 만들면 이곳에 바로 나타납니다.</p></div>}</article>
       </aside>
     </div>
     <article className="live-card live-artifact-panel" data-testid="artifact-panel">
