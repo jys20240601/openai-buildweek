@@ -86,6 +86,21 @@ function view(row:Row):RoomEvent{
   };
 }
 
+export type RoomEventViewer={memberId:string;role:"host"|"member"};
+const RUN_DIAGNOSTIC_KEYS=new Set(["version","fenceGeneration","credentialEpoch","leaseExpiresAt"]);
+
+/**
+ * Run fence, version, credential epoch, lease deadline, and command identity are host and
+ * run-owner diagnostics. Ordinary members read the same ordered feed without them, matching the
+ * scoping listAgentRuns and the run-monitor UI already enforce.
+ */
+export function projectRoomEvent(event:RoomEvent,viewer?:RoomEventViewer):RoomEvent{
+  if(!viewer||viewer.role==="host"||!event.type.startsWith("agent.run.")||event.targetMemberId===viewer.memberId)return event;
+  const payload:Record<string,Scalar>={};
+  for(const [key,value] of Object.entries(event.payload))if(!RUN_DIAGNOSTIC_KEYS.has(key))payload[key]=value;
+  return {...event,commandId:null,payload};
+}
+
 export function appendRoomEvent(connection:DatabaseSync,input:AppendRoomEventInput){
   if(!connection.isTransaction)throw new Error("ROOM_EVENT_TRANSACTION_REQUIRED");
   if(!ROOM_EVENT_TYPES.includes(input.type)||!input.roomId||!input.targetType||!input.targetId)throw new Error("INVALID_EVENT");
@@ -104,16 +119,16 @@ export function appendRoomEvent(connection:DatabaseSync,input:AppendRoomEventInp
   return event;
 }
 
-export function listRoomEvents(roomId:string,input:{after?:number;limit?:number}={},connection:DatabaseSync=database()){
+export function listRoomEvents(roomId:string,input:{after?:number;limit?:number;viewer?:RoomEventViewer}={},connection:DatabaseSync=database()){
   const after=input.after??0,limit=input.limit??100;
   if(!Number.isSafeInteger(after)||after<0||!Number.isSafeInteger(limit)||limit<1||limit>200)throw new Error("INVALID_INPUT");
   const rows=connection.prepare("SELECT * FROM room_events WHERE room_id=? AND sequence>? ORDER BY sequence LIMIT ?").all(roomId,after,limit+1) as Row[];
   const latest=connection.prepare("SELECT event_sequence FROM rooms WHERE id=?").get(roomId) as Row|undefined;
-  return {kind:"events" as const,events:rows.slice(0,limit).map(view),latestSequence:Number(latest?.event_sequence||0),hasMore:rows.length>limit};
+  return {kind:"events" as const,events:rows.slice(0,limit).map((row)=>projectRoomEvent(view(row),input.viewer)),latestSequence:Number(latest?.event_sequence||0),hasMore:rows.length>limit};
 }
 
 export type RoomEventRepairReason="missing"|"invalid"|"ahead"|"gap";
-export function readRoomEventRange<T>(roomId:string,input:{after?:unknown;limit?:number},snapshot:()=>T,connection:DatabaseSync=database()){
+export function readRoomEventRange<T>(roomId:string,input:{after?:unknown;limit?:number;viewer?:RoomEventViewer},snapshot:()=>T,connection:DatabaseSync=database()){
   const ownsTransaction=!connection.isTransaction;if(ownsTransaction)connection.exec("BEGIN");
   try{
     const latest=Number((connection.prepare("SELECT event_sequence FROM rooms WHERE id=?").get(roomId) as Row|undefined)?.event_sequence||0),after=input.after,limit=input.limit??100;
@@ -124,7 +139,7 @@ export function readRoomEventRange<T>(roomId:string,input:{after?:unknown;limit?
     let events:RoomEvent[]=[],hasMore=false;
     if(!reason){
       const rows=connection.prepare("SELECT * FROM room_events WHERE room_id=? AND sequence>? ORDER BY sequence LIMIT ?").all(roomId,after as number,limit+1) as Row[];
-      events=rows.slice(0,limit).map(view);hasMore=rows.length>limit;
+      events=rows.slice(0,limit).map((row)=>projectRoomEvent(view(row),input.viewer));hasMore=rows.length>limit;
       if((after as number)<latest&&(
         !events.length||events.some((event,index)=>event.sequence!==(after as number)+index+1)
       ))reason="gap";

@@ -594,6 +594,29 @@ test("EVNT-02 T2-BCK-08 rejecting an artifact from a removed member commits with
   }finally{await Promise.all([room.api.dispose(),participant.api.dispose()]);}
 });
 
+test("EVNT-07 T2-BCK-09 run fence version and lease diagnostics of another member's run stay host and owner scoped",async()=>{
+  const room=await makeRoom("eventscope"),participant=await addMember(room,"eventscoped");
+  try{
+    const agent=await issueAgent(room.api,room.code,room.token,"event-scope-agent");
+    const claimed=await claimRun(room.api,room.code,room.memberId,agent.token,"event-scope");
+    const runId=claimed.body.run.id;
+    expect(await room.api.patch(`/api/rooms/${room.code}/runs/${runId}`,{headers:auth(claimed.body.token),data:{action:"transition",toState:"running",expectedVersion:1,expectedFence:1,commandId:"event-scope-start"}})).toBeOK();
+    type Event={type:string;targetId:string;commandId:string|null;payload:Record<string,unknown>};
+    const runEvents=async(token:string)=>((await range(room.api,room.code,token)).events as Event[]).filter(event=>event.type.startsWith("agent.run.")&&event.targetId===runId);
+    const hostView=await runEvents(room.token),memberView=await runEvents(participant.token);
+    expect(hostView.length).toBeGreaterThan(0);
+    expect(memberView.map(event=>event.type)).toEqual(hostView.map(event=>event.type));
+    expect(hostView.some(event=>event.payload.fenceGeneration!==undefined)).toBe(true);
+    expect(hostView.some(event=>event.commandId!==null)).toBe(true);
+    for(const event of memberView){
+      expect(event.commandId,event.type).toBeNull();
+      for(const field of ["version","fenceGeneration","credentialEpoch","leaseExpiresAt"])expect(event.payload,`${event.type}.${field}`).not.toHaveProperty(field);
+      expect(event.payload,event.type).toMatchObject({});
+    }
+    expect(JSON.stringify(memberView)).not.toContain("fenceGeneration");
+  }finally{await Promise.all([room.api.dispose(),participant.api.dispose()]);}
+});
+
 test("EVNT-02 T2-BCK-02 self chatter and injected target text never create a wakeup",async()=>{
   const room=await makeRoom("routing"),participant=await addMember(room,"routed");
   try{
