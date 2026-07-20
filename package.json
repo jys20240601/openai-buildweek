@@ -14,6 +14,7 @@
     "test:phase1-credentials-audit": "playwright test tests/phase1-credentials-audit.spec.ts --workers=1 --output=test-results/playwright-phase1-credentials-audit",
     "test:phase1-workflow": "playwright test tests/phase1-workflow-projection.spec.ts --workers=1 --output=test-results/playwright-phase1-workflow",
     "test:phase1-live-room-ui": "playwright test tests/phase1-live-room-ui.spec.ts --workers=1 --output=test-results/playwright-phase1-live-room-ui",
+    "test:phase1-cross-surface": "playwright test tests/phase1-cross-surface.spec.ts --workers=1 --output=test-results/playwright-phase1-cross-surface",
     "test:classroom": "playwright test tests/live-room.spec.ts",
     "inspect:site": "node scripts/inspect-site.cjs",
     "mcp:smoke": "node scripts/mcp-smoke.mjs",
