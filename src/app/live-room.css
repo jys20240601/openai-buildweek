@@ -33,3 +33,43 @@
   .credential-title{align-items:flex-start;flex-wrap:wrap}
   .credential-list dl,.audit-list dl{grid-template-columns:minmax(0,1fr)}
 }
+
+/* Phase 02 replay status and server-truth agent run monitor. */
+.live-replay{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px;border:1.5px solid #b9b6a8;border-left:4px solid #3E6F81;background:#fffef9;padding:8px 12px}
+.live-replay-copy{font:700 12px/1.35 "Galmuri9",ui-monospace,monospace;color:#1D2922}
+.live-replay small{color:#667169;font:400 12px/1.35 "Galmuri9",ui-monospace,monospace}
+.live-replay[data-connection=online]{border-left-color:#C8F169}
+.live-replay[data-connection=retrying]{border-left-color:#D3AA45}
+.live-replay .live-retry{margin:0 0 0 auto;min-height:44px;min-width:44px}
+.live-run-monitor{display:grid;gap:8px;min-width:0}
+.live-run-head{align-items:center;gap:8px}
+.live-run-head h3{margin:0;font-size:15px}
+.live-run-head span{color:#667169;font:400 12px/1.35 "Galmuri9",ui-monospace,monospace}
+.live-run-notice{margin:0;font-size:12px}
+.live-run-notice:not(:empty){border-left:4px solid #D3AA45;background:#fff5d8;padding:8px 12px;color:#604b13}
+.live-run-reload,.live-run-actions button{min-width:44px;min-height:44px;border:1.5px solid #183C2D;background:#fffef9;padding:8px 12px;font-weight:800}
+.live-run-actions button{background:#C8F169}
+.live-run-actions button:disabled{opacity:.5}
+.live-run-monitor button:focus,.live-run-monitor button:focus-visible{outline:3px solid #BCEB61;outline-offset:2px}
+.live-run-loading p{margin:0 0 8px;color:#667169;font-size:12px}
+.live-run-loading>div{display:grid;gap:8px}
+.live-run-loading [data-testid=run-skeleton]{display:block;height:44px;border:1px solid #c5c7bc;background:linear-gradient(90deg,#eceee5 0 45%,#f8f8f1 45% 55%,#eceee5 55%)}
+.live-run-list{max-height:520px;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;list-style:none;margin:0;padding:0}
+.live-run-row{display:grid;gap:8px;min-width:0;border-top:1px solid var(--line);padding:12px 0;transition:background-color 160ms linear}
+.live-run-row>div:first-child{display:grid;gap:4px;min-width:0}
+.live-run-row b,.live-run-row span,.live-run-row em{min-width:0;overflow-wrap:anywhere;font-size:12px;font-style:normal}
+.live-run-row em{justify-self:start;border:1.5px solid #183C2D;background:#F3F1E9;padding:4px 8px;font-weight:700}
+.live-run-row[data-state=running] em,.live-run-row[data-state=reviewing] em{background:#C8F169}
+.live-run-row[data-state=blocked] em,.live-run-row[data-state=claimed] em{background:#fff5d8;border-color:#D3AA45}
+.live-run-row[data-state=failed] em,.live-run-row[data-state=cancelled] em,.live-run-row[data-state=expired] em{border-color:#9D413B;background:#ffe5df;color:#762b25}
+.live-run-diagnostics{border:1px solid #d7d5c9;background:#f7f7ef;padding:8px}
+.live-run-diagnostics>summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font:700 12px "Galmuri9",ui-monospace,monospace}
+.live-run-diagnostics>summary:focus,.live-run-diagnostics>summary:focus-visible{outline:3px solid #BCEB61;outline-offset:2px}
+.live-run-diagnostic-values{display:grid;gap:4px;margin-top:8px}
+.live-run-diagnostic-values span{overflow-wrap:anywhere;font:400 12px/1.35 "Galmuri9",ui-monospace,monospace;color:#667169}
+.live-run-actions{display:flex;flex-wrap:wrap;gap:8px}
+.live-run-empty h4{margin:0 0 4px}
+.task-actions button{min-height:44px}
+@media(min-width:1180px){.live-game-grid{grid-template-columns:minmax(0,1fr) minmax(360px,420px)}}
+@media(max-width:760px){.live-run-row{grid-template-columns:minmax(0,1fr)}.live-run-actions button{flex:1}.live-replay .live-retry{margin-left:0}}
+@media(prefers-reduced-motion:reduce){.live-run-row{transition:none}}

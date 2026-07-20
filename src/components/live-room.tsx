@@ -5,6 +5,7 @@ import { clientId } from "@/lib/client-id";
 import { AuditPanel } from "@/components/audit-panel";
 import { CredentialPanel } from "@/components/credential-panel";
 import { useLocale } from "@/components/locale-provider";
+import type { MessageKey } from "@/lib/i18n";
 import type { CollaborationProjection } from "@/lib/collab-projection";
 
 export type AgentState = "idle" | "working" | "researching" | "meeting" | "error" | "done";
@@ -37,6 +38,24 @@ type Task = {
 type Artifact = { id: string; memberId?: string; authorName?: string; taskId?: string; fileName: string; mediaType?: string; byteSize?: number; status?: string; approved?: boolean; reviewStatus?: string; reviewNote?: string; version: number };
 type JoinRequest = { id: string; displayName: string; agentLabel: string; createdAt?: string };
 type Room = { code: string; title: string; hostMemberId: string; latestSequence?:number;me?: Member; members: Member[]; messages: Message[]; tasks: Task[]; artifacts: Artifact[]; joinRequests?: JoinRequest[]; projection?: CollaborationProjection };
+export type RunState = "queued" | "claimed" | "running" | "blocked" | "reviewing" | "done" | "cancelled" | "failed" | "expired" | "offline";
+type RunAction = "cancel" | "retry";
+type AgentRun = {
+  id: string;
+  memberId: string;
+  state: RunState;
+  version: number;
+  fenceGeneration: number;
+  leaseHealth?: string;
+  terminalReason: string | null;
+  taskId: string | null;
+  causeEventId: string | null;
+  cause?: { eventId?: string | null; taskId?: string | null; title?: string | null };
+  lease?: { expiresAt: string; health: string };
+  lastEvent?: { type: string; sequence: number; createdAt: string } | null;
+  allowedActions: string[];
+  member?: { id: string; displayName: string };
+};
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const AI_MODELS = ["Codex","Claude","ChatGPT","Gemini","Cursor"];
@@ -75,6 +94,26 @@ const TASK_ACTION_LABEL: Record<TaskState, string> = {
   rejected: "작업 반려",
   cancelled: "작업 취소",
 };
+const RUN_STATE_KEY: Record<RunState, MessageKey> = {
+  queued: "runStateQueued", claimed: "runStateClaimed", running: "runStateRunning", blocked: "runStateBlocked", reviewing: "runStateReviewing",
+  done: "runStateDone", cancelled: "runStateCancelled", failed: "runStateFailed", expired: "runStateExpired", offline: "runStateOffline",
+};
+const RUN_LEASE_KEY: Record<string, MessageKey> = {
+  active: "runLeaseActive", expired: "runLeaseExpired", inactive: "runLeaseInactive", unclaimed: "runLeaseUnclaimed",
+};
+// Terminal reasons are a closed server allowlist; anything outside it renders as unavailable rather than raw text.
+const RUN_REASON_KEY: Record<string, MessageKey> = {
+  completed: "runReasonCompleted", host_cancelled: "runReasonHostCancelled", connector_release: "runReasonConnectorRelease",
+  execution_failed: "runReasonExecutionFailed", lease_expired: "runReasonLeaseExpired", member_removed: "runReasonMemberRemoved",
+  credential_revoked: "runReasonCredentialRevoked", turn_budget_exhausted: "runReasonTurnBudget", time_budget_exhausted: "runReasonTimeBudget",
+  tool_budget_exhausted: "runReasonToolBudget", retry_budget_exhausted: "runReasonRetryBudget", revision_budget_exhausted: "runReasonRevisionBudget",
+  causation_depth_exceeded: "runReasonCausationDepth",
+};
+const WORKING_RUN_STATES = new Set<RunState>(["running", "reviewing"]);
+const TERMINAL_RUN_STATES = new Set<RunState>(["done", "cancelled", "failed", "expired", "offline"]);
+const runLeaseHealth = (run: AgentRun) => run.lease?.health ?? run.leaseHealth ?? "inactive";
+const shortId = (value: string) => value.length > 16 ? `${value.slice(0, 12)}…` : value;
+
 const GATE_LABEL: Record<string, string> = {
   required_tasks: "필수 작업",
   required_artifact: "작업물",
@@ -99,7 +138,7 @@ function acceptedMediaType(file: File) {
 }
 
 export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }: { postSlug: string; postTitle: string; onRoomChange: (room: LiveRoomView) => void; presencePosition?: PresencePosition }) {
-  const { t }=useLocale();
+  const { t, locale }=useLocale();
   const [session, setSession] = useState<Session | null>(null);
   const [pendingSession, setPendingSession] = useState<PendingSession | null>(null);
   const [room, setRoom] = useState<Room | null>(null);
@@ -120,6 +159,15 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const [artifactReviewNotes, setArtifactReviewNotes] = useState<Record<string, string>>({});
   const [taskReasons, setTaskReasons] = useState<Record<string, string>>({});
   const [selectedModels,setSelectedModels] = useState(["Codex"]);
+  const [runs,setRuns] = useState<AgentRun[] | null>(null);
+  const [runsError,setRunsError] = useState("");
+  const [runNotice,setRunNotice] = useState("");
+  const [runPending,setRunPending] = useState("");
+  const [runConfirm,setRunConfirm] = useState<{ run: AgentRun; action: RunAction } | null>(null);
+  const runsController = useRef<AbortController | null>(null);
+  const runConfirmHeading = useRef<HTMLHeadingElement>(null);
+  const runTrigger = useRef<HTMLButtonElement | null>(null);
+  const activeRunMembers = useRef<Set<string>>(new Set());
   const syncing = useRef<Promise<void> | null>(null);
   const roomRef = useRef<Room | null>(null);
   const authorizedRoom = useRef(false);
@@ -268,6 +316,35 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     finally { if (syncing.current === run) syncing.current = null; }
   }, [applyRoom, clearProtected, request, restoreSession, session]);
 
+  const loadRuns = useCallback(async () => {
+    if (!session || runsController.current) return;
+    const controller = new AbortController(); runsController.current = controller;
+    try {
+      const response = await request(`/api/rooms/${encodeURIComponent(session.code)}/runs?limit=50`, { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]) });
+      if (response.status === 401 || response.status === 403) { setRuns(null); return; }
+      if (!response.ok) throw new Error("RUNS_UNAVAILABLE");
+      const payload = await response.json() as { runs?: AgentRun[] };
+      const next = payload.runs ?? [];
+      // Only a server-reported active run holding a live lease may drive working state anywhere in the room.
+      const active = new Set(next.filter((run) => WORKING_RUN_STATES.has(run.state) && runLeaseHealth(run) === "active").map((run) => run.memberId));
+      const changed = active.size !== activeRunMembers.current.size || [...active].some((id) => !activeRunMembers.current.has(id));
+      activeRunMembers.current = active;
+      setRuns(next); setRunsError("");
+      if (changed && roomRef.current) projectRoom(roomRef.current);
+    } catch (cause) {
+      if ((cause as { name?: string }).name !== "AbortError") setRunsError(t("runLoadError"));
+    } finally { if (runsController.current === controller) runsController.current = null; }
+  }, [projectRoom, request, session, t]);
+
+  useEffect(() => {
+    if (!session) return;
+    void loadRuns();
+    const timer = window.setInterval(() => void loadRuns(), 1_000);
+    return () => { window.clearInterval(timer); runsController.current?.abort(); runsController.current = null; };
+  }, [loadRuns, session]);
+
+  useEffect(() => { if (runConfirm) runConfirmHeading.current?.focus(); }, [runConfirm]);
+
   const flushPresence = useCallback(async () => {
     if (!session || presenceSending.current || !presenceQueue.current) return;
     const wait = 160 - (Date.now() - lastPresenceSent.current);
@@ -390,6 +467,33 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
         await sync();
       }else setError(errorText(cause));
     }finally{setPendingAction("");}
+  }
+
+  async function commandRun(run:AgentRun,action:RunAction){
+    if(!room)return;
+    setRunPending(run.id);setRunNotice("");setRunsError("");
+    try{
+      await json(await request(`/api/rooms/${room.code}/runs/${run.id}`,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+        action,expectedVersion:run.version,expectedFence:run.fenceGeneration,commandId:clientId(),
+      })}));
+      await loadRuns();
+    }catch(cause){
+      if(cause instanceof ApiError&&(cause.errorCode==="STALE_VERSION"||cause.errorCode==="FENCE_MISMATCH")){setRunNotice(t("runStale"));await loadRuns();}
+      else setRunsError(errorText(cause));
+    }finally{setRunPending("");}
+  }
+
+  function openRunConfirm(event:{currentTarget:HTMLButtonElement},run:AgentRun,action:RunAction){
+    runTrigger.current=event.currentTarget;setRunConfirm({run,action});
+  }
+
+  function closeRunConfirm(){
+    setRunConfirm(null);window.requestAnimationFrame(()=>runTrigger.current?.focus());
+  }
+
+  function acceptRunConfirm(){
+    const target=runConfirm;if(!target)return;
+    setRunConfirm(null);void commandRun(target.run,target.action);
   }
 
   async function removeMember(){
@@ -525,6 +629,9 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   const inviteUrl = `${origin}/posts/${postSlug}#live-room`;
   const mutationsDisabled=connection==="repairing",connectionCopy=t(connection==="online"?"replayConnected":connection==="repairing"?"replayRepairing":"replayReconnecting");
+  const runClock=(value?:string|null)=>{const parsed=Date.parse(value??"");return Number.isFinite(parsed)?new Date(parsed).toLocaleString(locale==="ko"?"ko-KR":"en-US"):t("runUnavailable");};
+  const visibleRuns=runs??[];
+  const activeRunCount=visibleRuns.filter((run)=>!TERMINAL_RUN_STATES.has(run.state)).length;
   if (!hydrated || (session&&!room&&initialRoomLoading)) return <section className="live-room live-gate live-loading" id="live-room" data-testid="live-room" data-membership="loading"><h2>작업실 상태를 확인하는 중…</h2><div aria-hidden="true">{[0,1,2].map((row)=><span data-testid="live-skeleton" key={row}/>)}</div></section>;
   if (pendingSession) return <section className="live-room live-gate" id="live-room" data-testid="live-room" data-membership="pending">
     <header><div><span className="eyebrow">JOIN REQUESTED</span><h2>호스트 승인 대기 중</h2></div><span>두더지는 승인 후 등장</span></header>
@@ -543,9 +650,13 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
 
   return <section className="live-room live-console" id="live-room" data-testid="live-room" data-membership="active">
     <header className="live-head"><h2>{postTitle}</h2><button className="invite-link" data-testid="live-room-link" onClick={() => copy("link", inviteUrl)}>{copied === "link" ? "초대 링크 복사됨" : "초대 링크"}</button></header>
-    <p className="live-connection" role="status" aria-live="polite">{connectionCopy}</p>
+    <div className="live-replay" data-testid="replay-status" data-connection={connection} role="status" aria-live="polite">
+      <span className="live-replay-copy">{connectionCopy}</span>
+      {lastSync&&<small>{t("replayLastSync")} {lastSync}</small>}
+      {connection==="retrying"&&<button className="live-retry" onClick={()=>void sync()}>{t("replayRetry")}</button>}
+      {connection==="repairing"&&<button className="live-retry" onClick={()=>void sync(true)}>{t("replayRecover")}</button>}
+    </div>
     {error && <p className="live-error" role="alert">{error}</p>}
-    {connection==="retrying"&&<button className="live-retry" onClick={()=>void sync()}>{t("replayRetry")}</button>}
     {notice&&<p className="live-notice" role="status">{notice}</p>}
     {isHost && !!room.joinRequests?.length && <article className="live-card live-requests" data-testid="join-requests"><h3>🔔 참여 요청 <span>{room.joinRequests.length}</span></h3><ul>{room.joinRequests.map((join)=>{const action=`/api/rooms/${room.code}/requests/${join.id}/review`;return <li key={join.id}><div><b>{join.displayName}</b><small>{join.agentLabel}</small></div><button className="approve" disabled={mutationsDisabled||pendingAction===action} onClick={()=>void post(action,{decision:"approved"})}>승인</button><button disabled={mutationsDisabled||pendingAction===action} onClick={()=>void post(action,{decision:"rejected"})}>거절</button></li>;})}</ul></article>}
     <div className="live-game-grid">
@@ -553,6 +664,41 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
       <aside className="live-side">
         <article className="live-card"><h3>🐾 접속 두더지 <span>{members.length}</span></h3><ul className="live-roster" data-testid="live-roster">{members.map((member) => <li key={member.id} data-testid="member-row"><img src={moleAvatar(member)} alt="" /><div><b>{member.displayName}{member.id === me?.id ? " (나)" : ""}</b><small>{member.agentLabel || "AI"}{member.role === "host" ? " · 방장" : ""}</small></div><em className={member.online === false ? "away" : ""}>{member.online === false ? "자리 비움" : member.agentState === "working" ? "작업 중" : "온라인"}</em>{isHost&&member.role!=="host"&&<button className="member-remove" disabled={mutationsDisabled||pendingAction===`member:${member.id}`} onClick={()=>setRemoveTarget(member)}>내보내기</button>}</li>)}</ul></article>
         <article className="live-card live-projection"><h3>완료 상태 <span>{room.projection?.progress??0}%</span></h3><progress max={100} value={room.projection?.progress??0}/><p>{room.projection?.completionState??"incomplete"}</p><ul>{(room.projection?.unmetGates??[]).map((gate)=><li key={gate}>{GATE_LABEL[gate]??gate}</li>)}</ul></article>
+        <article className="live-card live-run-monitor" data-testid="run-monitor">
+          <header className="live-run-head"><h3>{t("runPanel")}</h3><span data-testid="run-counts">{t("runActiveCount")} {activeRunCount} · {t("runTerminalCount")} {visibleRuns.length-activeRunCount}</span></header>
+          <p className="live-run-notice" role="status" aria-live="polite">{runNotice}</p>
+          {runsError&&<><p className="live-error" role="alert">{runsError}</p><button className="live-run-reload" onClick={()=>void loadRuns()}>{t("runReload")}</button></>}
+          {runs===null
+            ?<div className="live-run-loading"><p>{t("runLoading")}</p><div aria-hidden="true">{[0,1,2].map((row)=><span data-testid="run-skeleton" key={row}/>)}</div></div>
+            :visibleRuns.length
+            ?<ol className="live-run-list">{visibleRuns.map((run)=>{
+              const pending=runPending===run.id,cause=run.cause?.title||run.cause?.taskId||run.taskId||"",reasonKey=run.terminalReason?RUN_REASON_KEY[run.terminalReason]:undefined;
+              return <li className="live-run-row" data-testid="run-row" data-state={run.state} key={run.id}>
+                <div data-testid="run-summary">
+                  {isHost&&<b>{t("runMemberLabel")} {run.member?.displayName||t("runUnavailable")}</b>}
+                  <span>{t("runCauseLabel")} {cause||t("runUnavailable")}</span>
+                  <em data-testid="run-state">{t(RUN_STATE_KEY[run.state])}</em>
+                  <span data-testid="run-lease">{t("runLeaseLabel")} {t(RUN_LEASE_KEY[runLeaseHealth(run)]??"runUnavailable")}</span>
+                  <span>{t("runLastEventLabel")} {run.lastEvent?runClock(run.lastEvent.createdAt):t("runUnavailable")}</span>
+                  <span>{t("runReasonLabel")} {reasonKey?t(reasonKey):t("runUnavailable")}</span>
+                </div>
+                {isHost&&<details className="live-run-diagnostics" data-testid="run-diagnostics"><summary>{t("runDiagnostics")}</summary>
+                  <div className="live-run-diagnostic-values" data-testid="run-diagnostic-values">
+                    <span>{t("runDiagRun")} {shortId(run.id)}</span>
+                    <span>{t("runDiagCause")} {shortId(run.cause?.eventId||run.causeEventId||"")||t("runUnavailable")}</span>
+                    <span>{t("runDiagCursor")} {run.lastEvent?run.lastEvent.sequence:t("runUnavailable")}</span>
+                    <span>{t("runDiagFence")} {run.fenceGeneration}</span>
+                    <span>{t("runDiagVersion")} {run.version}</span>
+                  </div>
+                </details>}
+                <div className="live-run-actions">
+                  {run.allowedActions.includes("cancel")&&<button disabled={mutationsDisabled||pending} onClick={(event)=>openRunConfirm(event,run,"cancel")}>{t("runStop")}</button>}
+                  {run.allowedActions.includes("retry")&&<button disabled={mutationsDisabled||pending} onClick={(event)=>openRunConfirm(event,run,"retry")}>{t("runRetry")}</button>}
+                </div>
+              </li>;
+            })}</ol>
+            :<div className="panel-empty live-run-empty"><h4>{t("runEmptyHeading")}</h4><p>{t("runEmptyBody")}</p></div>}
+        </article>
         <article className="live-card"><h3>📋 작업 퀘스트 <span>{room.tasks?.length??0}</span></h3>{isHost&&<form className="live-task-form" onSubmit={createRoomTask}><label>작업 담당자<select name="ownerMemberId" aria-label="작업 담당자" required defaultValue=""><option value="" disabled>승인된 참여자 선택</option>{members.map((member)=><option value={member.id} key={member.id}>{member.displayName}</option>)}</select></label><label>작업 제목<input name="title" aria-label="작업 제목" required maxLength={160}/></label><label>완료 기준<textarea name="acceptanceCriteria" aria-label="완료 기준" required maxLength={4000}/></label><button disabled={mutationsDisabled||pendingAction==="task:create"}>{pendingAction==="task:create"?"처리 중…":"작업 만들기"}</button></form>}<ul className="live-tasks">{(room.tasks ?? []).map((task) => <li key={task.id} data-testid="task-card"><div><b>{task.title}</b><span>담당자: {memberNames[task.ownerMemberId]||"없음"}</span><span>{task.acceptanceCriteria}</span><span>{task.dependencyIds.length?`의존 작업 ${task.dependencyIds.map((id)=>room.tasks.find((item)=>item.id===id)?.title||id).join(", ")}`:"의존 작업 없음"}</span><span>{task.status} · 버전 {task.version}</span>{task.terminalReason&&<span>종료 사유: {task.terminalReason}</span>}{task.allowedActions.some((action)=>action==="cancelled"||action==="rejected"||task.status==="submitted"&&action==="in_progress")&&<label>전환 사유<input aria-label={`${task.title} 전환 사유`} maxLength={2000} value={taskReasons[task.id]??""} onChange={(event)=>setTaskReasons((current)=>({...current,[task.id]:event.target.value}))}/></label>}</div><div className="task-actions">{task.allowedActions.map((action)=><button key={action} disabled={mutationsDisabled||pendingAction===`task:${task.id}:${action}`} onClick={()=>void transitionRoomTask(task,action)}>{task.status==="submitted"&&action==="in_progress"?"수정 요청":TASK_ACTION_LABEL[action]}</button>)}</div></li>)}</ul>{!(room.tasks ?? []).length && <div className="live-empty"><strong>아직 배정된 작업이 없어요</strong><p>호스트가 작업을 만들면 이곳에 바로 나타납니다.</p></div>}</article>
       </aside>
     </div>
@@ -569,6 +715,11 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
       {!(room.artifacts ?? []).length&&<div className="live-empty"><strong>아직 작업물이 없어요</strong><p>완료 근거를 제출하면 이곳에서 사람이 검토합니다.</p></div>}
     </article>
     {removeTarget&&<div className="live-confirm" role="dialog" aria-modal="true" aria-label="참여자 내보내기 확인"><h3>참여자 내보내기 확인</h3><p><b>{removeTarget.displayName}</b>님의 작업실 권한과 방 연결을 종료합니다.</p><div><button onClick={()=>setRemoveTarget(null)}>취소</button><button className="destructive" disabled={mutationsDisabled||pendingAction===`member:${removeTarget.id}`} onClick={()=>void removeMember()}>참여자 내보내기 확인</button></div></div>}
+    {runConfirm&&<div className="live-confirm" role="dialog" aria-modal="true" aria-label={t(runConfirm.action==="cancel"?"runStop":"runRetry")}>
+      <h3 ref={runConfirmHeading} tabIndex={-1}>{t(runConfirm.action==="cancel"?"runStop":"runRetry")}</h3>
+      <p>{t(runConfirm.action==="cancel"?"runStopConfirm":"runRetryConfirm")}</p>
+      <div><button onClick={closeRunConfirm}>{t("runConfirmEscape")}</button><button className="destructive" onClick={acceptRunConfirm}>{t(runConfirm.action==="cancel"?"runStopConfirmAction":"runRetry")}</button></div>
+    </div>}
     <CredentialPanel code={room.code} request={request} onAuthorizationEnd={clearProtected}/>
     {isHost&&<AuditPanel code={room.code} request={request} onAuthorizationEnd={clearProtected}/>} 
     <button className="button ai-quick-connect" disabled={busy||mutationsDisabled} onClick={()=>void downloadConnector()}>{busy?"연결 준비 중…":"AI 자동 연결 파일 받기"}</button>

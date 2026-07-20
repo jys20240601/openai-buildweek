@@ -206,9 +206,12 @@ test("replay banner localizes connection recovery without protocol jargon", asyn
 
   await page.unroute(`**/api/rooms/${fixture.session.code}`);
   await page.route(`**/api/rooms/${fixture.session.code}`, async (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "retry" }) }));
+  await page.getByLabel("공용 채팅").fill("연결 상태 확인");
+  await page.getByRole("button", { name: "전송" }).click();
   await expect(banner).toContainText("다시 연결 중이에요. 입력 내용은 보관했어요.", { timeout: 15_000 });
   await expect(page.getByRole("button", { name: "연결 다시 시도" })).toHaveCount(1);
-  await expect(page.getByLabel("공용 채팅")).toBeEditable();
+  await page.getByLabel("공용 채팅").fill("연결이 끊겨도 보관되는 입력");
+  await expect(page.getByLabel("공용 채팅")).toHaveValue("연결이 끊겨도 보관되는 입력", { timeout: 5_000 });
 });
 
 test("participants receive no host diagnostics shell and no foreign run rows", async ({ page }) => {
