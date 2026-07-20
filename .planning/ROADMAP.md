@@ -65,7 +65,7 @@ Plans:
 
 ### Phase 2: Durable Event, Replay, and Trigger Engine
 
-**Goal:** Participants and connected agents can consume ordered, targeted, recoverable room changes without duplicate accepted effects or unbounded routing loops.
+**Goal:** As a room participant or connected agent, I want to consume ordered, targeted, recoverable room changes, so that retries, disconnects, and concurrent connectors cannot duplicate accepted effects or create unbounded routing loops.
 **Mode:** mvp
 **Depends on:** Phase 1
 **Requirements:** EVNT-01, EVNT-02, EVNT-03, EVNT-04, EVNT-05, EVNT-06, EVNT-07
