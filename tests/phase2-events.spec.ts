@@ -31,6 +31,14 @@ async function mcpResult(response:Awaited<ReturnType<typeof mcp>>){
   expect(data).toBeTruthy();return JSON.parse(data!.slice(6)).result as {structuredContent?:Record<string,unknown>;content?:Array<{text:string}>;isError?:boolean};
 }
 const phase2Database=path.resolve("test-results","classroom-e2e-phase2-events.db");
+
+// This suite inspects the prepared fixture database directly, so it only has meaning under
+// scripts/phase2-db-fixtures.cjs (npm run test:phase2-events), which pins OPENCOLLAB_TEST_RUN_ID so
+// the server and these assertions share one database. A bare `playwright test` both wipes
+// test-results/ (its default outputDir) and points the server at a pid-named database this spec
+// never reads, so every direct-database assertion would fail for harness reasons rather than
+// product reasons. Skip visibly instead of silently excluding the file.
+test.skip(process.env.OPENCOLLAB_TEST_RUN_ID!=="phase2-events","Requires the Phase 2 fixture harness: run npm run test:phase2-events");
 function seedWakeup(code:string,memberId:string,kind="task.assigned"){
   const connection=new DatabaseSync(phase2Database),id=randomUUID(),now=new Date().toISOString();
   try{
