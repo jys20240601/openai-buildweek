@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LiveRoom, type LiveRoomView, type PresencePosition } from "@/components/live-room";
 import { PixelOfficeGame } from "@/components/pixel-office-game";
 import { ProjectionPanel } from "@/components/projection-panel";
@@ -12,13 +12,15 @@ export function Office({ postSlug, postTitle, projection, onProjectionChange }: 
   const [room, setRoom] = useState<LiveRoomView>(() => emptyRoom(projection));
   const [position, setPosition] = useState<PresencePosition>();
   const [fullscreen, setFullscreen] = useState(false);
+  const projectionRef = useRef(projection);
+  projectionRef.current = projection;
   const members = room.members.filter((member) => member.online);
   const busy = members.filter((member) => member.state !== "idle").length;
   const handleRoomChange = useCallback((next: LiveRoomView) => {
-    const currentProjection=next.projection??projection;
+    const currentProjection=next.projection??projectionRef.current;
     setRoom({ ...next, projection: currentProjection });
     if(next.projection)onProjectionChange?.(next.projection);
-  }, [onProjectionChange,projection]);
+  }, [onProjectionChange]);
   useEffect(() => { const sync=()=>setFullscreen(document.fullscreenElement?.id==="mission-office"); document.addEventListener("fullscreenchange",sync); return ()=>document.removeEventListener("fullscreenchange",sync); },[]);
   const toggleFullscreen = async () => { if (fullscreen) await document.exitFullscreen(); else await document.querySelector("#mission-office")?.requestFullscreen(); };
 
