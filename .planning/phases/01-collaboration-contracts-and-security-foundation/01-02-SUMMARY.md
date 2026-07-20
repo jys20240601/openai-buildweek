@@ -17,7 +17,7 @@ tech-stack:
 
 key-files:
   created: [src/lib/credential-store.ts, src/lib/audit-store.ts, src/app/api/auth/credentials/route.ts, src/app/api/rooms/[code]/credentials/route.ts, src/app/api/rooms/[code]/audit/route.ts, tests/phase1-credentials-audit.spec.ts]
-  modified: [src/lib/db.ts, src/lib/auth-store.ts, src/lib/collab-store.ts, src/lib/collab-policy.ts, src/app/api/mcp/route.ts]
+  modified: [src/lib/db.ts, src/lib/auth-store.ts, src/lib/collab-store.ts, src/lib/collab-policy.ts, src/app/api/mcp/route.ts, src/components/pixel-office-game.tsx, tests/live-room.spec.ts]
 
 key-decisions:
   - "Treat every browser, account-agent, room-agent, launch, and future run credential as an independent row; rejoining never rotates a sibling session implicitly."
@@ -77,10 +77,11 @@ status: complete
 ## Performance
 
 - **Duration:** 25 min
+- **Post-completion regression fix:** 8 min
 - **Started:** 2026-07-20T07:13:16Z
 - **Completed:** 2026-07-20T07:38:00Z
 - **Tasks:** 3
-- **Files modified:** 17
+- **Files modified:** 19
 
 ## Accomplishments
 
@@ -88,6 +89,7 @@ status: complete
 - Added owner-scoped list, selected revoke, and explicit revoke-all operations for account and room credentials, with REST/MCP parity and current-state rechecks.
 - Added an immutable, bounded, host-only audit ledger for membership, assignment, credential, review, publication, authorization denial, and run-state decisions.
 - Proved exact expiry, mismatch denial, sibling-session survival, audit replay, cursor stability, redaction canaries, causal ordering, and update/delete rejection.
+- Made direct callouts visibly move a target even when it already occupies the rendezvous boundary, with one deterministic acknowledgement per call ID.
 
 ## Task Commits
 
@@ -97,7 +99,7 @@ Each task was committed atomically:
 2. **Task 2: Add independent metadata-bound credential lifecycle** - `efd0ce5` (feat)
 3. **Task 3: Add append-only host audit history** - `aeb931c` (feat)
 
-Post-task contract and verification fixes: `488b1a6`, `9e8f8ab`, `9b85042`
+Post-task contract and verification fixes: `488b1a6`, `9e8f8ab`, `9b85042`, `a6e21ab`
 
 ## Files Created/Modified
 
@@ -111,6 +113,8 @@ Post-task contract and verification fixes: `488b1a6`, `9e8f8ab`, `9b85042`
 - `src/app/api/rooms/[code]/audit/route.ts` - Exposes bounded host-only audit pages.
 - `src/app/api/mcp/route.ts` - Mirrors credential and audit operations for authenticated MCP callers.
 - `tests/phase1-credentials-audit.spec.ts` - Covers lifecycle, ASVS boundaries, immutability, redaction, causality, and parity.
+- `src/components/pixel-office-game.tsx` - Gives near-rendezvous call targets a deterministic visible sidestep and processes each call ID once per scene.
+- `tests/live-room.spec.ts` - Locks the near-rendezvous movement boundary and full two-browser callout journey.
 
 ## Decisions Made
 
@@ -162,9 +166,18 @@ Post-task contract and verification fixes: `488b1a6`, `9e8f8ab`, `9b85042`
 - **Verification:** The host audit test observes one redacted run-control event and no reasoning canary.
 - **Committed in:** `9b85042`
 
+**5. [Rule 1 - Regression] Made near-rendezvous callout movement deterministic**
+
+- **Found during:** Post-merge independent verification
+- **Issue:** `receiveCall` returned when the controlled target was within 12 pixels of its computed rendezvous, so an `@member` call could produce speech and a task without visible movement. Remote scenes also reapplied the same call on every member sync.
+- **Fix:** Added a deterministic bounded 52-pixel perpendicular acknowledgement when the target is already near rendezvous and made every scene process each call ID once.
+- **Files modified:** `src/components/pixel-office-game.tsx`, `tests/live-room.spec.ts`
+- **Verification:** The complete live-room spec passes three consecutive times (6/6 including the focused boundary test), and `npm test` passes 24/24 with four workers.
+- **Committed in:** `a6e21ab`
+
 ---
 
-**Total deviations:** 4 auto-fixed (2 missing critical, 1 regression, 1 blocking)
+**Total deviations:** 5 auto-fixed (2 missing critical, 2 regressions, 1 blocking)
 **Impact on plan:** All fixes enforce the planned credential/audit contract or keep its clean parallel verification reliable; no dependency or product-scope expansion was introduced.
 
 ## Issues Encountered
@@ -185,7 +198,7 @@ None - no external service configuration or package installation required.
 - Confirmed task and regression commits exist in git history.
 - Confirmed credential, audit, REST route, MCP, migration, and focused test artifacts exist.
 - Confirmed raw bearer values are absent from stored rows and redaction canaries are absent from audit serialization.
-- Confirmed `npm run test:phase1-credentials-audit` passes 4/4 and `npm test` passes 23/23 with four workers.
+- Confirmed the full live-room spec passes three consecutive times (6/6) and `npm test` passes 24/24 with four workers.
 
 ---
 *Phase: 01-collaboration-contracts-and-security-foundation*
