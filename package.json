@@ -10,6 +10,7 @@
     "classroom:prod": "next start --hostname 0.0.0.0 --port 3108",
     "typecheck": "tsc --noEmit",
     "test:e2e": "playwright test",
+    "test:phase1-governance": "node scripts/phase1-db-fixtures.cjs test",
     "test:classroom": "playwright test tests/live-room.spec.ts",
     "inspect:site": "node scripts/inspect-site.cjs",
     "mcp:smoke": "node scripts/mcp-smoke.mjs",
