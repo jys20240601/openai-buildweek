@@ -34,7 +34,7 @@ WeDig reaches a credible Build Week milestone by first making room authority and
   4. A host or authorized AI can create a single-owner task with acceptance criteria and dependencies, and users can observe only legal state transitions.
   5. Board, post, room, Results, and My Page show one canonical progress/completion state, and completion remains unavailable until the required task, artifact, review, and approval gates pass.
 
-**Plans:** 1/6 plans executed
+**Plans:** 2/6 plans executed
 
 Plans:
 **Wave 1**
@@ -43,7 +43,7 @@ Plans:
 
 **Wave 2** *(blocked on Wave 1 completion)*
 
-- [ ] 01-02-PLAN.md — Independent credential sessions and redacted host audit
+- [x] 01-02-PLAN.md — Independent credential sessions and redacted host audit
 
 **Wave 3** *(blocked on Wave 2 completion)*
 
