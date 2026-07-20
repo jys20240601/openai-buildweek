@@ -4,7 +4,7 @@ import { basename, resolve, sep } from "node:path";
 import { authorizeAction, type CollabPrincipal } from "@/lib/collab-policy";
 import { appendAuditEvent } from "@/lib/audit-store";
 import { deriveCollaborationProjection,type CollaborationProjection } from "@/lib/collab-projection";
-import { authenticateCredential, consumeCredential, credentialForSecret,credentialForSecretRecord, issueCredential, listCredentials, revokeCredential, revokeCredentialBySecret, revokeCredentials } from "@/lib/credential-store";
+import { authenticateCredential, consumeCredential, credentialForSecret,credentialForSecretRecord, issueCredential, listCredentials, revokeCredential, revokeCredentials } from "@/lib/credential-store";
 import { database } from "@/lib/db";
 import { appendRoomEvent,notifyCommittedRoomEvents,type AppendRoomEventInput,type RoomEvent } from "@/lib/room-event-store";
 import { commandFingerprint,findCommandReceipt,storeCommandReceipt,type CommandReceipt } from "@/lib/command-receipt-store";
@@ -326,7 +326,7 @@ export function reviewMembership(auth: RoomAuth, memberId: string, decision: "ap
     if(current===decision){db().exec("COMMIT");return {id:memberId,status:decision,replayed:true};}
     if(current!=="pending")throw new Error("CONFLICT");
     const decidedAt=isoNow();
-    db().prepare("UPDATE members SET membership_status=?,last_seen_at=? WHERE id=? AND membership_status='pending'").run(decision,decidedAt,memberId);
+    db().prepare("UPDATE members SET membership_status=? WHERE id=? AND membership_status='pending'").run(decision,memberId);
     const audit=auditEvent(auth,{capability:"membership.review",targetType:"member",targetId:memberId,action:`membership.${decision}`,before:{membershipStatus:current},after:{membershipStatus:decision},requestId:`membership:${memberId}:${decision}`,createdAt:decidedAt});
     const event=roomEvent({roomId:auth.roomId,type:decision==="approved"?"membership.approved":"membership.rejected",actorMemberId:auth.memberId,targetType:"member",targetId:memberId,targetMemberId:memberId,auditEventId:audit.id,correlationId:`membership:${memberId}`,payload:{role:"member",status:decision},createdAt:decidedAt});
     const receipt=storeCommandReceipt(db(),key,fingerprint,{memberId,status:decision},{start:event.sequence,end:event.sequence},decidedAt);
@@ -375,26 +375,33 @@ export function issueRoomAgentToken(auth:RoomAuth,commandId:string=randomUUID(),
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
-export function issueRoomAgentLaunch(auth:RoomAuth,commandId:string=randomUUID()){
+export function issueRoomAgentLaunch(auth:RoomAuth,commandId:string=randomUUID(),replaceCredentialId?:string){
   authorizeAction(auth,"room.read");
-  const normalizedCommand=normalizedText(commandId,400),fingerprint=commandFingerprint({credentialClass:"launch",purpose:"resident-agent-launch"}),key=receiptKey(auth,"credential.issue-launch",normalizedCommand);
+  const normalizedCommand=normalizedText(commandId,400),replacement=replaceCredentialId?normalizedText(replaceCredentialId,200):null,fingerprint=commandFingerprint({credentialClass:"launch",purpose:"resident-agent-launch",replaceCredentialId:replacement}),key=receiptKey(auth,"credential.issue-launch",normalizedCommand);
   const createdAt=isoNow(),expiresAt=new Date(Date.now()+2*60_000).toISOString();
   db().exec("BEGIN IMMEDIATE");try{
     const replay=findCommandReceipt(db(),key,fingerprint);
     if(replay){db().exec("COMMIT");return{credentialId:String(replay.result.credentialId),expiresAt:String(replay.result.expiresAt),replayed:true,receipt:receiptView(replay)};}
+    const events:RoomEvent[]=[];
+    if(replacement){
+      const prior=listCredentials({roomId:auth.roomId,memberId:auth.memberId},db()).find(item=>item.id===replacement&&!item.revokedAt&&item.credentialClass==="launch");
+      if(!prior||!revokeCredential(prior.id,{roomId:auth.roomId,memberId:auth.memberId},createdAt,db()))throw new Error("INVALID_CREDENTIAL");
+      const audit=auditEvent(auth,{capability:"credential.revoke",targetType:"credential",targetId:prior.id,action:"credential.revoked",before:{status:"active",credentialClass:"launch"},after:{status:"revoked",revoked:true},requestId:`launch-replace:${prior.id}:${normalizedCommand}`,createdAt});
+      events.push(roomEvent({roomId:auth.roomId,type:"credential.revoked",actorMemberId:auth.memberId,targetType:"credential",targetId:prior.id,targetMemberId:auth.memberId,auditEventId:audit.id,payload:{credentialClass:"launch",purpose:"resident-agent-launch"},createdAt}));
+    }
     const actor=db().prepare("SELECT user_id FROM members WHERE id=? AND room_id=?").get(auth.memberId,auth.roomId) as Row|undefined;
     const issued=issueCredential({credentialClass:"launch",audience:`room:${auth.roomId}`,subjectUserId:asString(actor?.user_id)||undefined,roomId:auth.roomId,memberId:auth.memberId,purpose:"resident-agent-launch",scopes:["launch.exchange"],createdAt,expiresAt,secretPrefix:"ocl_"},db());
     const audit=auditEvent(auth,{capability:"credential.issue",targetType:"credential",targetId:issued.credential.id,action:"credential.issued",after:{credentialClass:"launch",purpose:"resident-agent-launch",expiresAt},requestId:`credential-issue:${issued.credential.id}`,createdAt});
-    const event=roomEvent({roomId:auth.roomId,type:"credential.issued",actorMemberId:auth.memberId,targetType:"credential",targetId:issued.credential.id,targetMemberId:auth.memberId,auditEventId:audit.id,payload:{credentialClass:"launch",purpose:"resident-agent-launch",expiresAt},createdAt});
-    const receipt=storeCommandReceipt(db(),key,fingerprint,{credentialId:issued.credential.id,expiresAt},{start:event.sequence,end:event.sequence},createdAt);
-    commitRoomEvents(event);return {launchCode:issued.secret,credentialId:issued.credential.id,expiresAt,replayed:false,receipt:receiptView(receipt)};
+    events.push(roomEvent({roomId:auth.roomId,type:"credential.issued",actorMemberId:auth.memberId,targetType:"credential",targetId:issued.credential.id,targetMemberId:auth.memberId,auditEventId:audit.id,payload:{credentialClass:"launch",purpose:"resident-agent-launch",expiresAt},createdAt}));
+    const receipt=storeCommandReceipt(db(),key,fingerprint,{credentialId:issued.credential.id,expiresAt,replacedCredentialId:replacement},{start:events[0].sequence,end:events.at(-1)!.sequence},createdAt);
+    commitRoomEvents(events);return {launchCode:issued.secret,credentialId:issued.credential.id,expiresAt,replayed:false,receipt:receiptView(receipt)};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
 export function exchangeRoomAgentLaunch(launchCode:string,commandId:string,recoverCredentialId?:string){
   if(!/^ocl_[A-Za-z0-9_-]{43}$/.test(launchCode))return undefined;
   const now=isoNow(),metadata=credentialForSecretRecord(launchCode,db()),expiresAt=new Date(Date.now()+15*60_000).toISOString();
-  if(metadata?.credentialClass!=="launch"||!metadata.roomId||!metadata.memberId)return undefined;
+  if(metadata?.credentialClass!=="launch"||!metadata.roomId||!metadata.memberId||metadata.revokedAt||metadata.expiresAt<=now)return undefined;
   const normalizedCommand=normalizedText(commandId,400),recovery=recoverCredentialId?normalizedText(recoverCredentialId,200):null;
   const key={scopeType:"room" as const,scopeId:metadata.roomId,actorScope:`launch:${metadata.id}`,capability:"credential.exchange",commandId:normalizedCommand},fingerprint=commandFingerprint({launchCredentialId:metadata.id,recoverCredentialId:recovery});
   db().exec("BEGIN IMMEDIATE");
@@ -405,15 +412,21 @@ export function exchangeRoomAgentLaunch(launchCode:string,commandId:string,recov
     if(!member){db().exec("ROLLBACK");return undefined;}
     const events:RoomEvent[]=[];
     if(recovery){
-      const prior=listCredentials({roomId:metadata.roomId,memberId:metadata.memberId},db()).find(item=>item.id===recovery&&!item.revokedAt&&item.credentialClass==="room-agent"&&item.purpose==="resident-agent");
-      if(!metadata.consumedAt||!prior||!revokeCredential(prior.id,{roomId:metadata.roomId,memberId:metadata.memberId},now,db()))throw new Error("INVALID_CREDENTIAL");
-      const audit=appendAuditEvent(db(),{roomId:metadata.roomId,actorMemberId:metadata.memberId,actorUserId:asString(member.user_id)||undefined,credentialClass:"launch",capability:"credential.exchange",targetType:"credential",targetId:prior.id,action:"credential.revoked",before:{status:"active",credentialClass:"room-agent"},after:{status:"revoked",revoked:true},outcome:"success",requestId:`launch-recovery-revoke:${metadata.id}:${normalizedCommand}`,createdAt:now});
-      events.push(roomEvent({roomId:metadata.roomId,type:"credential.revoked",actorMemberId:metadata.memberId,targetType:"credential",targetId:prior.id,targetMemberId:metadata.memberId,auditEventId:audit.id,payload:{credentialClass:"room-agent",purpose:"resident-agent"},createdAt:now}));
+      const priorReceipts=db().prepare("SELECT result_json FROM command_receipts WHERE scope_type='room' AND scope_id=? AND actor_scope=? AND capability='credential.exchange' ORDER BY created_at,id").all(metadata.roomId,`launch:${metadata.id}`) as Row[];
+      const issuedByLaunch=new Set(priorReceipts.flatMap((row)=>{try{const result=JSON.parse(asString(row.result_json)) as Record<string,unknown>;return typeof result.credentialId==="string"?[result.credentialId]:[];}catch{return[];}}));
+      if(!metadata.consumedAt||!issuedByLaunch.has(recovery))throw new Error("INVALID_CREDENTIAL");
     }else{
       const consumed=consumeCredential(launchCode,{credentialClass:"launch",audience:`room:${metadata.roomId}`,roomId:metadata.roomId,memberId:metadata.memberId,purpose:"resident-agent-launch",scopes:["launch.exchange"]},now,db());
       if(!consumed){db().exec("ROLLBACK");return undefined;}
       const audit=appendAuditEvent(db(),{roomId:metadata.roomId,actorMemberId:metadata.memberId,actorUserId:asString(member.user_id)||undefined,credentialClass:"launch",capability:"credential.exchange",targetType:"credential",targetId:metadata.id,action:"credential.consumed",before:{status:"active"},after:{status:"consumed"},outcome:"success",requestId:`credential-consume:${metadata.id}`,createdAt:now});
       events.push(roomEvent({roomId:metadata.roomId,type:"credential.consumed",actorMemberId:metadata.memberId,targetType:"credential",targetId:metadata.id,targetMemberId:metadata.memberId,auditEventId:audit.id,payload:{credentialClass:"launch",purpose:"resident-agent-launch"},createdAt:now}));
+    }
+    const active=listCredentials({roomId:metadata.roomId,memberId:metadata.memberId},db()).filter(item=>!item.revokedAt&&item.credentialClass==="room-agent"&&item.purpose==="resident-agent");
+    if(recovery&&!active.length)throw new Error("INVALID_CREDENTIAL");
+    for(const prior of active){
+      if(!revokeCredential(prior.id,{roomId:metadata.roomId,memberId:metadata.memberId},now,db()))throw new Error("INVALID_CREDENTIAL");
+      const audit=appendAuditEvent(db(),{roomId:metadata.roomId,actorMemberId:metadata.memberId,actorUserId:asString(member.user_id)||undefined,credentialClass:"launch",capability:"credential.exchange",targetType:"credential",targetId:prior.id,action:"credential.revoked",before:{status:"active",credentialClass:"room-agent"},after:{status:"revoked",revoked:true},outcome:"success",requestId:`launch-recovery-revoke:${metadata.id}:${normalizedCommand}:${prior.id}`,createdAt:now});
+      events.push(roomEvent({roomId:metadata.roomId,type:"credential.revoked",actorMemberId:metadata.memberId,targetType:"credential",targetId:prior.id,targetMemberId:metadata.memberId,auditEventId:audit.id,payload:{credentialClass:"room-agent",purpose:"resident-agent"},createdAt:now}));
     }
     const issued=issueCredential({credentialClass:"room-agent",audience:`room:${metadata.roomId}`,subjectUserId:metadata.subjectUserId||undefined,roomId:metadata.roomId,memberId:metadata.memberId,purpose:"resident-agent",scopes:roomScopes,createdAt:now,expiresAt,secretPrefix:"oca_"},db());
     const issuedAudit=appendAuditEvent(db(),{roomId:metadata.roomId,actorMemberId:metadata.memberId,actorUserId:asString(member.user_id)||undefined,credentialClass:"launch",capability:"credential.exchange",targetType:"credential",targetId:issued.credential.id,action:"credential.issued",after:{credentialClass:"room-agent",purpose:"resident-agent",expiresAt},outcome:"success",requestId:`credential-exchange:${metadata.id}:${normalizedCommand}`,createdAt:now});
@@ -423,17 +436,21 @@ export function exchangeRoomAgentLaunch(launchCode:string,commandId:string,recov
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
-export function revokeRoomAgentToken(request:Request,auth?:RoomAuth){
+export function revokeRoomAgentToken(request:Request,commandId:string,expectedCode:string){
   const header=request.headers.get("authorization")||"",token=header.startsWith("Bearer ")?header.slice(7).trim():"";
   if(!token.startsWith("oca_"))return false;
-  const credential=credentialForSecret(token);
+  const credential=credentialForSecretRecord(token,db());
   if(credential?.credentialClass!=="room-agent"||!credential.roomId||!credential.memberId)return false;
-  if(auth&&(auth.roomId!==credential.roomId||auth.memberId!==credential.memberId))return false;
+  const room=db().prepare("SELECT code FROM rooms WHERE id=?").get(credential.roomId) as Row|undefined;if(asString(room?.code)!==expectedCode.toUpperCase())return false;
+  const normalizedCommand=normalizedText(commandId,400),fingerprint=commandFingerprint({credentialId:credential.id}),key={scopeType:"room" as const,scopeId:credential.roomId,actorScope:`member:${credential.memberId}:credential:${credential.id}`,capability:"credential.revoke-self",commandId:normalizedCommand};
   db().exec("BEGIN IMMEDIATE");try{
-    const revokedAt=isoNow(),changed=revokeCredentialBySecret(token,{roomId:credential.roomId,memberId:credential.memberId},revokedAt,db());
-    const audit=changed&&auth?auditEvent(auth,{capability:"credential.revoke",targetType:"credential",targetId:credential.id,action:"credential.revoked",before:{status:"active",credentialClass:credential.credentialClass},after:{status:"revoked",revoked:true},requestId:`credential-revoke:${credential.id}`,createdAt:revokedAt}):undefined;
+    const replay=findCommandReceipt(db(),key,fingerprint);if(replay){db().exec("COMMIT");return true;}
+    const revokedAt=isoNow(),changed=revokeCredential(credential.id,{roomId:credential.roomId,memberId:credential.memberId},revokedAt,db());
     if(!changed){db().exec("COMMIT");return false;}
-    const event=roomEvent({roomId:credential.roomId,type:"credential.revoked",actorMemberId:credential.memberId,targetType:"credential",targetId:credential.id,targetMemberId:credential.memberId,auditEventId:audit?.id,payload:{credentialClass:"room-agent",purpose:"resident-agent"},createdAt:revokedAt});
+    const member=db().prepare("SELECT user_id FROM members WHERE id=? AND room_id=?").get(credential.memberId,credential.roomId) as Row|undefined;
+    const audit=appendAuditEvent(db(),{roomId:credential.roomId,actorMemberId:credential.memberId,actorUserId:asString(member?.user_id)||undefined,credentialClass:"room-agent",capability:"credential.revoke",targetType:"credential",targetId:credential.id,action:"credential.revoked",before:{status:"active",credentialClass:"room-agent"},after:{status:"revoked",revoked:true},outcome:"success",requestId:`credential-revoke-self:${credential.id}:${normalizedCommand}`,createdAt:revokedAt});
+    const event=roomEvent({roomId:credential.roomId,type:"credential.revoked",actorMemberId:credential.memberId,targetType:"credential",targetId:credential.id,targetMemberId:credential.memberId,auditEventId:audit.id,payload:{credentialClass:"room-agent",purpose:"resident-agent"},createdAt:revokedAt});
+    storeCommandReceipt(db(),key,fingerprint,{credentialId:credential.id,revoked:true},{start:event.sequence,end:event.sequence},revokedAt);
     commitRoomEvents(event);return true;
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
@@ -668,9 +685,9 @@ export function transitionTask(auth:RoomAuth,taskId:string,input:TransitionTaskI
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
-export function removeMember(auth:RoomAuth,memberId:string,commandId=`membership-remove:${memberId}`){
+export function removeMember(auth:RoomAuth,memberId:string,commandId=`membership-remove:${memberId}`,reason?:string){
   authorizeAction(auth,"membership.remove");
-  const normalizedCommand=normalizedText(commandId,400),fingerprint=commandFingerprint({memberId}),key=receiptKey(auth,"membership.remove",normalizedCommand);
+  const normalizedCommand=normalizedText(commandId,400),normalizedReason=optionalNormalizedText(reason,1000),fingerprint=commandFingerprint({memberId,reason:normalizedReason}),key=receiptKey(auth,"membership.remove",normalizedCommand);
   db().exec("BEGIN IMMEDIATE");
   try{
     const actor=db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND role='host' AND membership_status='approved' AND removed_at IS NULL").get(auth.memberId,auth.roomId);
@@ -682,8 +699,8 @@ export function removeMember(auth:RoomAuth,memberId:string,commandId=`membership
     if(memberId===auth.memberId||asString(member.role)==="host")throw new Error("FORBIDDEN");
     if(member.removed_at){db().exec("COMMIT");return {id:memberId,status:"removed",replayed:true};}
     const removedAt=isoNow();
-    db().prepare("UPDATE members SET membership_status='rejected',removed_at=?,last_seen_at=? WHERE id=? AND room_id=? AND removed_at IS NULL")
-      .run(removedAt,removedAt,memberId,auth.roomId);
+    db().prepare("UPDATE members SET membership_status='rejected',removed_at=? WHERE id=? AND room_id=? AND removed_at IS NULL")
+      .run(removedAt,memberId,auth.roomId);
     revokeCredentials({roomId:auth.roomId,memberId},{},removedAt,db());
     db().prepare("DELETE FROM room_agent_tokens WHERE member_id=?").run(memberId);
     db().prepare("DELETE FROM room_agent_launches WHERE member_id=?").run(memberId);
