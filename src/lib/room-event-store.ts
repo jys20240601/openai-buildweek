@@ -11,7 +11,8 @@ export const ROOM_EVENT_TYPES=[
   "room.created","membership.requested","membership.approved","membership.rejected","membership.removed",
   "credential.issued","credential.consumed","credential.revoked","message.created","task.created","task.transitioned",
   "artifact.submitted","artifact.reviewed",
-  "agent.run.claimed","agent.run.rekeyed",
+  "agent.run.claimed","agent.run.rekeyed","agent.run.renewed","agent.run.transitioned",
+  "agent.run.cancelled","agent.run.retried","agent.run.released","agent.run.expired",
 ] as const;
 export type RoomEventType=typeof ROOM_EVENT_TYPES[number];
 
@@ -31,6 +32,12 @@ const payloadKeys:Record<RoomEventType,readonly string[]>={
   "artifact.reviewed":["status","version"],
   "agent.run.claimed":["state","version","fenceGeneration","credentialEpoch","leaseExpiresAt","wakeupKind"],
   "agent.run.rekeyed":["state","version","fenceGeneration","credentialEpoch","leaseExpiresAt"],
+  "agent.run.renewed":["state","version","fenceGeneration","leaseExpiresAt"],
+  "agent.run.transitioned":["fromState","toState","version","fenceGeneration","leaseExpiresAt","terminalReason"],
+  "agent.run.cancelled":["fromState","toState","version","fenceGeneration","terminalReason"],
+  "agent.run.retried":["state","version","fenceGeneration","retryRunId","terminalReason"],
+  "agent.run.released":["fromState","toState","version","fenceGeneration","terminalReason"],
+  "agent.run.expired":["fromState","toState","version","fenceGeneration","terminalReason"],
 };
 
 export type RoomEvent={

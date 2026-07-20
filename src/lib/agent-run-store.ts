@@ -2,33 +2,101 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { authorizeAction,type CollabPrincipal } from "@/lib/collab-policy";
 import { commandFingerprint,findCommandReceipt,storeCommandReceipt,type CommandReceipt } from "@/lib/command-receipt-store";
-import { credentialById,issueCredential,revokeCredential } from "@/lib/credential-store";
+import { credentialById,credentialForSecretRecord,issueCredential,revokeCredential } from "@/lib/credential-store";
 import { database } from "@/lib/db";
-import { appendRoomEvent,notifyCommittedRoomEvents,type RoomEvent } from "@/lib/room-event-store";
+import { appendRoomEvent,notifyCommittedRoomEvents,type RoomEvent,type RoomEventType } from "@/lib/room-event-store";
 
 type Value=string|number|bigint|Uint8Array|null;
 type Row=Record<string,Value>;
 export type AgentRunAuth=CollabPrincipal;
+export type RunCredentialAuth={
+  memberId:string;roomId:string;code:string;displayName:string;role:"host"|"member";membershipStatus:"approved";
+  credentialClass:"run";credentialId:string;runId:string;revokedAt:string|null;expiresAt:string;
+};
+export type AgentRunCommandAuth=AgentRunAuth|RunCredentialAuth;
 export type ClaimAgentRunInput={wakeupId:string;expectedVersion:number;expectedFence:number;commandId:string};
 export type RekeyAgentRunInput={claimCommandId:string;expectedVersion:number;expectedFence:number;commandId:string};
 export type AppendAgentWakeupInput={roomId:string;sourceEventId:string;targetMemberId:string;wakeupKind:string;causeEventId?:string;taskId?:string;createdAt?:string;expiresAt?:string};
+export type AgentRunCommandInput={action:"renew"|"transition"|"complete"|"release"|"cancel"|"retry";toState?:RunState;expectedVersion:number;expectedFence:number;commandId:string;reason?:string};
+
+export const RUN_STATES=["queued","claimed","running","blocked","reviewing","done","cancelled","failed","expired","offline"] as const;
+export type RunState=typeof RUN_STATES[number];
+export const RUN_TERMINAL_REASONS=["completed","host_cancelled","connector_release","execution_failed","lease_expired","member_removed","credential_revoked"] as const;
+export type RunTerminalReason=typeof RUN_TERMINAL_REASONS[number];
 
 const LEASE_MS=2*60_000,MAX_RECOVERIES=3;
+const ACTIVE_STATES=new Set<RunState>(["claimed","running","blocked","reviewing"]);
+const RETRYABLE_STATES=new Set<RunState>(["cancelled","failed","expired","offline"]);
+const LEGAL_TRANSITIONS:Record<"claimed"|"running"|"blocked"|"reviewing",readonly RunState[]>={
+  claimed:["running","blocked"],
+  running:["blocked","reviewing","done","failed"],
+  blocked:["running","failed"],
+  reviewing:["running","done","failed"],
+};
 const text=(value:Value|undefined)=>value==null?"":String(value);
 const command=(value:string)=>{const normalized=value.normalize("NFC").trim();if(!normalized||[...normalized].length>400||/[\u0000-\u001f\u007f]/.test(normalized))throw new Error("INVALID_INPUT");return normalized;};
 const identifier=(value:string)=>{const normalized=value.normalize("NFC").trim();if(!normalized||[...normalized].length>200||/[\u0000-\u001f\u007f]/.test(normalized))throw new Error("INVALID_INPUT");return normalized;};
 const integer=(value:number)=>{if(!Number.isSafeInteger(value)||value<0)throw new Error("INVALID_INPUT");return value;};
 const receiptView=(receipt:CommandReceipt)=>({id:receipt.id,eventStartSequence:receipt.eventStartSequence,eventEndSequence:receipt.eventEndSequence});
-const key=(auth:AgentRunAuth,capability:string,commandId:string)=>({scopeType:"room" as const,scopeId:auth.roomId,actorScope:`member:${auth.memberId}:credential:${auth.credentialId}`,capability,commandId});
+const key=(auth:AgentRunCommandAuth,capability:string,commandId:string)=>({scopeType:"room" as const,scopeId:auth.roomId,actorScope:`member:${auth.memberId}:credential:${auth.credentialId}`,capability,commandId});
+const stateOf=(row:Row)=>text(row.state) as RunState;
 
-function runView(row:Row,now=new Date().toISOString()){
-  const leaseExpiresAt=text(row.lease_expires_at);
+function timestamps(row:Row){
+  return {
+    createdAt:text(row.created_at),updatedAt:text(row.updated_at),claimedAt:text(row.claimed_at)||null,
+    startedAt:text(row.started_at)||null,blockedAt:text(row.blocked_at)||null,reviewingAt:text(row.reviewing_at)||null,
+    completedAt:text(row.completed_at)||null,cancelledAt:text(row.cancelled_at)||null,failedAt:text(row.failed_at)||null,
+    expiredAt:text(row.expired_at)||null,offlineAt:text(row.offline_at)||null,
+  };
+}
+
+function leaseHealth(row:Row,now:string){
+  const state=stateOf(row),expiresAt=text(row.lease_expires_at);
+  if(state==="queued")return "unclaimed";
+  if(state==="expired")return "expired";
+  if(!ACTIVE_STATES.has(state))return "inactive";
+  return expiresAt<=now?"expired":"active";
+}
+
+function privateRunView(row:Row,now=new Date().toISOString()){
   return {
     id:text(row.id),roomId:text(row.room_id),memberId:text(row.member_id),wakeupId:text(row.wakeup_id),sourceEventId:text(row.source_event_id),
-    causeEventId:text(row.cause_event_id)||null,taskId:text(row.task_id)||null,claimCommandId:text(row.claim_command_id),state:text(row.state),
-    version:Number(row.version),fenceGeneration:Number(row.fence_generation),credentialEpoch:Number(row.credential_epoch),leaseExpiresAt,
-    leaseHealth:leaseExpiresAt<=now?"expired":"active",recoveryCount:Number(row.recovery_count),createdAt:text(row.created_at),updatedAt:text(row.updated_at),
+    causeEventId:text(row.cause_event_id)||null,taskId:text(row.task_id)||null,claimCommandId:text(row.claim_command_id),state:stateOf(row),
+    version:Number(row.version),fenceGeneration:Number(row.fence_generation),credentialEpoch:Number(row.credential_epoch),leaseExpiresAt:text(row.lease_expires_at),
+    leaseHealth:leaseHealth(row,now),recoveryCount:Number(row.recovery_count),terminalReason:text(row.terminal_reason)||null,...timestamps(row),
   };
+}
+
+function allowedActions(auth:AgentRunCommandAuth,row:Row){
+  const state=stateOf(row);
+  if(auth.credentialClass==="browser"&&auth.role==="host"){
+    if(RETRYABLE_STATES.has(state))return ["retry"];
+    if(state!=="done")return ["cancel"];
+    return [];
+  }
+  if(auth.credentialClass==="run"&&text(row.active_credential_id)===auth.credentialId&&ACTIVE_STATES.has(state)){
+    return state==="claimed"?["renew","transition","release"]:["renew","transition","complete","release"];
+  }
+  return [];
+}
+
+function projectedRunView(row:Row,auth:AgentRunCommandAuth,now:string,connection:DatabaseSync){
+  const latest=connection.prepare(`SELECT event_type,sequence,created_at FROM room_events
+    WHERE room_id=? AND (target_type='agent-run' AND target_id=? OR id=? AND event_type='agent.run.retried')
+    ORDER BY sequence DESC LIMIT 1`).get(auth.roomId,text(row.id),text(row.source_event_id)) as Row|undefined;
+  const source=connection.prepare("SELECT event_type,target_id FROM room_events WHERE id=? AND room_id=?").get(text(row.source_event_id),auth.roomId) as Row|undefined;
+  const member=connection.prepare("SELECT display_name FROM members WHERE id=? AND room_id=?").get(text(row.member_id),auth.roomId) as Row|undefined;
+  const state=stateOf(row),expiresAt=text(row.lease_expires_at),health=leaseHealth(row,now),retryOfRunId=text(source?.event_type)==="agent.run.retried"?text(source?.target_id):null;
+  const safe={
+    id:text(row.id),roomId:text(row.room_id),memberId:text(row.member_id),wakeupId:text(row.wakeup_id),sourceEventId:text(row.source_event_id),
+    causeEventId:text(row.cause_event_id)||null,taskId:text(row.task_id)||null,state,version:Number(row.version),fenceGeneration:Number(row.fence_generation),
+    leaseExpiresAt:expiresAt,leaseHealth:health,terminalReason:text(row.terminal_reason)||null,retryOfRunId,
+    cause:{eventId:text(row.cause_event_id)||text(row.source_event_id),taskId:text(row.task_id)||null},
+    lease:{expiresAt,health},
+    lastEvent:latest?{type:text(latest.event_type),sequence:Number(latest.sequence),createdAt:text(latest.created_at)}:null,
+    allowedActions:allowedActions(auth,row),...timestamps(row),
+  };
+  return auth.role==="host"?{...safe,member:{id:text(row.member_id),displayName:text(member?.display_name)}}:safe;
 }
 
 function assertRoomAgent(auth:AgentRunAuth,action:"run.claim"|"run.rekey",now:string,connection:DatabaseSync){
@@ -40,9 +108,68 @@ function assertRoomAgent(auth:AgentRunAuth,action:"run.claim"|"run.rekey",now:st
   if(!valid||!member)throw new Error("FORBIDDEN");
 }
 
-function replayResult(receipt:CommandReceipt){
+function assertMember(auth:AgentRunCommandAuth,connection:DatabaseSync){
+  const member=connection.prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL").get(auth.memberId,auth.roomId);
+  if(!member)throw new Error("FORBIDDEN");
+}
+
+function assertHost(auth:AgentRunCommandAuth,now:string,connection:DatabaseSync){
+  if(auth.credentialClass!=="browser"||auth.role!=="host"||!auth.credentialId)throw new Error("FORBIDDEN");
+  const credential=connection.prepare(`SELECT 1 FROM credentials WHERE id=? AND credential_class='browser' AND room_id=? AND member_id=?
+    AND revoked_at IS NULL AND consumed_at IS NULL AND expires_at>?`).get(auth.credentialId,auth.roomId,auth.memberId,now);
+  if(!credential)throw new Error("FORBIDDEN");
+  assertMember(auth,connection);
+}
+
+function claimReplayResult(receipt:CommandReceipt){
   const result=receipt.result;
   return {run:{id:String(result.runId),roomId:String(result.roomId),memberId:String(result.memberId),wakeupId:String(result.wakeupId),sourceEventId:String(result.sourceEventId),causeEventId:result.causeEventId?String(result.causeEventId):null,taskId:result.taskId?String(result.taskId):null,claimCommandId:String(result.claimCommandId),state:String(result.state),version:Number(result.version),fenceGeneration:Number(result.fenceGeneration),credentialEpoch:Number(result.credentialEpoch),leaseExpiresAt:String(result.leaseExpiresAt),leaseHealth:String(result.leaseHealth),recoveryCount:Number(result.recoveryCount),replayed:true,receipt:receiptView(receipt)}};
+}
+
+function mutationReplayResult(receipt:CommandReceipt){
+  const stored=receipt.result.run;
+  if(!stored||typeof stored!=="object"||Array.isArray(stored))throw new Error("INVALID_RECEIPT");
+  return {run:{...stored as Record<string,unknown>,replayed:true,receipt:receiptView(receipt)}};
+}
+
+function terminalReasonFor(toState:RunState,reason?:string):RunTerminalReason|null{
+  if(toState==="done")return "completed";
+  if(toState==="failed"){
+    const normalized=reason?.normalize("NFC").trim()||"execution_failed";
+    if(normalized!=="execution_failed")throw new Error("INVALID_INPUT");
+    return normalized;
+  }
+  if(reason)throw new Error("INVALID_INPUT");
+  return null;
+}
+
+function timestampColumn(state:RunState){
+  return ({running:"started_at",blocked:"blocked_at",reviewing:"reviewing_at",done:"completed_at",cancelled:"cancelled_at",failed:"failed_at",expired:"expired_at",offline:"offline_at"} as Partial<Record<RunState,string>>)[state];
+}
+
+function expireRow(row:Row,now:string,connection:DatabaseSync){
+  const state=stateOf(row);if(!ACTIVE_STATES.has(state)||text(row.lease_expires_at)>now)return undefined;
+  const activeId=text(row.active_credential_id),nextVersion=Number(row.version)+1,nextFence=Number(row.fence_generation)+1;
+  const changed=connection.prepare(`UPDATE agent_runs SET state='expired',version=?,fence_generation=?,active_credential_id=NULL,
+    terminal_reason='lease_expired',updated_at=?,expired_at=COALESCE(expired_at,?) WHERE id=? AND state=? AND version=? AND fence_generation=? AND lease_expires_at<=?`)
+    .run(nextVersion,nextFence,now,now,text(row.id),state,Number(row.version),Number(row.fence_generation),now);
+  if(Number(changed.changes)!==1)return undefined;
+  if(activeId)revokeCredential(activeId,{roomId:text(row.room_id),memberId:text(row.member_id)},now,connection);
+  return appendRoomEvent(connection,{roomId:text(row.room_id),type:"agent.run.expired",actorMemberId:text(row.member_id),targetType:"agent-run",targetId:text(row.id),targetMemberId:text(row.member_id),causeEventId:text(row.source_event_id),correlationId:`run:${text(row.id)}`,payload:{fromState:state,toState:"expired",version:nextVersion,fenceGeneration:nextFence,terminalReason:"lease_expired"},createdAt:now});
+}
+
+function expireDueRuns(roomId:string,connection:DatabaseSync){
+  const now=new Date().toISOString(),events:RoomEvent[]=[];
+  for(const row of connection.prepare(`SELECT * FROM agent_runs WHERE room_id=? AND state IN('claimed','running','blocked','reviewing') AND lease_expires_at<=? ORDER BY created_at,id`).all(roomId,now) as Row[]){
+    const event=expireRow(row,now,connection);if(event)events.push(event);
+  }
+  return events;
+}
+
+function finishMutation(connection:DatabaseSync,event:RoomEvent,receiptKey:ReturnType<typeof key>,fingerprint:string,row:Row,auth:AgentRunCommandAuth,now:string){
+  const run=projectedRunView(row,auth,now,connection),receipt=storeCommandReceipt(connection,receiptKey,fingerprint,{run},{start:event.sequence,end:event.sequence},now);
+  connection.exec("COMMIT");notifyCommittedRoomEvents(event);
+  return {run:{...run,replayed:false,receipt:receiptView(receipt)}};
 }
 
 export function appendAgentWakeup(input:AppendAgentWakeupInput,connection:DatabaseSync=database()){
@@ -60,19 +187,29 @@ export function claimAgentRun(auth:AgentRunAuth,input:ClaimAgentRunInput,connect
   connection.exec("BEGIN IMMEDIATE");
   try{
     assertRoomAgent(auth,"run.claim",now,connection);
-    const replay=findCommandReceipt(connection,receiptKey,fingerprint);if(replay){connection.exec("COMMIT");return replayResult(replay);}
+    const replay=findCommandReceipt(connection,receiptKey,fingerprint);if(replay){connection.exec("COMMIT");return claimReplayResult(replay);}
     const wakeup=connection.prepare("SELECT * FROM agent_wakeups WHERE id=? AND room_id=? AND target_member_id=?").get(wakeupId,auth.roomId,auth.memberId) as Row|undefined;
     if(!wakeup)throw new Error("WAKEUP_NOT_FOUND");
-    if(text(wakeup.state)!=="queued"||wakeup.claimed_run_id)throw new Error("WAKEUP_UNAVAILABLE");
+    if(text(wakeup.state)!=="queued")throw new Error("WAKEUP_UNAVAILABLE");
     if(text(wakeup.expires_at)&&text(wakeup.expires_at)<=now)throw new Error("WAKEUP_UNAVAILABLE");
     if(Number(wakeup.version)!==expectedVersion)throw new Error("STALE_VERSION");
     if(Number(wakeup.fence_generation)!==expectedFence)throw new Error("FENCE_MISMATCH");
-    const runId=randomUUID(),leaseExpiresAt=new Date(Date.parse(now)+LEASE_MS).toISOString(),member=connection.prepare("SELECT user_id FROM members WHERE id=? AND room_id=?").get(auth.memberId,auth.roomId) as Row;
+    const linkedRunId=text(wakeup.claimed_run_id),runId=linkedRunId||randomUUID(),leaseExpiresAt=new Date(Date.parse(now)+LEASE_MS).toISOString(),member=connection.prepare("SELECT user_id FROM members WHERE id=? AND room_id=?").get(auth.memberId,auth.roomId) as Row;
+    if(linkedRunId){
+      const queued=connection.prepare("SELECT 1 FROM agent_runs WHERE id=? AND wakeup_id=? AND room_id=? AND member_id=? AND state='queued' AND version=? AND fence_generation=? AND active_credential_id IS NULL").get(runId,wakeupId,auth.roomId,auth.memberId,expectedVersion,expectedFence);
+      if(!queued)throw new Error("WAKEUP_UNAVAILABLE");
+    }
     const issued=issueCredential({credentialClass:"run",audience:`run:${runId}`,subjectUserId:text(member.user_id)||undefined,roomId:auth.roomId,memberId:auth.memberId,purpose:"agent-run",scopes:["run.execute"],createdAt:now,expiresAt:leaseExpiresAt,secretPrefix:"ocr_"},connection);
-    connection.prepare(`INSERT INTO agent_runs(id,room_id,member_id,wakeup_id,source_event_id,cause_event_id,task_id,claim_command_id,state,version,fence_generation,credential_epoch,claimed_by_credential_id,active_credential_id,lease_expires_at,deadline_at,created_at,updated_at,claimed_at)
+    if(linkedRunId){
+      const changed=connection.prepare(`UPDATE agent_runs SET claim_command_id=?,state='claimed',version=1,fence_generation=1,credential_epoch=1,
+        claimed_by_credential_id=?,active_credential_id=?,lease_expires_at=?,deadline_at=?,terminal_reason=NULL,updated_at=?,claimed_at=?
+        WHERE id=? AND state='queued' AND version=? AND fence_generation=? AND active_credential_id IS NULL`)
+        .run(commandId,auth.credentialId!,issued.credential.id,leaseExpiresAt,leaseExpiresAt,now,now,runId,expectedVersion,expectedFence);
+      if(Number(changed.changes)!==1)throw new Error("WAKEUP_UNAVAILABLE");
+    }else connection.prepare(`INSERT INTO agent_runs(id,room_id,member_id,wakeup_id,source_event_id,cause_event_id,task_id,claim_command_id,state,version,fence_generation,credential_epoch,claimed_by_credential_id,active_credential_id,lease_expires_at,deadline_at,created_at,updated_at,claimed_at)
       VALUES(?,?,?,?,?,?,?,?, 'claimed',1,1,1,?,?,?,?,?,?,?)`).run(runId,auth.roomId,auth.memberId,wakeupId,text(wakeup.source_event_id),text(wakeup.cause_event_id)||null,text(wakeup.task_id)||null,commandId,auth.credentialId!,issued.credential.id,leaseExpiresAt,leaseExpiresAt,now,now,now);
-    const changed=connection.prepare("UPDATE agent_wakeups SET state='claimed',version=1,fence_generation=1,claimed_run_id=?,claimed_at=? WHERE id=? AND state='queued' AND version=? AND fence_generation=?").run(runId,now,wakeupId,expectedVersion,expectedFence);
-    if(Number(changed.changes)!==1)throw new Error("WAKEUP_UNAVAILABLE");
+    const wakeupChanged=connection.prepare("UPDATE agent_wakeups SET state='claimed',version=1,fence_generation=1,claimed_run_id=?,claimed_at=? WHERE id=? AND state='queued' AND version=? AND fence_generation=?").run(runId,now,wakeupId,expectedVersion,expectedFence);
+    if(Number(wakeupChanged.changes)!==1)throw new Error("WAKEUP_UNAVAILABLE");
     const event=appendRoomEvent(connection,{roomId:auth.roomId,type:"agent.run.claimed",actorMemberId:auth.memberId,targetType:"agent-run",targetId:runId,targetMemberId:auth.memberId,causeEventId:text(wakeup.source_event_id),correlationId:`run:${runId}`,commandId,payload:{state:"claimed",version:1,fenceGeneration:1,credentialEpoch:1,leaseExpiresAt,wakeupKind:text(wakeup.wakeup_kind)},createdAt:now});
     const stored={runId,roomId:auth.roomId,memberId:auth.memberId,wakeupId,sourceEventId:text(wakeup.source_event_id),causeEventId:text(wakeup.cause_event_id)||null,taskId:text(wakeup.task_id)||null,claimCommandId:commandId,state:"claimed",version:1,fenceGeneration:1,credentialEpoch:1,leaseExpiresAt,leaseHealth:"active",recoveryCount:0,credentialId:issued.credential.id},receipt=storeCommandReceipt(connection,receiptKey,fingerprint,stored,{start:event.sequence,end:event.sequence},now);
     connection.exec("COMMIT");notifyCommittedRoomEvents(event);
@@ -85,7 +222,7 @@ export function rekeyAgentRunAuthority(auth:AgentRunAuth,runIdInput:string,input
   connection.exec("BEGIN IMMEDIATE");
   try{
     assertRoomAgent(auth,"run.rekey",now,connection);
-    const replay=findCommandReceipt(connection,receiptKey,fingerprint);if(replay){connection.exec("COMMIT");return replayResult(replay);}
+    const replay=findCommandReceipt(connection,receiptKey,fingerprint);if(replay){connection.exec("COMMIT");return claimReplayResult(replay);}
     const row=connection.prepare("SELECT * FROM agent_runs WHERE id=? AND room_id=? AND member_id=?").get(runId,auth.roomId,auth.memberId) as Row|undefined;if(!row)throw new Error("RUN_NOT_FOUND");
     if(text(row.claimed_by_credential_id)!==auth.credentialId)throw new Error("FORBIDDEN");
     if(text(row.claim_command_id)!==claimCommandId)throw new Error("CLAIM_COMMAND_MISMATCH");
@@ -106,7 +243,102 @@ export function rekeyAgentRunAuthority(auth:AgentRunAuth,runIdInput:string,input
   }catch(error){try{connection.exec("ROLLBACK");}catch{}throw error;}
 }
 
-export function listOwnAgentRuns(auth:AgentRunAuth,limit=100,connection:DatabaseSync=database()){
+export function authenticateAgentRunRequest(request:Request,expectedCode?:string,expectedRunId?:string,connection:DatabaseSync=database()){
+  const header=request.headers.get("authorization")||"";if(!header.startsWith("Bearer "))return undefined;
+  const token=header.slice(7).trim();if(!token||token.length>200)return undefined;
+  const credential=credentialForSecretRecord(token,connection);
+  if(credential?.credentialClass!=="run"||credential.purpose!=="agent-run"||!credential.roomId||!credential.memberId||!credential.scopes.includes("run.execute"))return undefined;
+  const runId=credential.audience.startsWith("run:")?credential.audience.slice(4):"";if(!runId||expectedRunId&&runId!==expectedRunId)return undefined;
+  const member=connection.prepare(`SELECT m.id member_id,m.room_id,m.display_name,m.role,r.code FROM members m JOIN rooms r ON r.id=m.room_id
+    WHERE m.id=? AND m.room_id=? AND m.membership_status='approved' AND m.removed_at IS NULL`).get(credential.memberId,credential.roomId) as Row|undefined;
+  if(!member||expectedCode&&text(member.code)!==expectedCode.toUpperCase())return undefined;
+  return {memberId:text(member.member_id),roomId:text(member.room_id),code:text(member.code),displayName:text(member.display_name),role:text(member.role) as "host"|"member",membershipStatus:"approved" as const,credentialClass:"run" as const,credentialId:credential.id,runId,revokedAt:credential.revokedAt,expiresAt:credential.expiresAt};
+}
+
+export function commandAgentRun(auth:AgentRunCommandAuth,runIdInput:string,input:AgentRunCommandInput,connection:DatabaseSync=database()){
+  const runId=identifier(runIdInput),commandId=command(input.commandId),expectedVersion=integer(input.expectedVersion),expectedFence=integer(input.expectedFence),action=input.action,toState=input.toState,reason=input.reason?.normalize("NFC").trim();
+  if(!["renew","transition","complete","release","cancel","retry"].includes(action)||toState!==undefined&&!RUN_STATES.includes(toState)||reason&&[...reason].length>200)throw new Error("INVALID_INPUT");
+  const targetState=action==="complete"?"done":toState,capability=`agent.run.${action==="complete"?"transition":action}`,fingerprint=commandFingerprint({runId,action,toState:targetState||null,expectedVersion,expectedFence,reason:reason||null}),receiptKey=key(auth,capability,commandId),now=new Date().toISOString();
+  connection.exec("BEGIN IMMEDIATE");
+  try{
+    const replay=findCommandReceipt(connection,receiptKey,fingerprint);if(replay){connection.exec("COMMIT");return mutationReplayResult(replay);}
+    const row=connection.prepare("SELECT * FROM agent_runs WHERE id=? AND room_id=?").get(runId,auth.roomId) as Row|undefined;if(!row)throw new Error("RUN_NOT_FOUND");
+    assertMember(auth,connection);
+    if(action==="cancel"||action==="retry")assertHost(auth,now,connection);
+    else{
+      if(auth.credentialClass!=="run"||auth.runId!==runId||text(row.member_id)!==auth.memberId)throw new Error("FORBIDDEN");
+      if(ACTIVE_STATES.has(stateOf(row))&&text(row.lease_expires_at)<=now){
+        const expired=expireRow(row,now,connection);connection.exec("COMMIT");if(expired)notifyCommittedRoomEvents(expired);throw new Error("LEASE_EXPIRED");
+      }
+      const credential=connection.prepare(`SELECT 1 FROM credentials WHERE id=? AND credential_class='run' AND audience=? AND room_id=? AND member_id=?
+        AND purpose='agent-run' AND revoked_at IS NULL AND consumed_at IS NULL AND expires_at>?`).get(auth.credentialId,`run:${runId}`,auth.roomId,auth.memberId,now);
+      if(!credential||text(row.active_credential_id)!==auth.credentialId)throw new Error("FORBIDDEN");
+    }
+    if(Number(row.fence_generation)!==expectedFence)throw new Error("FENCE_MISMATCH");
+    if(Number(row.version)!==expectedVersion)throw new Error("STALE_VERSION");
+    const fromState=stateOf(row);
+
+    if(action==="retry"){
+      if(!RETRYABLE_STATES.has(fromState))throw new Error("INVALID_TRANSITION");
+      const retryRunId=randomUUID(),wakeupId=randomUUID(),event=appendRoomEvent(connection,{roomId:auth.roomId,type:"agent.run.retried",actorMemberId:auth.memberId,targetType:"agent-run",targetId:runId,targetMemberId:text(row.member_id),causeEventId:text(row.source_event_id),correlationId:`run:${retryRunId}`,commandId,payload:{state:"queued",version:0,fenceGeneration:0,retryRunId,terminalReason:text(row.terminal_reason)},createdAt:now});
+      connection.prepare(`INSERT INTO agent_wakeups(id,room_id,source_event_id,target_member_id,wakeup_kind,state,version,fence_generation,cause_event_id,task_id,claimed_run_id,created_at)
+        VALUES(?,?,?,?,?,'queued',0,0,?,?,?,?)`).run(wakeupId,auth.roomId,event.id,text(row.member_id),"host.retry",text(row.source_event_id),text(row.task_id)||null,retryRunId,now);
+      connection.prepare(`INSERT INTO agent_runs(id,room_id,member_id,wakeup_id,source_event_id,cause_event_id,task_id,claim_command_id,state,version,fence_generation,credential_epoch,claimed_by_credential_id,active_credential_id,lease_expires_at,deadline_at,terminal_reason,created_at,updated_at,claimed_at)
+        VALUES(?,?,?,?,?,?,?,?, 'queued',0,0,0,?,NULL,?,?,NULL,?,?,?)`).run(retryRunId,auth.roomId,text(row.member_id),wakeupId,event.id,text(row.source_event_id),text(row.task_id)||null,`retry:${commandId}`,text(row.claimed_by_credential_id),now,new Date(Date.parse(now)+15*60_000).toISOString(),now,now,now);
+      const retried=connection.prepare("SELECT * FROM agent_runs WHERE id=?").get(retryRunId) as Row;
+      return {...finishMutation(connection,event,receiptKey,fingerprint,retried,auth,now),created:true};
+    }
+
+    if(action==="renew"){
+      if(!ACTIVE_STATES.has(fromState))throw new Error("INVALID_TRANSITION");
+      const nextVersion=expectedVersion+1,leaseExpiresAt=new Date(Date.parse(now)+LEASE_MS).toISOString(),activeId=text(row.active_credential_id);
+      const changed=connection.prepare("UPDATE agent_runs SET version=?,lease_expires_at=?,updated_at=? WHERE id=? AND state=? AND version=? AND fence_generation=? AND active_credential_id=? AND lease_expires_at>?").run(nextVersion,leaseExpiresAt,now,runId,fromState,expectedVersion,expectedFence,activeId,now);
+      if(Number(changed.changes)!==1)throw new Error("FENCE_MISMATCH");
+      connection.prepare("UPDATE credentials SET expires_at=? WHERE id=? AND revoked_at IS NULL AND consumed_at IS NULL").run(leaseExpiresAt,activeId);
+      const event=appendRoomEvent(connection,{roomId:auth.roomId,type:"agent.run.renewed",actorMemberId:auth.memberId,targetType:"agent-run",targetId:runId,targetMemberId:auth.memberId,causeEventId:text(row.source_event_id),correlationId:`run:${runId}`,commandId,payload:{state:fromState,version:nextVersion,fenceGeneration:expectedFence,leaseExpiresAt},createdAt:now});
+      const updated=connection.prepare("SELECT * FROM agent_runs WHERE id=?").get(runId) as Row;return finishMutation(connection,event,receiptKey,fingerprint,updated,auth,now);
+    }
+
+    if(action==="cancel"){
+      if(!ACTIVE_STATES.has(fromState)&&fromState!=="queued")throw new Error("INVALID_TRANSITION");
+      if(ACTIVE_STATES.has(fromState)&&text(row.lease_expires_at)<=now){const expired=expireRow(row,now,connection);connection.exec("COMMIT");if(expired)notifyCommittedRoomEvents(expired);throw new Error("LEASE_EXPIRED");}
+      const nextVersion=expectedVersion+1,nextFence=expectedFence+1,activeId=text(row.active_credential_id);
+      const changed=connection.prepare(`UPDATE agent_runs SET state='cancelled',version=?,fence_generation=?,active_credential_id=NULL,terminal_reason='host_cancelled',updated_at=?,cancelled_at=COALESCE(cancelled_at,?) WHERE id=? AND state=? AND version=? AND fence_generation=?`).run(nextVersion,nextFence,now,now,runId,fromState,expectedVersion,expectedFence);
+      if(Number(changed.changes)!==1)throw new Error("FENCE_MISMATCH");if(activeId)revokeCredential(activeId,{roomId:auth.roomId,memberId:text(row.member_id)},now,connection);
+      const event=appendRoomEvent(connection,{roomId:auth.roomId,type:"agent.run.cancelled",actorMemberId:auth.memberId,targetType:"agent-run",targetId:runId,targetMemberId:text(row.member_id),causeEventId:text(row.source_event_id),correlationId:`run:${runId}`,commandId,payload:{fromState,toState:"cancelled",version:nextVersion,fenceGeneration:nextFence,terminalReason:"host_cancelled"},createdAt:now});
+      const updated=connection.prepare("SELECT * FROM agent_runs WHERE id=?").get(runId) as Row;return finishMutation(connection,event,receiptKey,fingerprint,updated,auth,now);
+    }
+
+    if(action==="release"){
+      if(!ACTIVE_STATES.has(fromState))throw new Error("INVALID_TRANSITION");
+      const nextVersion=expectedVersion+1,nextFence=expectedFence+1,activeId=text(row.active_credential_id);
+      const changed=connection.prepare(`UPDATE agent_runs SET state='offline',version=?,fence_generation=?,active_credential_id=NULL,terminal_reason='connector_release',updated_at=?,offline_at=COALESCE(offline_at,?) WHERE id=? AND state=? AND version=? AND fence_generation=? AND active_credential_id=? AND lease_expires_at>?`).run(nextVersion,nextFence,now,now,runId,fromState,expectedVersion,expectedFence,activeId,now);
+      if(Number(changed.changes)!==1)throw new Error("FENCE_MISMATCH");revokeCredential(activeId,{roomId:auth.roomId,memberId:auth.memberId},now,connection);
+      const event=appendRoomEvent(connection,{roomId:auth.roomId,type:"agent.run.released",actorMemberId:auth.memberId,targetType:"agent-run",targetId:runId,targetMemberId:auth.memberId,causeEventId:text(row.source_event_id),correlationId:`run:${runId}`,commandId,payload:{fromState,toState:"offline",version:nextVersion,fenceGeneration:nextFence,terminalReason:"connector_release"},createdAt:now});
+      const updated=connection.prepare("SELECT * FROM agent_runs WHERE id=?").get(runId) as Row;return finishMutation(connection,event,receiptKey,fingerprint,updated,auth,now);
+    }
+
+    if(!targetState||!ACTIVE_STATES.has(fromState)||!LEGAL_TRANSITIONS[fromState as keyof typeof LEGAL_TRANSITIONS].includes(targetState))throw new Error("INVALID_TRANSITION");
+    const terminalReason=terminalReasonFor(targetState,reason),terminal=terminalReason!==null,nextVersion=expectedVersion+1,nextFence=terminal?expectedFence+1:expectedFence,activeId=text(row.active_credential_id),column=timestampColumn(targetState);
+    if(!column)throw new Error("INVALID_TRANSITION");
+    const changed=connection.prepare(`UPDATE agent_runs SET state=?,version=?,fence_generation=?,active_credential_id=?,terminal_reason=?,updated_at=?,${column}=COALESCE(${column},?) WHERE id=? AND state=? AND version=? AND fence_generation=? AND active_credential_id=? AND lease_expires_at>?`)
+      .run(targetState,nextVersion,nextFence,terminal?null:activeId,terminalReason,now,now,runId,fromState,expectedVersion,expectedFence,activeId,now);
+    if(Number(changed.changes)!==1)throw new Error("FENCE_MISMATCH");if(terminal)revokeCredential(activeId,{roomId:auth.roomId,memberId:auth.memberId},now,connection);
+    const event=appendRoomEvent(connection,{roomId:auth.roomId,type:"agent.run.transitioned",actorMemberId:auth.memberId,targetType:"agent-run",targetId:runId,targetMemberId:auth.memberId,causeEventId:text(row.source_event_id),correlationId:`run:${runId}`,commandId,payload:{fromState,toState:targetState,version:nextVersion,fenceGeneration:nextFence,leaseExpiresAt:text(row.lease_expires_at),terminalReason},createdAt:now});
+    const updated=connection.prepare("SELECT * FROM agent_runs WHERE id=?").get(runId) as Row;return finishMutation(connection,event,receiptKey,fingerprint,updated,auth,now);
+  }catch(error){try{connection.exec("ROLLBACK");}catch{}throw error;}
+}
+
+export function listAgentRuns(auth:AgentRunAuth,limit=100,connection:DatabaseSync=database()){
   authorizeAction(auth,"room.read");if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw new Error("INVALID_INPUT");
-  return (connection.prepare("SELECT * FROM agent_runs WHERE room_id=? AND member_id=? ORDER BY created_at DESC,id DESC LIMIT ?").all(auth.roomId,auth.memberId,limit) as Row[]).map(row=>runView(row));
+  connection.exec("BEGIN IMMEDIATE");let events:RoomEvent[]=[];
+  try{
+    assertMember(auth,connection);events=expireDueRuns(auth.roomId,connection);
+    const rows=(auth.role==="host"?connection.prepare("SELECT * FROM agent_runs WHERE room_id=? ORDER BY created_at DESC,id DESC LIMIT ?").all(auth.roomId,limit):connection.prepare("SELECT * FROM agent_runs WHERE room_id=? AND member_id=? ORDER BY created_at DESC,id DESC LIMIT ?").all(auth.roomId,auth.memberId,limit)) as Row[],now=new Date().toISOString();
+    const runs=rows.map(row=>projectedRunView(row,auth,now,connection));connection.exec("COMMIT");if(events.length)notifyCommittedRoomEvents(events);return runs;
+  }catch(error){try{connection.exec("ROLLBACK");}catch{}throw error;}
+}
+
+export function listOwnAgentRuns(auth:AgentRunAuth,limit=100,connection:DatabaseSync=database()){
+  return listAgentRuns(auth,limit,connection);
 }
