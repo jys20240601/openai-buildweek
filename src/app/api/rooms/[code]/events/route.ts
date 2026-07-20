@@ -8,7 +8,7 @@ export const runtime = "nodejs";
 export async function GET(request: Request, { params }: { params: Promise<{ code: string }> }) {
   const { code } = await params, auth = authorize(request, code);
   if (auth instanceof Response) return auth;
-  const query=new URL(request.url).searchParams,queryCursor=query.get("after"),headerCursor=request.headers.get("last-event-id"),rawCursor=headerCursor??queryCursor,after=rawCursor===null?undefined:rawCursor!==""&&Number(rawCursor);
+  const query=new URL(request.url).searchParams,queryCursor=query.get("after"),headerCursor=request.headers.get("last-event-id"),rawCursor=headerCursor??queryCursor,after=rawCursor===null||rawCursor===""?undefined:Number(rawCursor);
   const viewer={memberId:auth.memberId,role:auth.role};
   const preflight=readRoomEventRange(auth.roomId,{after,limit:200,viewer},()=>snapshot(auth));
   if(preflight.kind==="repair")return Response.json(preflight,{headers:{"Cache-Control":"no-store"}});
