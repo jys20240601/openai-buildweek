@@ -4,11 +4,11 @@ milestone: v1.0
 milestone_name: milestone
 current_phase: 2
 current_phase_name: Durable Event, Replay, and Trigger Engine
-status: phase-complete
-stopped_at: Completed 02-12-PLAN.md
-last_updated: "2026-07-21T00:00:00.000Z"
+status: verifying
+stopped_at: Phase 2 verification returned human_needed — 3 UAT items await sign-off
+last_updated: "2026-07-21T05:20:00.000Z"
 last_activity: 2026-07-21
-last_activity_desc: Held-out backstops, CI release gate, and Phase 2 closure completed
+last_activity_desc: Phase 2 code review fixed 4 blockers; verifier scored 13/13 with 3 human items
 progress:
   total_phases: 2
   completed_phases: 1
@@ -140,6 +140,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-21T00:00:00.000Z
-Stopped at: Completed 02-12-PLAN.md
-Resume file: None
+Last session: 2026-07-21T05:20:00.000Z
+Stopped at: Phase 2 gates complete — code review (4 blockers fixed), regression, and verifier all run. Verifier returned human_needed with 13/13 must-haves verified and no gaps; 3 items await human sign-off in 02-UAT.md. Phase intentionally NOT marked complete.
+Resume file: None — run /gsd-verify-work 2 to walk the UAT items
