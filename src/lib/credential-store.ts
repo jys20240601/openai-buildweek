@@ -136,6 +136,12 @@ export function credentialForSecret(secret: string, at = nowIso(), connection: D
   return view(row);
 }
 
+export function credentialForSecretRecord(secret:string,connection:DatabaseSync=database()){
+  if(!secret||secret.length>256)return undefined;
+  const hash=secretHash(secret),row=connection.prepare("SELECT * FROM credentials WHERE secret_hash=?").get(hash) as Row|undefined;
+  return row&&sameHash(hash,asString(row.secret_hash))?view(row):undefined;
+}
+
 export function authenticateCredential(secret: string, expected: CredentialExpectation, connection: DatabaseSync = database()) {
   const at = expected.at || nowIso();
   const credential = credentialForSecret(secret,at,connection);

@@ -4,7 +4,7 @@ import { basename, resolve, sep } from "node:path";
 import { authorizeAction, type CollabPrincipal } from "@/lib/collab-policy";
 import { appendAuditEvent } from "@/lib/audit-store";
 import { deriveCollaborationProjection,type CollaborationProjection } from "@/lib/collab-projection";
-import { authenticateCredential, consumeCredential, credentialForSecret, issueCredential, listCredentials, revokeCredential, revokeCredentialBySecret, revokeCredentials } from "@/lib/credential-store";
+import { authenticateCredential, consumeCredential, credentialForSecret,credentialForSecretRecord, issueCredential, listCredentials, revokeCredential, revokeCredentialBySecret, revokeCredentials } from "@/lib/credential-store";
 import { database } from "@/lib/db";
 import { appendRoomEvent,notifyCommittedRoomEvents,type AppendRoomEventInput,type RoomEvent } from "@/lib/room-event-store";
 import { commandFingerprint,findCommandReceipt,storeCommandReceipt,type CommandReceipt } from "@/lib/command-receipt-store";
@@ -197,35 +197,52 @@ const artifactView = (artifact: Row) => ({
   createdAt: asString(artifact.created_at), reviewedAt: asString(artifact.reviewed_at) || null,
 });
 
-export function createRoom(title: string, hostName: string) {
-  const createdAt = isoNow(), room = { id: randomUUID(), code: roomCode(), title, createdAt };
-  const member = { id: randomUUID(), displayName: hostName, role: "host" as const, online: true };
+export function createRoom(title: string, hostName: string,user:{id:string},commandId:string) {
+  const normalizedTitle=normalizedText(title,100),normalizedHost=normalizedText(hostName,60),normalizedCommand=normalizedText(commandId,400);
+  const key={scopeType:"account" as const,scopeId:user.id,actorScope:`account:${user.id}`,capability:"room.create",commandId:normalizedCommand},fingerprint=commandFingerprint({title:normalizedTitle,hostName:normalizedHost});
   db().exec("BEGIN IMMEDIATE");
-  try {
+  try{
+    const replay=findCommandReceipt(db(),key,fingerprint);
+    if(replay){
+      const roomRow=db().prepare("SELECT * FROM rooms WHERE id=?").get(String(replay.result.roomId||"")) as Row|undefined,memberRow=db().prepare("SELECT * FROM members WHERE id=?").get(String(replay.result.memberId||"")) as Row|undefined;
+      if(!roomRow||!memberRow)throw new Error("COMMAND_RECEIPT_CORRUPT");db().exec("COMMIT");
+      return{room:{id:asString(roomRow.id),code:asString(roomRow.code),title:asString(roomRow.title),createdAt:asString(roomRow.created_at),hostMemberId:asString(memberRow.id)},member:{id:asString(memberRow.id),displayName:asString(memberRow.display_name),role:"host" as const,online:true},credentialId:String(replay.result.credentialId),replayed:true,receipt:receiptView(replay)};
+    }
+  const createdAt = isoNow(), room = { id: randomUUID(), code: roomCode(), title:normalizedTitle, createdAt };
+  const member = { id: randomUUID(), displayName:normalizedHost, role: "host" as const, online: true };
     db().prepare("INSERT INTO rooms(id,code,title,created_at) VALUES(?,?,?,?)").run(room.id,room.code,room.title,createdAt);
-    db().prepare("INSERT INTO members(id,room_id,display_name,role,token_hash,last_seen_at,created_at) VALUES(?,?,?,?,?,?,?)")
-      .run(member.id,room.id,member.displayName,member.role,legacyMarker(),createdAt,createdAt);
-    const issued=issueCredential({credentialClass:"browser",audience:`room:${room.id}`,roomId:room.id,memberId:member.id,purpose:"room-access",scopes:browserRoomScopes,createdAt,expiresAt:farFuture,secretPrefix:"oc_"},db());
+    db().prepare("INSERT INTO members(id,room_id,user_id,display_name,role,token_hash,last_seen_at,created_at) VALUES(?,?,?,?,?,?,?,?)")
+      .run(member.id,room.id,user.id,member.displayName,member.role,legacyMarker(),createdAt,createdAt);
+    const issued=issueCredential({credentialClass:"browser",audience:`room:${room.id}`,subjectUserId:user.id,roomId:room.id,memberId:member.id,purpose:"room-access",scopes:browserRoomScopes,createdAt,expiresAt:farFuture,secretPrefix:"oc_"},db());
     const event=roomEvent({roomId:room.id,type:"room.created",actorMemberId:member.id,targetType:"room",targetId:room.id,payload:{postLinked:false},createdAt});
+    const receipt=storeCommandReceipt(db(),key,fingerprint,{roomId:room.id,memberId:member.id,credentialId:issued.credential.id},{start:event.sequence,end:event.sequence},createdAt);
     commitRoomEvents(event);
-    return { room: { ...room, hostMemberId: member.id }, member, token:issued.secret };
+    return { room: { ...room, hostMemberId: member.id }, member, token:issued.secret,credentialId:issued.credential.id,replayed:false,receipt:receiptView(receipt) };
   } catch (error) { try { db().exec("ROLLBACK"); } catch {} throw error; }
 }
 
-export function joinRoom(code: string, displayName: string, agentLabel?: string) {
+export function joinRoom(code: string, displayName: string,user:{id:string},agentLabel:string|undefined,commandId:string) {
   const room = db().prepare("SELECT id,code,title,created_at FROM rooms WHERE code=?").get(code) as Row | undefined;
   if (!room) return undefined;
-  const createdAt = isoNow(), member = { id: randomUUID(), displayName, role: "member" as const, agentLabel: agentLabel || null, online: true };
+  const normalizedName=normalizedText(displayName,60),normalizedCommand=normalizedText(commandId,400),normalizedLabel=agentLabel?normalizedText(agentLabel,100):null;
+  const key={scopeType:"account" as const,scopeId:user.id,actorScope:`account:${user.id}`,capability:"membership.request",commandId:normalizedCommand},fingerprint=commandFingerprint({roomCode:code,displayName:normalizedName,agentLabel:normalizedLabel});
+  const createdAt = isoNow(), member = { id: randomUUID(), displayName:normalizedName, role: "member" as const, agentLabel: normalizedLabel, online: true };
   db().exec("BEGIN IMMEDIATE");try{
-    db().prepare("INSERT INTO members(id,room_id,display_name,role,token_hash,agent_label,last_seen_at,created_at) VALUES(?,?,?,?,?,?,?,?)")
-      .run(member.id,asString(room.id),displayName,member.role,legacyMarker(),member.agentLabel,createdAt,createdAt);
-    const issued=issueCredential({credentialClass:"browser",audience:`room:${asString(room.id)}`,roomId:asString(room.id),memberId:member.id,purpose:"room-access",scopes:browserRoomScopes,createdAt,expiresAt:farFuture,secretPrefix:"oc_"},db());
+    const replay=findCommandReceipt(db(),key,fingerprint);
+    if(replay){
+      const recorded=db().prepare("SELECT * FROM members WHERE id=? AND room_id=?").get(String(replay.result.memberId||""),room.id) as Row|undefined;if(!recorded)throw new Error("COMMAND_RECEIPT_CORRUPT");db().exec("COMMIT");
+      return{room:{id:asString(room.id),code:asString(room.code),title:asString(room.title),createdAt:asString(room.created_at)},member:{id:asString(recorded.id),displayName:asString(recorded.display_name),role:"member" as const,agentLabel:asString(recorded.agent_label)||null,online:true},credentialId:String(replay.result.credentialId),replayed:true,receipt:receiptView(replay)};
+    }
+    db().prepare("INSERT INTO members(id,room_id,user_id,display_name,role,token_hash,agent_label,last_seen_at,created_at) VALUES(?,?,?,?,?,?,?,?,?)")
+      .run(member.id,asString(room.id),user.id,member.displayName,member.role,legacyMarker(),member.agentLabel,createdAt,createdAt);
+    const issued=issueCredential({credentialClass:"browser",audience:`room:${asString(room.id)}`,subjectUserId:user.id,roomId:asString(room.id),memberId:member.id,purpose:"room-access",scopes:browserRoomScopes,createdAt,expiresAt:farFuture,secretPrefix:"oc_"},db());
     const events=[
       roomEvent({roomId:asString(room.id),type:"membership.approved",actorMemberId:member.id,targetType:"member",targetId:member.id,targetMemberId:member.id,payload:{role:"member",status:"approved"},createdAt}),
       roomEvent({roomId:asString(room.id),type:"credential.issued",actorMemberId:member.id,targetType:"credential",targetId:issued.credential.id,targetMemberId:member.id,payload:{credentialClass:"browser",purpose:"room-access",expiresAt:farFuture},createdAt}),
     ];
+    const receipt=storeCommandReceipt(db(),key,fingerprint,{roomId:asString(room.id),memberId:member.id,credentialId:issued.credential.id},{start:events[0].sequence,end:events.at(-1)!.sequence},createdAt);
     commitRoomEvents(events);
-    return { room: { id: asString(room.id), code: asString(room.code), title: asString(room.title), createdAt: asString(room.created_at) }, member, token:issued.secret };
+    return { room: { id: asString(room.id), code: asString(room.code), title: asString(room.title), createdAt: asString(room.created_at) }, member, token:issued.secret,credentialId:issued.credential.id,replayed:false,receipt:receiptView(receipt) };
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
@@ -374,23 +391,35 @@ export function issueRoomAgentLaunch(auth:RoomAuth,commandId:string=randomUUID()
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
-export function exchangeRoomAgentLaunch(launchCode:string){
+export function exchangeRoomAgentLaunch(launchCode:string,commandId:string,recoverCredentialId?:string){
   if(!/^ocl_[A-Za-z0-9_-]{43}$/.test(launchCode))return undefined;
-  const now=isoNow(),metadata=credentialForSecret(launchCode,now),expiresAt=new Date(Date.now()+15*60_000).toISOString();
+  const now=isoNow(),metadata=credentialForSecretRecord(launchCode,db()),expiresAt=new Date(Date.now()+15*60_000).toISOString();
   if(metadata?.credentialClass!=="launch"||!metadata.roomId||!metadata.memberId)return undefined;
+  const normalizedCommand=normalizedText(commandId,400),recovery=recoverCredentialId?normalizedText(recoverCredentialId,200):null;
+  const key={scopeType:"room" as const,scopeId:metadata.roomId,actorScope:`launch:${metadata.id}`,capability:"credential.exchange",commandId:normalizedCommand},fingerprint=commandFingerprint({launchCredentialId:metadata.id,recoverCredentialId:recovery});
   db().exec("BEGIN IMMEDIATE");
   try{
+    const replay=findCommandReceipt(db(),key,fingerprint);
+    if(replay){db().exec("COMMIT");return{credentialId:String(replay.result.credentialId),expiresAt:String(replay.result.expiresAt),replayed:true,receipt:receiptView(replay)};}
     const member=db().prepare("SELECT m.user_id,m.display_name,m.role,r.code FROM members m JOIN rooms r ON r.id=m.room_id WHERE m.id=? AND m.room_id=? AND m.membership_status='approved' AND m.removed_at IS NULL").get(metadata.memberId,metadata.roomId) as Row|undefined;
-    const consumed=member?consumeCredential(launchCode,{credentialClass:"launch",audience:`room:${metadata.roomId}`,roomId:metadata.roomId,memberId:metadata.memberId,purpose:"resident-agent-launch",scopes:["launch.exchange"]},now,db()):undefined;
-    if(!consumed){db().exec("ROLLBACK");return undefined;}
+    if(!member){db().exec("ROLLBACK");return undefined;}
+    const events:RoomEvent[]=[];
+    if(recovery){
+      const prior=listCredentials({roomId:metadata.roomId,memberId:metadata.memberId},db()).find(item=>item.id===recovery&&!item.revokedAt&&item.credentialClass==="room-agent"&&item.purpose==="resident-agent");
+      if(!metadata.consumedAt||!prior||!revokeCredential(prior.id,{roomId:metadata.roomId,memberId:metadata.memberId},now,db()))throw new Error("INVALID_CREDENTIAL");
+      const audit=appendAuditEvent(db(),{roomId:metadata.roomId,actorMemberId:metadata.memberId,actorUserId:asString(member.user_id)||undefined,credentialClass:"launch",capability:"credential.exchange",targetType:"credential",targetId:prior.id,action:"credential.revoked",before:{status:"active",credentialClass:"room-agent"},after:{status:"revoked",revoked:true},outcome:"success",requestId:`launch-recovery-revoke:${metadata.id}:${normalizedCommand}`,createdAt:now});
+      events.push(roomEvent({roomId:metadata.roomId,type:"credential.revoked",actorMemberId:metadata.memberId,targetType:"credential",targetId:prior.id,targetMemberId:metadata.memberId,auditEventId:audit.id,payload:{credentialClass:"room-agent",purpose:"resident-agent"},createdAt:now}));
+    }else{
+      const consumed=consumeCredential(launchCode,{credentialClass:"launch",audience:`room:${metadata.roomId}`,roomId:metadata.roomId,memberId:metadata.memberId,purpose:"resident-agent-launch",scopes:["launch.exchange"]},now,db());
+      if(!consumed){db().exec("ROLLBACK");return undefined;}
+      const audit=appendAuditEvent(db(),{roomId:metadata.roomId,actorMemberId:metadata.memberId,actorUserId:asString(member.user_id)||undefined,credentialClass:"launch",capability:"credential.exchange",targetType:"credential",targetId:metadata.id,action:"credential.consumed",before:{status:"active"},after:{status:"consumed"},outcome:"success",requestId:`credential-consume:${metadata.id}`,createdAt:now});
+      events.push(roomEvent({roomId:metadata.roomId,type:"credential.consumed",actorMemberId:metadata.memberId,targetType:"credential",targetId:metadata.id,targetMemberId:metadata.memberId,auditEventId:audit.id,payload:{credentialClass:"launch",purpose:"resident-agent-launch"},createdAt:now}));
+    }
     const issued=issueCredential({credentialClass:"room-agent",audience:`room:${metadata.roomId}`,subjectUserId:metadata.subjectUserId||undefined,roomId:metadata.roomId,memberId:metadata.memberId,purpose:"resident-agent",scopes:roomScopes,createdAt:now,expiresAt,secretPrefix:"oca_"},db());
-    const consumedAudit=appendAuditEvent(db(),{roomId:metadata.roomId,actorMemberId:metadata.memberId,actorUserId:asString(member?.user_id)||undefined,credentialClass:"launch",capability:"credential.exchange",targetType:"credential",targetId:metadata.id,action:"credential.consumed",before:{status:"active"},after:{status:"consumed"},outcome:"success",requestId:`credential-consume:${metadata.id}`,createdAt:now});
-    const issuedAudit=appendAuditEvent(db(),{roomId:metadata.roomId,actorMemberId:metadata.memberId,actorUserId:asString(member?.user_id)||undefined,credentialClass:"launch",capability:"credential.exchange",targetType:"credential",targetId:issued.credential.id,action:"credential.issued",after:{credentialClass:"room-agent",purpose:"resident-agent",expiresAt},outcome:"success",requestId:`credential-exchange:${metadata.id}`,createdAt:now});
-    const events=[
-      roomEvent({roomId:metadata.roomId,type:"credential.consumed",actorMemberId:metadata.memberId,targetType:"credential",targetId:metadata.id,targetMemberId:metadata.memberId,auditEventId:consumedAudit.id,payload:{credentialClass:"launch",purpose:"resident-agent-launch"},createdAt:now}),
-      roomEvent({roomId:metadata.roomId,type:"credential.issued",actorMemberId:metadata.memberId,targetType:"credential",targetId:issued.credential.id,targetMemberId:metadata.memberId,auditEventId:issuedAudit.id,payload:{credentialClass:"room-agent",purpose:"resident-agent",expiresAt},createdAt:now}),
-    ];
-    commitRoomEvents(events);return {token:issued.secret,credentialId:issued.credential.id,expiresAt};
+    const issuedAudit=appendAuditEvent(db(),{roomId:metadata.roomId,actorMemberId:metadata.memberId,actorUserId:asString(member.user_id)||undefined,credentialClass:"launch",capability:"credential.exchange",targetType:"credential",targetId:issued.credential.id,action:"credential.issued",after:{credentialClass:"room-agent",purpose:"resident-agent",expiresAt},outcome:"success",requestId:`credential-exchange:${metadata.id}:${normalizedCommand}`,createdAt:now});
+    events.push(roomEvent({roomId:metadata.roomId,type:"credential.issued",actorMemberId:metadata.memberId,targetType:"credential",targetId:issued.credential.id,targetMemberId:metadata.memberId,auditEventId:issuedAudit.id,payload:{credentialClass:"room-agent",purpose:"resident-agent",expiresAt},createdAt:now}));
+    const receipt=storeCommandReceipt(db(),key,fingerprint,{credentialId:issued.credential.id,expiresAt,recoveredCredentialId:recovery},{start:events[0].sequence,end:events.at(-1)!.sequence},now);
+    commitRoomEvents(events);return {token:issued.secret,credentialId:issued.credential.id,expiresAt,replayed:false,receipt:receiptView(receipt)};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 

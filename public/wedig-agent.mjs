@@ -24,7 +24,7 @@ async function json(path, init = {}, bearer = token) {
 }
 
 async function exchange() {
-  const result = await json("/api/agent-launch/exchange", { method: "POST", body: JSON.stringify({ launchCode }) }, "");
+  const result = await json("/api/agent-launch/exchange", { method: "POST", body: JSON.stringify({ launchCode, commandId: crypto.randomUUID() }) }, "");
   token = result.token;
   refreshAt = Date.parse(result.expiresAt) - 5 * 60_000;
 }
