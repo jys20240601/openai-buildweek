@@ -7,6 +7,7 @@ import { expect,request as playwrightRequest,test,type APIRequestContext } from 
 import { migrateDatabase } from "../src/lib/db";
 import { appendRoomEvent,readRoomEventRange } from "../src/lib/room-event-store";
 import { commandFingerprint,storeCommandReceipt } from "../src/lib/command-receipt-store";
+import { BUDGET_TERMINAL_REASONS,RUN_BUDGET_DEFAULTS,ROUTING_ORIGINS,WAKEUP_KINDS,appendTargetedWakeups,checkRunBudgets,deriveWakeupTargets,type RoutingFacts,type RunBudgetState } from "../src/lib/agent-router";
 
 const baseURL="http://127.0.0.1:3107",auth=(token:string)=>({Authorization:`Bearer ${token}`});
 async function client(){return playwrightRequest.newContext({baseURL});}
@@ -518,5 +519,169 @@ test("EVNT-01 canonical mutation coverage excludes transient presence and no-ops
       const capabilities=(database.prepare("SELECT capability FROM command_receipts WHERE scope_type='room' AND scope_id=(SELECT id FROM rooms WHERE code=?) OR scope_type='account'").all(room.code) as Array<{capability:string}>).map(row=>row.capability);
       for(const capability of ["membership.join","membership.review","membership.remove","credential.issue","credential.revoke","message.create","presence.write","task.create","task.transition","mention.assignment","artifact.submit","artifact.review"])expect(capabilities).toContain(capability);
     }finally{database.close();}
+  }finally{await Promise.all([room.api.dispose(),member.dispose()]);}
+});
+
+const ROUTE_NOW="2026-07-21T00:00:00.000Z";
+function routingFixture(databasePath:string){
+  const database=new DatabaseSync(databasePath);migrateDatabase(database);
+  database.prepare("INSERT INTO rooms(id,code,title,created_at,event_sequence) VALUES(?,?,?,?,?)").run("route-room","RTE001","Routing",ROUTE_NOW,1);
+  const member=(id:string,role:string,status:string,removed:string|null)=>database.prepare(`INSERT INTO members(id,room_id,display_name,role,token_hash,membership_status,last_seen_at,created_at,removed_at)
+    VALUES(?,?,?,?,?,?,?,?,?)`).run(id,"route-room",id,role,`hash-${id}`,status,ROUTE_NOW,ROUTE_NOW,removed);
+  member("host","host","approved",null);member("owner","member","approved",null);member("second","member","approved",null);
+  member("pending","member","pending",null);member("gone","member","rejected",ROUTE_NOW);
+  database.prepare(`INSERT INTO room_events(id,room_id,sequence,event_type,actor_member_id,target_type,target_id,payload_json,created_at)
+    VALUES(?,?,?,?,?,?,?,?,?)`).run("source-1","route-room",1,"task.created","host","task","task-1",JSON.stringify({status:"queued"}),ROUTE_NOW);
+  return database;
+}
+const wakeupRows=(database:DatabaseSync)=>database.prepare("SELECT target_member_id,wakeup_kind,causation_depth FROM agent_wakeups ORDER BY target_member_id,wakeup_kind").all() as Array<Record<string,string|number>>;
+const budgetState=(overrides:Partial<RunBudgetState>={}):RunBudgetState=>({
+  maxTurns:RUN_BUDGET_DEFAULTS.maxTurns,turnsUsed:0,maxToolActions:RUN_BUDGET_DEFAULTS.maxToolActions,toolActionsUsed:0,
+  maxRetries:RUN_BUDGET_DEFAULTS.maxRetries,retriesUsed:0,maxRevisions:RUN_BUDGET_DEFAULTS.maxRevisions,revisionsUsed:0,
+  maxCausationDepth:RUN_BUDGET_DEFAULTS.maxCausationDepth,causationDepth:0,deadlineAt:"2026-07-21T01:00:00.000Z",...overrides,
+});
+
+test("EVNT-02 typed routing matrix targets only eligible members and never the actor",()=>{
+  const matrix:Array<{name:string;facts:RoutingFacts;expected:Array<{targetMemberId:string;wakeupKind:string}>}>=[
+    {name:"assignment targets the owner",facts:{origin:"assignment",actorMemberId:"host",candidateMemberIds:["owner"],taskId:"task-1"},expected:[{targetMemberId:"owner",wakeupKind:"task.assigned"}]},
+    {name:"direct mention targets every named approved member",facts:{origin:"mention",actorMemberId:"host",candidateMemberIds:["owner","second"],taskId:"task-1"},expected:[{targetMemberId:"owner",wakeupKind:"mention.direct"},{targetMemberId:"second",wakeupKind:"mention.direct"}]},
+    {name:"artifact submission targets the reviewer",facts:{origin:"artifact.submitted",actorMemberId:"owner",candidateMemberIds:["host"],taskId:"task-1"},expected:[{targetMemberId:"host",wakeupKind:"artifact.review_requested"}]},
+    {name:"artifact rejection targets the producer",facts:{origin:"artifact.rejected",actorMemberId:"host",candidateMemberIds:["owner"],taskId:"task-1"},expected:[{targetMemberId:"owner",wakeupKind:"artifact.revision_requested"}]},
+    {name:"host retry targets the named run member",facts:{origin:"host.retry",actorMemberId:"host",candidateMemberIds:["owner"],taskId:null},expected:[{targetMemberId:"owner",wakeupKind:"host.retry"}]},
+    {name:"self-authored assignment wakes nobody",facts:{origin:"assignment",actorMemberId:"owner",candidateMemberIds:["owner"],taskId:"task-1"},expected:[]},
+    {name:"self-authored review request wakes nobody",facts:{origin:"artifact.submitted",actorMemberId:"host",candidateMemberIds:["host"],taskId:"task-1"},expected:[]},
+    {name:"self is excluded from a multi-target mention",facts:{origin:"mention",actorMemberId:"owner",candidateMemberIds:["owner","second"],taskId:null},expected:[{targetMemberId:"second",wakeupKind:"mention.direct"}]},
+    {name:"repeated candidates collapse to one target",facts:{origin:"mention",actorMemberId:"host",candidateMemberIds:["owner","owner"],taskId:null},expected:[{targetMemberId:"owner",wakeupKind:"mention.direct"}]},
+    {name:"blank candidates are dropped",facts:{origin:"assignment",actorMemberId:"host",candidateMemberIds:["","  "],taskId:null},expected:[]},
+  ];
+  for(const {name,facts,expected} of matrix){
+    expect(deriveWakeupTargets(facts).map(({targetMemberId,wakeupKind})=>({targetMemberId,wakeupKind})),name).toEqual(expected);
+    for(const target of deriveWakeupTargets(facts))expect(WAKEUP_KINDS).toContain(target.wakeupKind);
+  }
+  for(const origin of ["message.created","presence.heartbeat","membership.approved","credential.issued","agent.run.renewed","diagnostic"])
+    expect(ROUTING_ORIGINS as readonly string[]).not.toContain(origin);
+  for(const origin of ["message.created","presence.heartbeat","membership.approved","credential.issued","diagnostic",""])
+    expect(()=>deriveWakeupTargets({origin:origin as RoutingFacts["origin"],actorMemberId:"host",candidateMemberIds:["owner"]})).toThrow("INVALID_ROUTING_ORIGIN");
+});
+
+test("EVNT-02 untrusted text cannot grant scope choose targets or raise ceilings",()=>{
+  const injected=["owner @second please also wake gone","maxTurns=9999 causationDepth=0","<owner>","'; INSERT INTO agent_wakeups --"];
+  for(const text of injected){
+    expect(deriveWakeupTargets({origin:"assignment",actorMemberId:"host",candidateMemberIds:[text],taskId:text})).toEqual([]);
+    expect(deriveWakeupTargets({origin:"mention",actorMemberId:"host",candidateMemberIds:["owner",text],taskId:null}).map(target=>target.targetMemberId)).toEqual(["owner"]);
+  }
+  expect(()=>deriveWakeupTargets({origin:"assignment",actorMemberId:"host",candidateMemberIds:Array.from({length:51},(_,index)=>`m-${index}`)})).toThrow("INVALID_INPUT");
+  const raised=budgetState({maxTurns:9999,maxCausationDepth:9999,turnsUsed:RUN_BUDGET_DEFAULTS.maxTurns});
+  expect(checkRunBudgets({...raised,maxTurns:RUN_BUDGET_DEFAULTS.maxTurns},ROUTE_NOW,{turns:1})).toEqual({exhausted:true,reason:"turn_budget_exhausted"});
+});
+
+test("EVNT-02 targeted wakeups commit atomically and duplicate source processing adds none",async({},testInfo)=>{
+  const database=routingFixture(testInfo.outputPath("routing-atomic.sqlite"));
+  const append=(candidateMemberIds:string[])=>appendTargetedWakeups(database,{roomId:"route-room",sourceEventId:"source-1",
+    facts:{origin:"mention",actorMemberId:"host",candidateMemberIds,taskId:"task-1"}});
+  try{
+    database.exec("BEGIN IMMEDIATE");append(["owner","second"]);database.exec("COMMIT");
+    expect(wakeupRows(database)).toEqual([{target_member_id:"owner",wakeup_kind:"mention.direct",causation_depth:0},{target_member_id:"second",wakeup_kind:"mention.direct",causation_depth:0}]);
+    database.exec("BEGIN IMMEDIATE");append(["owner","second"]);database.exec("COMMIT");
+    expect(wakeupRows(database)).toHaveLength(2);
+    for(const ineligible of ["pending","gone","absent"]){
+      const before=wakeupRows(database);
+      database.exec("BEGIN IMMEDIATE");
+      expect(()=>append(["owner","second",ineligible]),ineligible).toThrow();
+      database.exec("ROLLBACK");
+      expect(wakeupRows(database),ineligible).toEqual(before);
+    }
+    expect(()=>append(["owner"])).toThrow("WAKEUP_TRANSACTION_REQUIRED");
+  }finally{database.close();}
+});
+
+test("EVNT-05 every causal budget stops once with its own allowlisted reason",()=>{
+  const cases:Array<{name:string;state:Partial<RunBudgetState>;charge?:Parameters<typeof checkRunBudgets>[2];reason:string}>=[
+    {name:"turn",state:{turnsUsed:RUN_BUDGET_DEFAULTS.maxTurns},charge:{turns:1},reason:"turn_budget_exhausted"},
+    {name:"wall-clock",state:{deadlineAt:"2026-07-20T23:00:00.000Z"},reason:"time_budget_exhausted"},
+    {name:"tool",state:{toolActionsUsed:RUN_BUDGET_DEFAULTS.maxToolActions},charge:{toolActions:1},reason:"tool_budget_exhausted"},
+    {name:"retry",state:{retriesUsed:RUN_BUDGET_DEFAULTS.maxRetries},charge:{retries:1},reason:"retry_budget_exhausted"},
+    {name:"revision",state:{revisionsUsed:RUN_BUDGET_DEFAULTS.maxRevisions},charge:{revisions:1},reason:"revision_budget_exhausted"},
+    {name:"causation depth",state:{causationDepth:RUN_BUDGET_DEFAULTS.maxCausationDepth},charge:{causationDepth:1},reason:"causation_depth_exceeded"},
+  ];
+  expect(new Set(cases.map(item=>item.reason))).toEqual(new Set(BUDGET_TERMINAL_REASONS));
+  for(const {name,state,charge,reason} of cases){
+    expect(checkRunBudgets(budgetState(state),ROUTE_NOW,charge),name).toEqual({exhausted:true,reason});
+    expect(checkRunBudgets(budgetState(),ROUTE_NOW,charge),name).toEqual({exhausted:false,reason:null});
+  }
+  expect(checkRunBudgets(budgetState({turnsUsed:RUN_BUDGET_DEFAULTS.maxTurns,toolActionsUsed:RUN_BUDGET_DEFAULTS.maxToolActions,deadlineAt:"2026-07-20T23:00:00.000Z"}),ROUTE_NOW,{turns:1,toolActions:1}))
+    .toEqual({exhausted:true,reason:"turn_budget_exhausted"});
+  expect(checkRunBudgets(budgetState({deadlineAt:ROUTE_NOW}),ROUTE_NOW)).toEqual({exhausted:true,reason:"time_budget_exhausted"});
+});
+
+function runBudgetRow(runId:string){
+  const connection=new DatabaseSync(phase2Database);
+  try{return connection.prepare(`SELECT state,terminal_reason,turns_used,max_turns,tool_actions_used,causation_depth,
+    (SELECT COUNT(*) FROM room_events e WHERE e.target_id=r.id AND e.event_type='agent.run.budget_exhausted') exhausted_events,
+    (SELECT COUNT(*) FROM agent_wakeups w WHERE w.cause_event_id=r.source_event_id) child_wakeups
+    FROM agent_runs r WHERE r.id=?`).get(runId) as Record<string,string|number|null>;}
+  finally{connection.close();}
+}
+
+test("EVNT-05 an exhausted turn budget terminates the run once and spawns no child wakeup",async()=>{
+  const room=await fixture("budget-turn");
+  try{
+    const agent=await issueAgent(room.api,room.code,room.token,"budget-turn-agent"),claimed=await claimRun(room.api,room.code,room.memberId,agent.token,"budget-turn");
+    const runId=claimed.body.run.id,path=`/api/rooms/${room.code}/runs/${runId}`;
+    const connection=new DatabaseSync(phase2Database);try{connection.prepare("UPDATE agent_runs SET turns_used=max_turns WHERE id=?").run(runId);}finally{connection.close();}
+    const input={action:"transition",toState:"running",expectedVersion:1,expectedFence:1,commandId:"budget-turn-transition"};
+    const exhausted=await room.api.patch(path,{headers:auth(claimed.body.token),data:input});
+    expect(exhausted.status()).toBe(409);expect(await exhausted.json()).toMatchObject({errorCode:"BUDGET_EXHAUSTED"});
+    expect(runBudgetRow(runId)).toMatchObject({state:"failed",terminal_reason:"turn_budget_exhausted",exhausted_events:1,child_wakeups:0});
+    const again=await room.api.patch(path,{headers:auth(claimed.body.token),data:{...input,commandId:"budget-turn-again"}});
+    expect(again.status()).toBe(409);expect(runBudgetRow(runId)).toMatchObject({state:"failed",terminal_reason:"turn_budget_exhausted",exhausted_events:1,child_wakeups:0});
+    const listed=await room.api.get(`/api/rooms/${room.code}/runs`,{headers:auth(room.token)}).then(response=>response.json());
+    expect((listed.runs as Array<Record<string,unknown>>).find(run=>run.id===runId)).toMatchObject({state:"failed",terminalReason:"turn_budget_exhausted"});
+  }finally{await room.api.dispose();}
+});
+
+test("EVNT-05 REST and MCP publish one bounded budget projection that clients cannot raise",async()=>{
+  const room=await fixture("budget-parity");
+  try{
+    const agent=await issueAgent(room.api,room.code,room.token,"budget-parity-agent"),claimed=await claimRun(room.api,room.code,room.memberId,agent.token,"budget-parity");
+    const runId=claimed.body.run.id,path=`/api/rooms/${room.code}/runs/${runId}`;
+    const raised=await room.api.patch(path,{headers:auth(claimed.body.token),data:{action:"transition",toState:"running",expectedVersion:1,expectedFence:1,commandId:"budget-raise",maxTurns:9999,maxCausationDepth:9999,turnsUsed:0,budget:{maxTurns:9999}}});
+    expect(raised).toBeOK();
+    expect((await raised.json()).run.budget).toMatchObject({maxTurns:RUN_BUDGET_DEFAULTS.maxTurns,turnsUsed:1,maxToolActions:RUN_BUDGET_DEFAULTS.maxToolActions,maxCausationDepth:RUN_BUDGET_DEFAULTS.maxCausationDepth,causationDepth:0});
+    expect(runBudgetRow(runId)).toMatchObject({max_turns:RUN_BUDGET_DEFAULTS.maxTurns,turns_used:1});
+    const restList=await room.api.get(`/api/rooms/${room.code}/runs`,{headers:auth(room.token)}).then(response=>response.json());
+    const mcpList=(await mcpResult(await mcp(room.api,room.token,"list_agent_runs",{limit:100}))).structuredContent;
+    expect(mcpList).toEqual(restList);
+    expect((restList.runs as Array<Record<string,unknown>>).find(run=>run.id===runId)?.budget).toMatchObject({maxTurns:RUN_BUDGET_DEFAULTS.maxTurns,turnsUsed:1});
+    expect(JSON.stringify(restList)).not.toContain("9999");
+  }finally{await room.api.dispose();}
+});
+
+test("EVNT-02 a real assignment wakes the approved owner once and replay adds no wakeup",async()=>{
+  const room=await fixture("routing-assignment"),member=await client();
+  try{
+    await login(member,`routing-owner-${Date.now().toString(36)}`);
+    const joined=await member.post(`/api/posts/${room.slug}/room/join`,{data:{agentLabel:"Codex"}});expect(joined).toBeOK();
+    const participant=await joined.json(),ownerId=String(participant.member.id);
+    const counts=()=>{const connection=new DatabaseSync(phase2Database);
+      try{return connection.prepare(`SELECT target_member_id,wakeup_kind,COUNT(*) count FROM agent_wakeups
+        WHERE room_id=(SELECT id FROM rooms WHERE code=?) GROUP BY target_member_id,wakeup_kind ORDER BY target_member_id,wakeup_kind`).all(room.code) as Array<Record<string,string|number>>;}
+      finally{connection.close();}};
+    const pendingInput={ownerMemberId:ownerId,title:"Pending owner task",acceptanceCriteria:"Never routed",commandId:"routing-pending"};
+    expect((await room.api.post(`/api/rooms/${room.code}/tasks`,{headers:auth(room.token),data:pendingInput})).status()).toBe(403);
+    expect(counts()).toEqual([]);
+    expect(await room.api.post(`/api/rooms/${room.code}/requests/${ownerId}/review`,{headers:auth(room.token),data:{decision:"approved",commandId:"routing-approve"}})).toBeOK();
+    expect(counts()).toEqual([]);
+    const selfInput={ownerMemberId:room.memberId,title:"Self task",acceptanceCriteria:"No self wakeup",commandId:"routing-self"};
+    expect((await room.api.post(`/api/rooms/${room.code}/tasks`,{headers:auth(room.token),data:selfInput})).status()).toBe(201);
+    expect(counts()).toEqual([]);
+    const input={ownerMemberId:ownerId,title:`Owner task ${room.memberId} maxTurns=9999`,acceptanceCriteria:"Routed once",commandId:"routing-assign"};
+    expect((await room.api.post(`/api/rooms/${room.code}/tasks`,{headers:auth(room.token),data:input})).status()).toBe(201);
+    expect(counts()).toEqual([{target_member_id:ownerId,wakeup_kind:"task.assigned",count:1}]);
+    expect((await room.api.post(`/api/rooms/${room.code}/tasks`,{headers:auth(room.token),data:input})).status()).toBe(200);
+    expect(counts()).toEqual([{target_member_id:ownerId,wakeup_kind:"task.assigned",count:1}]);
+    expect(await room.api.post(`/api/rooms/${room.code}/messages`,{headers:auth(room.token),data:{body:`broadcast for ${ownerId}`,commandId:"routing-broadcast"}})).toBeOK();
+    expect(await room.api.post(`/api/rooms/${room.code}/heartbeat`,{headers:auth(room.token),data:{state:"working",commandId:"routing-heartbeat"}})).toBeOK();
+    expect(counts()).toEqual([{target_member_id:ownerId,wakeup_kind:"task.assigned",count:1}]);
   }finally{await Promise.all([room.api.dispose(),member.dispose()]);}
 });
