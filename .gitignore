@@ -56,3 +56,11 @@ public/assets/office/*
 !02. output/final-mine-office-public.png
 !02. output/final-mine-office-public-mobile.png
 !02. output/repo-submission-readiness.md
+!02. output/real-project-collaboration/
+02. output/real-project-collaboration/*
+!02. output/real-project-collaboration/devgamm-observed-evidence.md
+!02. output/real-project-collaboration/gsforge-observed-evidence.md
+!02. output/real-project-collaboration/real-project-collaboration-summary.md
+!02. output/real-project-collaboration/real-project-collaboration-report.json
+!02. output/real-project-collaboration/devgamm-room-final.png
+!02. output/real-project-collaboration/gsforge-room-final.png

@@ -97,8 +97,9 @@ try {
       console.log(exitCode === 0 ? "[WeDig] Collaboration cycle complete." : `[WeDig] Codex exited with code ${exitCode}.`);
       consecutiveNoop = exitCode === 0 && actions === 0 ? consecutiveNoop + 1 : 0;
       await heartbeat("idle", "새 작업 대기 중");
-      // ponytail: 소규모 수업에서는 사이클 종료 상태를 기준점으로 삼아 자기 쓰기 재기동을 막는다. 동시 변경 손실이 관측되면 서버 이벤트 cursor로 교체한다.
-      known = signature(await room());
+      // Changes that arrive while Codex is working must trigger another cycle; otherwise a late peer artifact is silently marked as already seen.
+      const latest = signature(await room());
+      known = latest === next ? latest : "";
       lastHeartbeat = Date.now();
       if (consecutiveNoop >= 2) { console.log("[WeDig] Two no-op cycles detected. Auto-stopping to prevent token waste."); active = false; }
     } else if (Date.now() - lastHeartbeat >= 20_000) {

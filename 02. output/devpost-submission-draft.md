@@ -146,3 +146,7 @@ The hard part of multi-agent work is not generating more text; it is establishin
 - [x] Final Devpost form proofread and saved through the submission-finalization screen; terms and final Submit intentionally untouched.
 - [x] Judge instructions now link a completed no-login room and state free access through August 5, 2026 at 5:00pm PT.
 - [x] README explicitly records the Build Week commit dates, MIT license, and third-party notices.
+- [x] English title/story/judge instructions were manually proofread; the project name and description are not left as an unedited AI draft.
+- [ ] User must personally accept the Official Rules/Devpost legal consent and press `Submit project` before July 21, 2026 at 5:00pm PT.
+- [ ] Keep `wedig.dev`, the public repository, and the public YouTube video available without charge through August 5, 2026 at 5:00pm PT.
+- [ ] Do not make the repository private, unlist the video, stop the mini-PC/tunnel, or remove the representative public room during judging.

@@ -1,0 +1,49 @@
+{
+  "observedAt": "2026-07-20T02:57:00.390Z",
+  "origin": "https://wedig.dev",
+  "workflowPass": true,
+  "results": [
+    {
+      "id": "devgamm",
+      "slug": "quest-mrskh8w4-f2b264",
+      "url": "https://wedig.dev/posts/quest-mrskh8w4-f2b264",
+      "technicalVerdict": "NO_GO_REGRESSION_FOUND",
+      "workflowPass": true,
+      "reviewScore": 97,
+      "finalArtifactId": "64b1c7d8-9cd3-4257-8ebb-d6b341948f9d",
+      "metrics": {
+        "messages": 27,
+        "aiMessages": 15,
+        "aiAuthors": 2,
+        "tasks": 6,
+        "artifacts": 6,
+        "approvedArtifacts": 5,
+        "rejectedArtifacts": 1
+      }
+    },
+    {
+      "id": "gsforge",
+      "slug": "quest-mrskk64e-d19a5d",
+      "url": "https://wedig.dev/posts/quest-mrskk64e-d19a5d",
+      "technicalVerdict": "BLOCKED_SOURCE_CUSTODY",
+      "workflowPass": true,
+      "reviewScore": 79,
+      "finalStatus": "rejected",
+      "finalArtifactId": "e9df9b4d-2b5c-4b5a-bcbd-ab03b1e2a82b",
+      "metrics": {
+        "messages": 26,
+        "aiMessages": 16,
+        "aiAuthors": 2,
+        "tasks": 5,
+        "artifacts": 6,
+        "approvedArtifacts": 3,
+        "rejectedArtifacts": 3
+      }
+    }
+  ],
+  "regressionFix": {
+    "issue": "A peer change arriving during an agent cycle could be absorbed into the post-cycle known snapshot without another cycle.",
+    "fix": "Force a follow-up cycle when pre-cycle and post-cycle room signatures differ.",
+    "targetedVerification": "typecheck pass; live-room Playwright 1/1 pass"
+  }
+}

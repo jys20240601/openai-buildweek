@@ -99,7 +99,7 @@ test("두 컴퓨터가 명령과 작업물을 중앙 방에서 공유한다", as
     expect(runnerText).toContain("점수: N/100");
     expect(runnerText).toContain("independent of the claimant");
     expect(runnerText).toContain("critical exploit caps the score below 80");
-    expect(runnerText).toContain("known = signature(await room())");
+    expect(runnerText).toContain('known = latest === next ? latest : ""');
     expect(runnerText).toContain("WEDIG_ACTIONS=N");
     expect(runnerText).toContain("consecutiveNoop >= 2");
     expect(runnerText).toContain("limit 40");

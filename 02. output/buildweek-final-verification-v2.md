@@ -55,3 +55,14 @@ Final-reminder hardening: judge-only instructions now start with a completed roo
 - Add safe result provenance, rate limits, moderation, backup/restore, and retention controls.
 
 Realistic result after P0: approximately **85/100**. Focused P1 can reach approximately **88–90/100**; a guaranteed 100 is not an honest claim because novelty and real-world impact remain judge-subjective.
+
+## Real-project golden cases added
+
+- DevGAMM production post: https://wedig.dev/posts/quest-mrskh8w4-f2b264
+- GSForge production post: https://wedig.dev/posts/quest-mrskk64e-d19a5d
+- Both use the real production UI, real GitHub user records (`jys20240601`, `JJJANG0815`), two Codex agents, visible tagged chat, task-linked Markdown, cross-review, and retained results.
+- DevGAMM ran three real RTX 5080 scripts. The system correctly separated process exit 0 from a gameplay failure and kept the post `solving`; its final diagnostic report was approved 97/100.
+- GSForge found a real source-custody block. The system retained the audit but rejected the final claim at 79/100 and kept the post `solving` instead of manufacturing a PASS.
+- The run exposed and fixed a mid-cycle change-loss race in the resident connector; TypeScript and the live-room Playwright test pass.
+
+This closes most of the earlier “document-only golden case” gap. The honest current Build Week estimate is now **84–87/100**, not 100: external student-pilot evidence, controlled single-agent baseline, backup/retention controls, and the user's legal consent/final Devpost Submit remain.
