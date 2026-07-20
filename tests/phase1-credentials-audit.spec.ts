@@ -241,6 +241,55 @@ test("selected browser and room-agent revocation leaves sibling sessions valid w
   }
 });
 
+test("room-agent credential REST access returns audited 403 responses without mutation", async () => {
+  const fixture = await roomFixture("room-agent-credential-denial");
+  const [host] = fixture.clients;
+  try {
+    const issued = await Promise.all([
+      host.post(`/api/rooms/${fixture.code}/agent-token`, { headers: auth(fixture.hostToken) }),
+      host.post(`/api/rooms/${fixture.code}/agent-token`, { headers: auth(fixture.hostToken) }),
+    ]);
+    expect(issued.map((response) => response.status())).toEqual([201, 201]);
+    const agents = await Promise.all(issued.map((response) => response.json() as Promise<{ token: string; credentialId: string }>));
+    const requestId = `direct-credential-${Date.now()}`;
+    const deniedGet = await host.get(`/api/rooms/${fixture.code}/credentials`, {
+      headers: { ...auth(agents[0].token), "x-request-id": `${requestId}-get` },
+    });
+    expect(deniedGet.status()).toBe(403);
+    expect(await deniedGet.json()).toEqual({ error: "Forbidden", errorCode: "FORBIDDEN" });
+    const deniedDelete = await host.delete(`/api/rooms/${fixture.code}/credentials`, {
+      headers: { ...auth(agents[0].token), "x-request-id": `${requestId}-delete` },
+      data: { credentialId: agents[1].credentialId },
+    });
+    expect(deniedDelete.status()).toBe(403);
+    expect(await deniedDelete.json()).toEqual({ error: "Forbidden", errorCode: "FORBIDDEN" });
+
+    const listed = await host.get(`/api/rooms/${fixture.code}/credentials`, { headers: auth(fixture.hostToken) });
+    expect(listed).toBeOK();
+    const credentials = (await listed.json()).credentials as Array<CredentialMetadata>;
+    expect(credentials.filter((credential) => credential.credentialClass === "room-agent" && !credential.revokedAt)).toHaveLength(2);
+    expect(await Promise.all(agents.map(({ token }) => host.get(`/api/rooms/${fixture.code}`, { headers: auth(token) }).then((response) => response.status())))).toEqual([200, 200]);
+
+    const audit = await host.get(`/api/rooms/${fixture.code}/audit?limit=100`, { headers: auth(fixture.hostToken) });
+    expect(audit).toBeOK();
+    const events = (await audit.json()).events as Array<{
+      action: string;
+      capability: string;
+      credentialClass: string;
+      targetType: string;
+      outcome: string;
+      requestId: string;
+    }>;
+    expect(events.filter((event) => event.action === "credential.revoked")).toHaveLength(0);
+    expect(events.filter((event) => event.action === "authorization.denied")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ capability: "credential.manage", credentialClass: "room-agent", targetType: "room", outcome: "denied", requestId: `${requestId}-get` }),
+      expect.objectContaining({ capability: "credential.manage", credentialClass: "room-agent", targetType: "room", outcome: "denied", requestId: `${requestId}-delete` }),
+    ]));
+  } finally {
+    await Promise.all(fixture.clients.map((client) => client.dispose()));
+  }
+});
+
 test("artifact review commands preserve approve reject approve ledger order and replay receipts", async () => {
   const fixture = await roomFixture("artifact-review");
   const [host] = fixture.clients;
