@@ -228,6 +228,7 @@ test("board, post, and office serialize one projection across refresh and accoun
 
     await login(page.request, fixture.hostLogin, "Cross Surface Host");
     await page.goto("/");
+    await page.getByRole("button", { name: "AI/Data 🤖" }).click();
     const boardProjection = await page.locator(`[data-post-slug="${fixture.slug}"]`).getByTestId("projection-board").getAttribute("data-projection");
     expect(boardProjection).toBe(JSON.stringify(projection));
 
@@ -260,6 +261,7 @@ test("Results, artifacts, and My Dig Site preserve equality and public approval 
 
     await login(page.request, fixture.hostLogin, "Cross Surface Host");
     await page.goto("/");
+    await page.getByRole("button", { name: "AI/Data 🤖" }).click();
     const values = [await page.locator(`[data-post-slug="${fixture.slug}"]`).getByTestId("projection-board").getAttribute("data-projection")];
     await page.goto(`/posts/${fixture.slug}`);
     values.push(await projectionValue(page, "projection-post"), await projectionValue(page, "projection-office"));
