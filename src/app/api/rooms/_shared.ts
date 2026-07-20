@@ -21,6 +21,16 @@ export function text(input:Record<string,unknown>,key:string,max:number,required
   if(typeof value!=="string"||(required&&!value.trim())||value.length>max)throw new Error("INVALID_INPUT");
   return value.trim();
 }
+export function writeCommandId(request:Request,input:Record<string,unknown>,fallback?:string,required=false){
+  const header=request.headers.get("x-wedig-command-id"),value=input.commandId;
+  if(value!==undefined&&typeof value!=="string")throw new Error("INVALID_INPUT");
+  const fromBody=typeof value==="string"?value.normalize("NFC").trim():"",fromHeader=header?.normalize("NFC").trim()||"";
+  if(value!==undefined&&!fromBody||header!==null&&!fromHeader||fromBody&&fromHeader&&fromBody!==fromHeader)throw new Error("INVALID_INPUT");
+  if(required&&!fromBody&&!fromHeader&&!fallback)throw new Error("INVALID_INPUT");
+  const commandId=fromBody||fromHeader||fallback||randomUUID();
+  if([...commandId].length>400||/[\u0000-\u001f\u007f]/.test(commandId))throw new Error("INVALID_INPUT");
+  return commandId;
+}
 export function authorize(request:Request,code:string,action:CollabAction="room.read"):RoomAuth|Response{
   const normalized=code.toUpperCase();
   if(!/^[A-Z0-9]{6}$/.test(normalized))return fail("Room not found",404);
@@ -57,6 +67,6 @@ export function caught(error:unknown){
   if(message==="DEPENDENCY_CYCLE")return fail("Task dependencies contain a cycle",409,"DEPENDENCY_CYCLE");
   if(message==="CONFLICT")return fail("Conflicting decision",409);
   if(message==="INVALID_DEPENDENCY")return fail("Invalid task dependency",400,"INVALID_DEPENDENCY");
-  if(["INVALID_INPUT","INVALID_JSON","INVALID_MEMBER","INVALID_FILENAME","INVALID_PATH","INVALID_ARTIFACT"].includes(message))return fail("Invalid input",400);
+  if(["INVALID_INPUT","INVALID_JSON","INVALID_MEMBER","INVALID_FILENAME","INVALID_PATH","INVALID_ARTIFACT","INVALID_CREDENTIAL","INVALID_COMMAND_ID"].includes(message))return fail("Invalid input",400);
   return fail("Request failed",500);
 }
