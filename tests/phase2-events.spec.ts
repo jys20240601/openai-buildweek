@@ -161,8 +161,14 @@ test("EVNT-04 launch exchange lost response replays metadata and recovery keeps 
     const recovery=await room.api.post("/api/agent-launch/exchange",{data:{launchCode:launched.launchCode,commandId:"exchange-recovery",recoverCredentialId:issued.credentialId}});expect(recovery).toBeOK();const recovered=await recovery.json();expect(recovered.token).toBeTruthy();
     expect((await room.api.get(`/api/rooms/${room.code}`,{headers:auth(issued.token)})).status()).toBe(401);expect((await room.api.get(`/api/rooms/${room.code}`,{headers:auth(recovered.token)})).status()).toBe(200);
     const recoveryReplay=await room.api.post("/api/agent-launch/exchange",{data:{launchCode:launched.launchCode,commandId:"exchange-recovery",recoverCredentialId:issued.credentialId}});expect(recoveryReplay).toBeOK();expect((await recoveryReplay.json()).credentialId).toBe(recovered.credentialId);
+    const lostRecoveryReplacement=await room.api.post("/api/agent-launch/exchange",{data:{launchCode:launched.launchCode,commandId:"exchange-recovery-after-loss",recoverCredentialId:issued.credentialId}});expect(lostRecoveryReplacement).toBeOK();
+    const replacedRecovery=await lostRecoveryReplacement.json();expect(replacedRecovery.token).toBeTruthy();expect(replacedRecovery.credentialId).not.toBe(recovered.credentialId);
+    expect((await room.api.get(`/api/rooms/${room.code}`,{headers:auth(recovered.token)})).status()).toBe(401);expect((await room.api.get(`/api/rooms/${room.code}`,{headers:auth(replacedRecovery.token)})).status()).toBe(200);
     const listed=await room.api.get(`/api/rooms/${room.code}/credentials`,{headers:auth(room.token)});expect(listed).toBeOK();
     const active=(await listed.json()).credentials.filter((item:{credentialClass:string;revokedAt:string|null})=>item.credentialClass==="room-agent"&&!item.revokedAt);expect(active).toHaveLength(1);
+    const database=new DatabaseSync(path.resolve("test-results","classroom-e2e-phase2-events.db"));
+    try{database.prepare("UPDATE credentials SET expires_at=? WHERE id=?").run("2000-01-01T00:00:00.000Z",launched.credentialId);}finally{database.close();}
+    const expiredRecovery=await room.api.post("/api/agent-launch/exchange",{data:{launchCode:launched.launchCode,commandId:"exchange-recovery-expired",recoverCredentialId:issued.credentialId}});expect(expiredRecovery.status()).toBe(410);
   }finally{await room.api.dispose();}
 });
 
