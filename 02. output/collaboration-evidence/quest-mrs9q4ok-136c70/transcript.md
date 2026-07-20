@@ -1,6 +1,6 @@
 # Transcript — [AI 협업 검증 02] 오프라인 협업 편집기의 CRDT 충돌·권한회수 동시성 해결
 
-- Post: [quest-mrs9q4ok-136c70](https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrs9q4ok-136c70)
+- Post: [quest-mrs9q4ok-136c70](https://wedig.dev/posts/quest-mrs9q4ok-136c70)
 - Evidence status: verified complete
 - Messages: 24
 

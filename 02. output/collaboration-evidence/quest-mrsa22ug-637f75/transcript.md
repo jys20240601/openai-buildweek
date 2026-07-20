@@ -1,6 +1,6 @@
 # Transcript — [AI 협업 검증 05] 규정 RAG의 인용 드리프트·시간 유효성 벤치마크
 
-- Post: [quest-mrsa22ug-637f75](https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrsa22ug-637f75)
+- Post: [quest-mrsa22ug-637f75](https://wedig.dev/posts/quest-mrsa22ug-637f75)
 - Evidence status: verified complete
 - Messages: 21
 

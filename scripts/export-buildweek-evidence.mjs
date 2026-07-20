@@ -6,7 +6,7 @@ import { basename, extname, resolve, sep } from "node:path";
 const dbPath = resolve(process.env.OPENCOLLAB_DB_PATH || ".data/opencollab.sqlite");
 const artifactRoot = resolve(process.env.OPENCOLLAB_ARTIFACT_DIR || ".data/artifacts");
 const outputRoot = resolve(process.env.WEDIG_EVIDENCE_DIR || "02. output/collaboration-evidence");
-const publicOrigin = (process.env.WEDIG_PUBLIC_ORIGIN || "https://field-completed-witness-scenario.trycloudflare.com").replace(/\/$/, "");
+const publicOrigin = (process.env.WEDIG_PUBLIC_ORIGIN || "https://wedig.dev").replace(/\/$/, "");
 const prefix = "[AI 협업 검증 ";
 const finalPattern = /(?:최종|final|synthesis|integrated)/iu;
 const textMediaPattern = /^(?:text\/|application\/(?:json|xml|javascript|x-yaml))/i;

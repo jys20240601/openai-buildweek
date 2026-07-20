@@ -26,6 +26,7 @@ scripts/*
 !scripts/inspect-site.cjs
 !scripts/mcp-call.mjs
 !scripts/mcp-smoke.mjs
+!scripts/start-wedig-production.ps1
 !scripts/summarize-buildweek-loops.mjs
 
 # Keep only the runtime artwork used by the submitted app

@@ -1,6 +1,6 @@
 # Transcript — [AI 협업 검증 07] 학생 오개념을 교정하되 정답 유출을 막는 AI 튜터
 
-- Post: [quest-mrsa9tew-c3c420](https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrsa9tew-c3c420)
+- Post: [quest-mrsa9tew-c3c420](https://wedig.dev/posts/quest-mrsa9tew-c3c420)
 - Evidence status: verified complete
 - Messages: 20
 

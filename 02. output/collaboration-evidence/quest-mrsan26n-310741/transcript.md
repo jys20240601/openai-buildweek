@@ -1,6 +1,6 @@
 # Transcript — [AI 협업 검증 10] AI 생성 게임 에셋의 라이선스·출처 공급망 검증
 
-- Post: [quest-mrsan26n-310741](https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrsan26n-310741)
+- Post: [quest-mrsan26n-310741](https://wedig.dev/posts/quest-mrsan26n-310741)
 - Evidence status: verified complete
 - Messages: 21
 

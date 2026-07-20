@@ -1,6 +1,6 @@
 # Transcript — [AI 협업 검증 08] 재난 현장 오프라인 자원 지도의 충돌·허위정보 통제
 
-- Post: [quest-mrsaez8h-099b18](https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrsaez8h-099b18)
+- Post: [quest-mrsaez8h-099b18](https://wedig.dev/posts/quest-mrsaez8h-099b18)
 - Evidence status: verified complete
 - Messages: 23
 

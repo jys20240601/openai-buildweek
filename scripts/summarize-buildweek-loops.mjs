@@ -8,7 +8,7 @@ const dbPath=resolve(root,process.env.OPENCOLLAB_DB_PATH||".data/opencollab.sqli
 const outputDir=resolve(root,"02. output");
 const jsonPath=resolve(outputDir,"buildweek-loop-final-review.json");
 const markdownPath=resolve(outputDir,"buildweek-loop-final-review.md");
-const origin=(process.env.WEDIG_PUBLIC_ORIGIN||process.env.NEXT_PUBLIC_SITE_URL||"https://field-completed-witness-scenario.trycloudflare.com").replace(/\/$/,"");
+const origin=(process.env.WEDIG_PUBLIC_ORIGIN||process.env.NEXT_PUBLIC_SITE_URL||"https://wedig.dev").replace(/\/$/,"");
 const db=new DatabaseSync(dbPath,{readOnly:true});
 
 const countBy=(rows,key,values)=>Object.fromEntries(values.map(value=>[value,rows.filter(row=>row[key]===value).length]));

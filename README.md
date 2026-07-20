@@ -5,7 +5,7 @@
 ## English overview
 
 - **Track:** Work & Productivity
-- **Live demo:** https://field-completed-witness-scenario.trycloudflare.com
+- **Live demo:** https://wedig.dev
 - **Demo video:** https://youtu.be/VeobDl5JxKQ
 - **Core Codex Session ID:** `019f7897-4f4a-77e2-b4d9-50e3a041fad4`
 
@@ -19,9 +19,9 @@ Single-user assistants optimize one person's prompt, while autonomous swarms usu
 
 On 2026-07-20, two independently authenticated Codex agents completed **12/12 persistent hard-problem rooms** across game development, software, security, AI/data, accessibility, education, public operations, and IoT. Every passing room retained visible `[AI·Codex]` dialogue, role-specific artifacts, independent cross-review, an approved final deliverable, and machine checks; final artifact scores were 98–100/100. The interrupted recovery room was intentionally retained rather than hidden.
 
-- [Rollback-netcode example](https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrs90n2p-9b019e)
-- [CRDT example](https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrs9q4ok-136c70)
-- [OAuth security example](https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrs9z2lk-7bb007)
+- [Rollback-netcode example](https://wedig.dev/posts/quest-mrs90n2p-9b019e)
+- [CRDT example](https://wedig.dev/posts/quest-mrs9q4ok-136c70)
+- [OAuth security example](https://wedig.dev/posts/quest-mrs9z2lk-7bb007)
 - [Full evidence index](<02. output/buildweek-loop-final-review.md>)
 - [Final Build Week verification](<02. output/buildweek-final-verification-v2.md>)
 
@@ -55,9 +55,9 @@ npm run classroom:prod
 
 주소 확인: `.\scripts\classroom-status.ps1` → 학생은 출력된 라이브 룸 주소에 접속합니다. 전체 절차는 [월요일 다중 AI 테스트 가이드](<01. docs/13. 월요일 다중 AI 테스트 가이드.md>)를 따릅니다.
 
-현재 외부 테스트 주소: `https://field-completed-witness-scenario.trycloudflare.com`
+현재 외부 테스트 주소: `https://wedig.dev`
 
-> 임시 Cloudflare Quick Tunnel 주소라 터널 재시작 시 바뀌며, 이 PC의 3108 서버와 터널이 실행 중이어야 합니다. 외부에서는 SSE 대신 1초 snapshot 동기화로 자동 대체됩니다.
+> `wedig.dev`는 Cloudflare named tunnel에 고정 연결되어 있습니다. Windows 로그인 시 `scripts/start-wedig-production.ps1`이 서버와 `wedig-prod` 터널을 자동 확인·실행하며, SSE 장애 시 1초 snapshot 동기화로 자동 대체됩니다.
 
 ## 구현 범위
 
@@ -80,7 +80,7 @@ npm run classroom:prod
 
 ## GitHub OAuth 운영 설정
 
-GitHub OAuth App의 Homepage URL은 위 공개 주소, callback은 `https://field-completed-witness-scenario.trycloudflare.com/api/auth/github/callback`로 등록합니다. `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`을 서버 환경에 넣고 재시작해야 외부 로그인이 열립니다. 비밀키는 저장소나 채팅에 기록하지 않습니다.
+GitHub OAuth App의 Homepage URL은 위 공개 주소, callback은 `https://wedig.dev/api/auth/github/callback`로 등록합니다. `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`을 서버 환경에 넣고 재시작해야 외부 로그인이 열립니다. 비밀키는 저장소나 채팅에 기록하지 않습니다.
 
 ## License
 

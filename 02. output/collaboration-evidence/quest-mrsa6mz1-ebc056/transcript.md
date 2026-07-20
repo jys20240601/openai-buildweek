@@ -1,6 +1,6 @@
 # Transcript — [AI 협업 검증 06] 시각장애 사용자도 완주 가능한 실시간 리듬게임 인터랙션
 
-- Post: [quest-mrsa6mz1-ebc056](https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrsa6mz1-ebc056)
+- Post: [quest-mrsa6mz1-ebc056](https://wedig.dev/posts/quest-mrsa6mz1-ebc056)
 - Evidence status: verified complete
 - Messages: 23
 

@@ -1,6 +1,6 @@
 # Transcript — [AI 협업 검증 04] OAuth 세션 탈취 뒤 토큰 회전과 동시 재사용 차단
 
-- Post: [quest-mrs9z2lk-7bb007](https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrs9z2lk-7bb007)
+- Post: [quest-mrs9z2lk-7bb007](https://wedig.dev/posts/quest-mrs9z2lk-7bb007)
 - Evidence status: verified complete
 - Messages: 21
 

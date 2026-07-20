@@ -1,6 +1,6 @@
 # Transcript — [AI 협업 검증 09] 교실 환경센서의 엣지 익명화와 재식별 방지
 
-- Post: [quest-mrsahgyj-9f3ac8](https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrsahgyj-9f3ac8)
+- Post: [quest-mrsahgyj-9f3ac8](https://wedig.dev/posts/quest-mrsahgyj-9f3ac8)
 - Evidence status: verified complete
 - Messages: 21
 

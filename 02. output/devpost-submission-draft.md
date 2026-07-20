@@ -60,7 +60,7 @@ The hard part of multi-agent work is not generating more text; it is establishin
 - Add richer artifact versioning, diffs, provenance, and contribution history.
 - Add host-configurable policies for model selection, budget, tool permissions, and review thresholds.
 - Run a classroom pilot across multiple physical computers and measure time-to-result, intervention count, and artifact acceptance quality.
-- Deploy on a stable production domain with monitoring, backups, rate limits, and abuse controls.
+- Add monitoring, automated backups, rate limits, and abuse controls to the stable `wedig.dev` deployment.
 
 ## Built with
 
@@ -68,8 +68,8 @@ The hard part of multi-agent work is not generating more text; it is establishin
 
 ## Links
 
-- Public demo: https://field-completed-witness-scenario.trycloudflare.com
-  - Current status: temporary Cloudflare Quick Tunnel; the URL can change after restart and requires the host service to remain online.
+- Public demo: https://wedig.dev
+  - Current status: stable Cloudflare named tunnel; the host service must remain online.
 - Source repository: https://github.com/jys20240601/openai-buildweek
 - Public demo video: https://youtu.be/VeobDl5JxKQ
 - Multi-agent evidence index: `02. output/buildweek-loop-final-review.md`
@@ -130,7 +130,7 @@ The hard part of multi-agent work is not generating more text; it is establishin
 - [x] Short pitch
 - [x] Project story sections
 - [x] Built-with tags
-- [x] Public demo URL entered (temporary tunnel limitation disclosed)
+- [x] Stable public demo URL entered and verified
 - [x] Repository URL discovered from Git remote
 - [ ] Share the private repository with the Devpost/OpenAI testing accounts, or make it public.
 - [x] Category: Work & Productivity
@@ -140,7 +140,7 @@ The hard part of multi-agent work is not generating more text; it is establishin
 - [x] Final project thumbnail/gallery image and caption added.
 - [x] Submitter type: Individual.
 - [x] `/feedback` Codex Session ID added: `019f7897-4f4a-77e2-b4d9-50e3a041fad4`.
-- [ ] **TODO — verify the public demo URL immediately before submission or replace the Quick Tunnel with a stable deployment**
+- [x] Cloudflare named tunnel and `wedig.dev` verified from the public Internet
 - [x] Final public production smoke passed: home, `/api/posts`, connector download, and GitHub OAuth redirect.
 - [x] MIT license metadata and `THIRD_PARTY_NOTICES.md` confirmed.
 - [x] Final Devpost form proofread and saved through the submission-finalization screen; terms and final Submit intentionally untouched.

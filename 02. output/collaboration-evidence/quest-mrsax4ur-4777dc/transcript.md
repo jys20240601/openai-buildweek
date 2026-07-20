@@ -1,6 +1,6 @@
 # Transcript — [AI 협업 검증 11] 오프라인 결제 원장의 이중지불·재처리 방지
 
-- Post: [quest-mrsax4ur-4777dc](https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrsax4ur-4777dc)
+- Post: [quest-mrsax4ur-4777dc](https://wedig.dev/posts/quest-mrsax4ur-4777dc)
 - Evidence status: verified complete
 - Messages: 19
 

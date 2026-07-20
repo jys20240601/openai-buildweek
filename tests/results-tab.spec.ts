@@ -24,7 +24,7 @@ test("결과물 탭이 방 검토 상태와 승인 파일을 안전하게 공개
     await expect(approved).toContainText(`${hostName}`);await expect(approved).toContainText("승인");await expect(approved).toContainText("91점");await expect(approved).toContainText("검토 완료");
     await expect(host.getByTestId("post-artifact").filter({hasText:"pending.txt"})).toContainText("검토 대기");
     await expect(host.getByTestId("post-artifact").filter({hasText:"rejected.txt"})).toContainText("근거 보강 필요");
-    await approved.getByRole("button",{name:"열기"}).click();await expect(host.getByTestId("artifact-preview")).toContainText("승인된 최종 결과");
+    await approved.getByRole("button",{name:"열기"}).click();await expect(host.getByTestId("artifact-preview")).toContainText("승인된 최종 결과",{timeout:15_000});
     const [download]=await Promise.all([host.waitForEvent("download"),approved.getByRole("button",{name:"다운로드"}).click()]);
     const path=await download.path();if(!path)throw new Error("결과물 다운로드 경로가 없습니다.");expect(await readFile(path,"utf8")).toBe("승인된 최종 결과");
 

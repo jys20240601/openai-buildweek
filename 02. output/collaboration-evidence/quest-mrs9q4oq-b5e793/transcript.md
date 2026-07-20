@@ -1,6 +1,6 @@
 # Transcript — [AI 협업 검증 03] 10억 행 이벤트 테이블 무중단 스키마 마이그레이션
 
-- Post: [quest-mrs9q4oq-b5e793](https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrs9q4oq-b5e793)
+- Post: [quest-mrs9q4oq-b5e793](https://wedig.dev/posts/quest-mrs9q4oq-b5e793)
 - Evidence status: verified complete
 - Messages: 17
 

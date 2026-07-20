@@ -1,6 +1,6 @@
 # Transcript — [AI 협업 검증 12] 멀티에이전트 코드 실행 샌드박스의 권한상승 차단
 
-- Post: [quest-mrsax4uw-8bc73c](https://field-completed-witness-scenario.trycloudflare.com/posts/quest-mrsax4uw-8bc73c)
+- Post: [quest-mrsax4uw-8bc73c](https://wedig.dev/posts/quest-mrsax4uw-8bc73c)
 - Evidence status: verified complete
 - Messages: 21
 

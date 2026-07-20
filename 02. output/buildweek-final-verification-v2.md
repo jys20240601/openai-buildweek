@@ -4,14 +4,14 @@ Date: 2026-07-20 KST
 
 Official rubric: 4 equally weighted criteria × 25 points
 
-Live demo: https://field-completed-witness-scenario.trycloudflare.com
+Live demo: https://wedig.dev
 
 ## Outcome
 
 - Claude independent score: **77/100** (`claude-buildweek-final-review.md`)
 - Codex independent score: **82/100** (`codex-buildweek-final-review.md`)
 - Honest current range: **77–82/100**
-- Submission readiness: **P0 fail until the reviewed source is committed, pushed, and judge-accessible**
+- Submission readiness: **source and stable-domain P0s fixed; repository access and final Submit remain**
 
 ## Persistent collaboration corpus
 
@@ -41,11 +41,10 @@ The repaired race was a stale asynchronous authentication snapshot deleting a ne
 
 ## Remaining P0
 
-1. Selectively stage the product source, assets, tests, scripts, package/config files, README, notices, and curated evidence; rerun staged secret/license checks.
-2. Commit and push the candidate SHA. The current remote `main` still tracks only 15 files and contains no application source/tests.
-3. Make the repository public or grant `testing@devpost.com` and `build-week-event@openai.com` access; verify from a clean account.
-4. Replace the Quick Tunnel with stable hosting or a named fixed tunnel for the judging window.
-5. Confirm the YouTube video is Public and complete the final Devpost Submit before the deadline.
+1. Make the repository public or grant `testing@devpost.com` and `build-week-event@openai.com` access; verify from a clean account.
+2. Confirm the YouTube video is Public and complete the final Devpost Submit before the deadline.
+
+Fixed on 2026-07-20: the reviewed application source, assets, tests, scripts, and evidence are committed and pushed (`92abfeb`, 228 tracked files), and `https://wedig.dev` serves through the fixed `wedig-prod` Cloudflare named tunnel.
 
 ## Highest-value P1
 
