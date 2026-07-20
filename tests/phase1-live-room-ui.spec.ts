@@ -110,6 +110,17 @@ async function mcpCall(client: APIRequestContext, token: string, name: string, a
   });
 }
 
+async function mcpTools(client: APIRequestContext, token: string) {
+  return client.post("/api/mcp", {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18",
+    },
+    data: { jsonrpc: "2.0", id: Date.now(), method: "tools/list", params: {} },
+  });
+}
+
 test("membership, protected state, legal task actions, stale recovery, and focused chat stay server-owned", async ({ browser }, testInfo) => {
   test.setTimeout(120_000);
   const fixture = await uiFixture(browser, String(testInfo.project.use.baseURL), "governance");
@@ -325,6 +336,43 @@ test("loading, retryable, revoked, credential, and host audit panels fail closed
     releaseRoom?.();
     await loadingNavigation?.catch(() => {});
     if (loadingPage && !loadingPage.isClosed()) await loadingPage.close().catch(() => {});
+    await closeFixture(fixture);
+  }
+});
+
+test("resident AI can recommend artifacts but only the human host browser can approve publication", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const fixture = await uiFixture(browser, String(testInfo.project.use.baseURL), "human-review");
+  const { host, code, hostSession, slug } = fixture;
+  try {
+    const panel = host.getByTestId("artifact-panel");
+    await expect(panel).toBeVisible();
+    await panel.getByLabel("파일 작업물").setInputFiles({ name: "human-gate.md", mimeType: "text/markdown", buffer: Buffer.from("사람 승인 경계 근거", "utf8") });
+    await panel.getByRole("button", { name: "작업물 제출" }).click();
+    const row = panel.getByTestId("artifact-row").filter({ hasText: "human-gate.md" });
+    await expect(row).toContainText("pending", { timeout: 10_000 });
+
+    const roomAgentResponse = await host.context().request.post(`/api/rooms/${code}/agent-token`, { headers: authorization(hostSession.token) });
+    expect(roomAgentResponse.status()).toBe(201);
+    const roomAgentToken = String((await roomAgentResponse.json()).token);
+    const tools = await mcpTools(host.context().request, roomAgentToken);
+    expect(tools).toBeOK();
+    expect(await tools.text()).not.toContain("review_room_artifact");
+
+    const roomPayload = await host.context().request.get(`/api/rooms/${code}`, { headers: authorization(hostSession.token) }).then((response) => response.json());
+    const artifactId = String((roomPayload.room.artifacts as Array<{ id: string; fileName: string }>).find((artifact) => artifact.fileName === "human-gate.md")?.id);
+    expect(await host.context().request.post(`/api/rooms/${code}/artifacts/${artifactId}/review`, {
+      headers: authorization(roomAgentToken),
+      data: { decision: "approved", note: "AI가 직접 승인하면 안 됨" },
+    }).then((response) => response.status())).toBe(403);
+
+    await row.getByLabel("human-gate.md 검토 메모").fill("사람 호스트가 근거를 확인함");
+    await row.getByRole("button", { name: "사람 승인" }).click();
+    await expect(row).toContainText("approved", { timeout: 10_000 });
+    const published = await host.context().request.get(`/api/posts/${slug}/artifacts`);
+    expect(published).toBeOK();
+    expect(await published.text()).toContain("human-gate.md");
+  } finally {
     await closeFixture(fixture);
   }
 });

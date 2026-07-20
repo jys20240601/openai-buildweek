@@ -27,7 +27,7 @@ const hostActions = new Set<CollabAction>(["membership.review", "membership.remo
 
 export function authorizeAction(principal: CollabPrincipal, action: CollabAction) {
   if (principal.membershipStatus !== "approved" || hostActions.has(action) && principal.role !== "host" ||
-    action === "credential.manage" && principal.credentialClass !== "browser") {
+    ["credential.manage", "artifact.review"].includes(action) && principal.credentialClass !== "browser") {
     throw new Error("FORBIDDEN");
   }
   return principal;

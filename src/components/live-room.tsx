@@ -115,6 +115,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const [copied, setCopied] = useState("");
   const [artifactFile, setArtifactFile] = useState<File | null>(null);
   const [artifactText, setArtifactText] = useState("");
+  const [artifactReviewNotes, setArtifactReviewNotes] = useState<Record<string, string>>({});
   const [selectedModels,setSelectedModels] = useState(["Codex"]);
   const syncing = useRef(false);
   const roomRef = useRef<Room | null>(null);
@@ -424,6 +425,21 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     } catch (cause) { setError(errorText(cause)); }
   }
 
+  async function reviewRoomArtifact(artifact: Artifact, decision: "approved" | "rejected") {
+    if (!room) return;
+    const action = `artifact:${artifact.id}:${decision}`;
+    setPendingAction(action); setError("");
+    try {
+      await json(await request(`/api/rooms/${room.code}/artifacts/${artifact.id}/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision, note: artifactReviewNotes[artifact.id]?.trim() || undefined }),
+      }));
+      await sync();
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setPendingAction(""); }
+  }
+
   async function copy(label: string, value: string) {
     try {
       let copied = false;
@@ -492,6 +508,18 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
         <article className="live-card"><h3>📋 작업 퀘스트 <span>{room.tasks?.length??0}</span></h3>{isHost&&<form className="live-task-form" onSubmit={createRoomTask}><label>작업 담당자<select name="ownerMemberId" aria-label="작업 담당자" required defaultValue=""><option value="" disabled>승인된 참여자 선택</option>{members.map((member)=><option value={member.id} key={member.id}>{member.displayName}</option>)}</select></label><label>작업 제목<input name="title" aria-label="작업 제목" required maxLength={160}/></label><label>완료 기준<textarea name="acceptanceCriteria" aria-label="완료 기준" required maxLength={4000}/></label><button disabled={pendingAction==="task:create"}>{pendingAction==="task:create"?"처리 중…":"작업 만들기"}</button></form>}<ul className="live-tasks">{(room.tasks ?? []).map((task) => <li key={task.id} data-testid="task-card"><div><b>{task.title}</b><span>담당자: {memberNames[task.ownerMemberId]||"없음"}</span><span>{task.acceptanceCriteria}</span><span>{task.dependencyIds.length?`의존 작업 ${task.dependencyIds.map((id)=>room.tasks.find((item)=>item.id===id)?.title||id).join(", ")}`:"의존 작업 없음"}</span><span>{task.status} · 버전 {task.version}</span>{task.terminalReason&&<span>종료 사유: {task.terminalReason}</span>}</div><div className="task-actions">{task.allowedActions.map((action)=><button key={action} disabled={pendingAction===`task:${task.id}:${action}`} onClick={()=>void transitionRoomTask(task,action)}>{TASK_ACTION_LABEL[action]}</button>)}</div></li>)}</ul>{!(room.tasks ?? []).length && <div className="live-empty"><strong>아직 배정된 작업이 없어요</strong><p>호스트가 작업을 만들면 이곳에 바로 나타납니다.</p></div>}</article>
       </aside>
     </div>
+    <article className="live-card live-artifact-panel" data-testid="artifact-panel">
+      <h3>📦 작업물 <span>{room.artifacts?.length ?? 0}</span></h3>
+      <form className="live-artifact-form" onSubmit={submitArtifact}>
+        <label>연결 작업<select name="taskId" aria-label="연결 작업" defaultValue=""><option value="">작업 없음</option>{(room.tasks ?? []).map((task)=><option value={task.id} key={task.id}>{task.title}</option>)}</select></label>
+        <label>텍스트 작업물<textarea aria-label="텍스트 작업물" value={artifactText} onChange={(event)=>setArtifactText(event.target.value)} placeholder="파일 대신 텍스트를 제출할 수 있어요."/></label>
+        <label>파일 작업물<input aria-label="파일 작업물" type="file" accept=".txt,.md,.json,.diff,.patch,.png,.jpg,.jpeg,.webp" onChange={(event)=>setArtifactFile(event.target.files?.[0] ?? null)}/></label>
+        <button disabled={busy}>{busy ? "제출 중…" : "작업물 제출"}</button>
+        <small>텍스트 또는 5MiB 이하 파일 하나를 제출하세요. 공개 결과에는 사람 호스트가 승인한 작업물만 표시됩니다.</small>
+      </form>
+      <ul className="live-artifacts">{(room.artifacts ?? []).map((artifact)=><li key={artifact.id} data-testid="artifact-row"><div><b>{artifact.fileName}</b><small>{artifact.authorName ?? memberNames[artifact.memberId ?? ""] ?? "참여자"} · {artifact.status ?? artifact.reviewStatus ?? "pending"}</small>{artifact.reviewNote&&<p>{artifact.reviewNote}</p>}{isHost&&["pending","pending_review"].includes(artifact.status ?? artifact.reviewStatus ?? "pending")&&<label>사람 검토 메모<input aria-label={`${artifact.fileName} 검토 메모`} maxLength={1000} value={artifactReviewNotes[artifact.id] ?? ""} onChange={(event)=>setArtifactReviewNotes((current)=>({...current,[artifact.id]:event.target.value}))}/></label>}</div><button onClick={()=>void download(artifact)}>다운로드</button>{isHost&&["pending","pending_review"].includes(artifact.status ?? artifact.reviewStatus ?? "pending")&&<><button className="approve" disabled={pendingAction===`artifact:${artifact.id}:approved`} onClick={()=>void reviewRoomArtifact(artifact,"approved")}>사람 승인</button><button disabled={pendingAction===`artifact:${artifact.id}:rejected`} onClick={()=>void reviewRoomArtifact(artifact,"rejected")}>수정 요청</button></>}</li>)}</ul>
+      {!(room.artifacts ?? []).length&&<div className="live-empty"><strong>아직 작업물이 없어요</strong><p>완료 근거를 제출하면 이곳에서 사람이 검토합니다.</p></div>}
+    </article>
     {removeTarget&&<div className="live-confirm" role="dialog" aria-modal="true" aria-label="참여자 내보내기 확인"><h3>참여자 내보내기 확인</h3><p><b>{removeTarget.displayName}</b>님의 작업실 권한과 방 연결을 종료합니다.</p><div><button onClick={()=>setRemoveTarget(null)}>취소</button><button className="destructive" disabled={pendingAction===`member:${removeTarget.id}`} onClick={()=>void removeMember()}>참여자 내보내기 확인</button></div></div>}
     <CredentialPanel code={room.code} request={request} onAuthorizationEnd={clearProtected}/>
     {isHost&&<AuditPanel code={room.code} request={request} onAuthorizationEnd={clearProtected}/>} 

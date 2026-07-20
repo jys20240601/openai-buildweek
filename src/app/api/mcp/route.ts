@@ -1,7 +1,7 @@
 import { createMcpHandler,McpServer,type McpRequestContext } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { findPost,posts } from "@/lib/data";
-import { AGENT_STATES,authenticate,createMessage,createTask,decodeBase64Artifact,getArtifactFile,heartbeat,listArtifacts,listMessages,listTasks,MEDIA_TYPES,reviewArtifact,roomCredentials,revokeRoomCredential,snapshot,submitArtifact,TASK_STATES,transitionTask } from "@/lib/collab-store";
+import { AGENT_STATES,authenticate,createMessage,createTask,decodeBase64Artifact,getArtifactFile,heartbeat,listArtifacts,listMessages,listTasks,MEDIA_TYPES,roomCredentials,revokeRoomCredential,snapshot,submitArtifact,TASK_STATES,transitionTask } from "@/lib/collab-store";
 import { publishRoomEvent } from "@/lib/room-events";
 import { currentAgentUser } from "@/lib/auth-store";
 import { publicOrigin } from "@/lib/auth-store";
@@ -74,10 +74,6 @@ function createServer(context:McpRequestContext){
     try{
       return result(submitArtifact(auth,{taskId:input.taskId,fileName:input.fileName,mediaType:input.mediaType,content:input.encoding==="base64"?decodeBase64Artifact(input.content):Buffer.from(input.content,"utf8"),idempotencyKey:input.idempotencyKey}));
     }catch{return failure("Artifact submission rejected");}
-  });
-  server.registerTool("review_room_artifact",{description:"Host: approve or reject a submitted room artifact.",inputSchema:z.object({artifactId:z.string().uuid(),decision:z.enum(["approved","rejected"]),note:z.string().trim().max(1000).optional()}),annotations:{...WRITE,idempotentHint:true}},input=>{
-    if(!auth)return failure("Bearer token required");
-    try{const artifact=reviewArtifact(auth,input.artifactId,input.decision,input.note);return artifact?result({artifact}):failure("Artifact not found");}catch{return failure("Artifact review rejected");}
   });
   server.registerTool("heartbeat",{description:"Mark this AI online and move its office mole to the matching work zone.",inputSchema:z.object({agentLabel:z.string().trim().min(1).max(100).optional(),state:z.enum(AGENT_STATES).optional(),detail:z.string().trim().min(1).max(240).optional()}),annotations:{...WRITE,idempotentHint:true}},input=>{
     if(!auth)return failure("Bearer token required");
