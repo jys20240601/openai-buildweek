@@ -238,6 +238,46 @@ test("EVNT-04 explicit heartbeat is receipt-backed and emits no durable event",a
   }finally{await room.api.dispose();}
 });
 
+test("EVNT-04 task receipt transition and REST MCP write parity preserve presence",async()=>{
+  const room=await fixture("task-write-parity"),databasePath=path.resolve("test-results","classroom-e2e-phase2-events.db"),input={ownerMemberId:"",title:"Parity task",acceptanceCriteria:"One accepted task",commandId:"task-write-parity"};input.ownerMemberId=room.memberId;
+  try{
+    const seen=()=>{const database=new DatabaseSync(databasePath);try{return String((database.prepare("SELECT last_seen_at value FROM members WHERE id=?").get(room.memberId) as {value:string}).value);}finally{database.close();}},before=seen();
+    expect((await room.api.post(`/api/rooms/${room.code}/tasks`,{headers:auth(room.token),data:{...input,commandId:undefined}})).status()).toBe(400);
+    const first=await room.api.post(`/api/rooms/${room.code}/tasks`,{headers:auth(room.token),data:input});expect(first.status()).toBe(201);const firstBody=await first.json();
+    const mcpReplay=await mcp(room.api,room.token,"create_room_task",input);expect(mcpReplay).toBeOK();const replay=(await mcpResult(mcpReplay)).structuredContent as {task:{id:string};receipt:unknown};expect(replay.task.id).toBe(firstBody.task.id);expect(replay.receipt).toEqual(firstBody.receipt);
+    const transition={toState:"in_progress",expectedVersion:1,commandId:"transition-write-parity"};const transitioned=await room.api.patch(`/api/rooms/${room.code}/tasks/${firstBody.task.id}`,{headers:auth(room.token),data:transition});expect(transitioned).toBeOK();const transitionedBody=await transitioned.json();
+    const transitionReplay=await mcp(room.api,room.token,"transition_room_task",{taskId:firstBody.task.id,...transition});expect(transitionReplay).toBeOK();const replayed=(await mcpResult(transitionReplay)).structuredContent as {task:{id:string};receipt:unknown};expect(replayed.task.id).toBe(firstBody.task.id);expect(replayed.receipt).toEqual(transitionedBody.receipt);
+    expect((await room.api.patch(`/api/rooms/${room.code}/tasks/${firstBody.task.id}`,{headers:auth(room.token),data:{...transition,toState:"cancelled",reason:"changed"}})).status()).toBe(409);expect(seen()).toBe(before);
+  }finally{await room.api.dispose();}
+});
+
+test("EVNT-04 mention receipt retries and forced rollback preserve all effects",async()=>{
+  const room=await fixture("mention-receipt"),databasePath=path.resolve("test-results","classroom-e2e-phase2-events.db");
+  try{
+    const counts=()=>{const database=new DatabaseSync(databasePath);try{return database.prepare("SELECT (SELECT COUNT(*) FROM messages) messages,(SELECT COUNT(*) FROM tasks) tasks,(SELECT COUNT(*) FROM room_events) events,(SELECT COUNT(*) FROM command_receipts) receipts,(SELECT last_seen_at FROM members WHERE id=?) seen").get(room.memberId) as Record<string,number|string>;}finally{database.close();}},before=counts();
+    const invalid={body:"@missing rollback",commandId:"mention-rollback",assignments:[{ownerMemberId:"00000000-0000-4000-8000-000000000000",title:"Must roll back",acceptanceCriteria:"No partial rows"}]};expect((await room.api.post(`/api/rooms/${room.code}/mention-assignments`,{headers:auth(room.token),data:invalid})).status()).toBe(403);expect(counts()).toEqual(before);
+    const input={body:"@host one task",commandId:"mention-receipt",assignments:[{ownerMemberId:room.memberId,title:"Mention task",acceptanceCriteria:"Created once"}]};expect((await room.api.post(`/api/rooms/${room.code}/mention-assignments`,{headers:auth(room.token),data:{...input,commandId:undefined}})).status()).toBe(400);const first=await room.api.post(`/api/rooms/${room.code}/mention-assignments`,{headers:auth(room.token),data:input});expect(first.status()).toBe(201);const firstBody=await first.json(),settled=counts();
+    const replay=await room.api.post(`/api/rooms/${room.code}/mention-assignments`,{headers:auth(room.token),data:input});expect(replay).toBeOK();expect((await replay.json()).receipt).toEqual(firstBody.receipt);expect(counts()).toEqual(settled);
+    expect((await room.api.post(`/api/rooms/${room.code}/mention-assignments`,{headers:auth(room.token),data:{...input,body:"@host changed"}})).status()).toBe(409);expect(counts()).toEqual(settled);expect(settled.seen).toBe(before.seen);
+  }finally{await room.api.dispose();}
+});
+
+test("EVNT-04 artifact fingerprint review and REST MCP write parity are stable",async()=>{
+  const room=await fixture("artifact-fingerprint"),databasePath=path.resolve("test-results","classroom-e2e-phase2-events.db");
+  try{
+    const task=async(commandId:string)=>{const response=await room.api.post(`/api/rooms/${room.code}/tasks`,{headers:auth(room.token),data:{ownerMemberId:room.memberId,title:commandId,acceptanceCriteria:"Artifact owner",commandId}});expect(response.status()).toBe(201);return (await response.json()).task;},firstTask=await task("artifact-task-one"),secondTask=await task("artifact-task-two");
+    const seen=()=>{const database=new DatabaseSync(databasePath);try{return String((database.prepare("SELECT last_seen_at value FROM members WHERE id=?").get(room.memberId) as {value:string}).value);}finally{database.close();}},beforeSeen=seen();
+    const input={taskId:firstTask.id,fileName:"proof.md",mediaType:"text/markdown",encoding:"utf8",content:"proof",idempotencyKey:"artifact-fingerprint"};const first=await room.api.post(`/api/rooms/${room.code}/artifacts`,{headers:auth(room.token),data:input});expect(first.status()).toBe(201);const firstBody=await first.json(),cursor=(await range(room.api,room.code,room.token)).latestSequence;
+    const replay=await mcp(room.api,room.token,"submit_room_artifact",input);expect(replay).toBeOK();const replayBody=(await mcpResult(replay)).structuredContent as {artifact:{id:string};receipt:unknown};expect(replayBody.artifact.id).toBe(firstBody.artifact.id);expect(replayBody.receipt).toEqual(firstBody.receipt);
+    for(const changed of [{taskId:secondTask.id},{fileName:"other.md"},{mediaType:"text/plain"},{content:"troof"},{content:"proof-long"}])expect((await room.api.post(`/api/rooms/${room.code}/artifacts`,{headers:auth(room.token),data:{...input,...changed}})).status()).toBe(409);
+    expect((await range(room.api,room.code,room.token)).latestSequence).toBe(cursor);
+    const review={decision:"approved",expectedVersion:1,commandId:"artifact-review-stable",note:"verified"};expect((await room.api.post(`/api/rooms/${room.code}/artifacts/${firstBody.artifact.id}/review`,{headers:auth(room.token),data:{...review,commandId:undefined}})).status()).toBe(400);const reviewed=await room.api.post(`/api/rooms/${room.code}/artifacts/${firstBody.artifact.id}/review`,{headers:auth(room.token),data:review});expect(reviewed).toBeOK();const reviewedBody=await reviewed.json(),reviewCursor=(await range(room.api,room.code,room.token)).latestSequence;
+    const reviewReplay=await room.api.post(`/api/rooms/${room.code}/artifacts/${firstBody.artifact.id}/review`,{headers:auth(room.token),data:review});expect(reviewReplay).toBeOK();expect((await reviewReplay.json()).artifact.receipt).toEqual(reviewedBody.artifact.receipt);
+    expect((await room.api.post(`/api/rooms/${room.code}/artifacts/${firstBody.artifact.id}/review`,{headers:auth(room.token),data:{...review,note:"changed"}})).status()).toBe(409);expect((await range(room.api,room.code,room.token)).latestSequence).toBe(reviewCursor);expect(seen()).toBe(beforeSeen);
+    const database=new DatabaseSync(databasePath);try{for(const table of ["tasks","task_transition_commands","artifacts","artifact_review_commands"])expect(database.prepare(`SELECT COUNT(*) count FROM ${table} WHERE command_receipt_id IS NOT NULL`).get()).toMatchObject({count:expect.any(Number)});}finally{database.close();}
+  }finally{await room.api.dispose();}
+});
+
 test("EVNT-04 read purity covers room message task artifact and download purity",async()=>{
   const room=await fixture("read-purity"),databasePath=path.resolve("test-results","classroom-e2e-phase2-events.db");
   try{
