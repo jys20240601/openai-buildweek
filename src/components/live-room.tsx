@@ -389,7 +389,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     const fileMediaType = artifactFile ? acceptedMediaType(artifactFile) : undefined;
     if (artifactFile && !fileMediaType) { setError("txt, md, json, diff, patch, png, jpg, webp 파일만 올릴 수 있습니다."); return; }
     const data = new FormData(form);
-    setBusy(true); setError("");
+    setBusy(true); setError("");setNotice("");
     try {
       const file = artifactFile;
       const body = file ? { taskId: String(data.get("taskId") || "") || undefined, fileName: file.name, mediaType: fileMediaType, encoding: "base64", content: await fileAsBase64(file), idempotencyKey: clientId() }
@@ -411,7 +411,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     if (isHost && message.startsWith("@") && !targets.length) { setError("접속 중인 정확한 이름 또는 @전체를 입력하세요."); return; }
     const command = targets.length ? message.slice((broadcast ? "@전체 " : `@${directTarget!.displayName} `).length).trim() : "";
     if (targets.length && !command) { setError("이름 뒤에 작업 명령을 입력하세요."); return; }
-    setBusy(true); setError("");
+    setBusy(true); setError("");setNotice("");
     try {
       if(targets.length){
         const signature=JSON.stringify({message,targetIds:targets.map((member)=>member.id)});
@@ -426,7 +426,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
         await json(await request(`/api/rooms/${room.code}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body: message }) }));
       }
       form.reset(); await sync();
-    } catch (cause) { await sync();setError(targets.length?`명령 결과를 확인하지 못했습니다. 같은 내용을 다시 보내도 중복 배정되지 않습니다. (${errorText(cause)})`:errorText(cause)); }
+    } catch (cause) { await sync();if(targets.length)setNotice(`명령 결과를 확인하지 못했습니다. 같은 내용을 다시 보내도 중복 배정되지 않습니다. (${errorText(cause)})`);else setError(errorText(cause)); }
     finally { setBusy(false); }
   }
 

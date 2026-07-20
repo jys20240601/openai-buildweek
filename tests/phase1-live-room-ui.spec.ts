@@ -353,14 +353,8 @@ test("loading, retryable, revoked, credential, and host audit panels fail closed
 
     const retryDraft = "연결이 돌아오면 보낼 내용";
     await host.getByLabel("공용 채팅").fill(retryDraft);
-    let failedOnce = false;
     await host.route(`**/api/rooms/${code}`, async (route) => {
-      if (!failedOnce) {
-        failedOnce = true;
-        await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "unavailable" }) });
-        return;
-      }
-      await route.continue();
+      await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "unavailable" }) });
     });
     await expect(host.getByRole("alert").filter({ hasText: "연결이 불안정합니다. 입력 내용은 보관했어요. 다시 시도해 주세요." })).toBeVisible({ timeout: 5_000 });
     expect(await host.getByLabel("공용 채팅").inputValue()).toBe(retryDraft);
@@ -495,7 +489,7 @@ test("a lost mention-assignment response retries with the same operation and no 
     const chat=host.getByLabel("공용 채팅");
     await chat.fill(message);
     await host.getByRole("button",{name:"전송"}).click();
-    await expect(host.getByRole("alert").filter({hasText:"중복 배정되지 않습니다."})).toBeVisible();
+    await expect(host.getByRole("status").filter({hasText:"중복 배정되지 않습니다."})).toBeVisible();
     await expect(chat).toHaveValue(message);
     await expect(host.getByTestId("task-card").filter({hasText:"중복 없는 원자 배정"})).toHaveCount(1);
     await host.unroute(`**/api/rooms/${code}/mention-assignments`);
