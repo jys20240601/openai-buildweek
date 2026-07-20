@@ -7,7 +7,10 @@ const maxMs = Number(process.env.WEDIG_AGENT_MAX_MS) || 4 * 60 * 60_000;
 const reasoning = /^(low|medium|high|xhigh)$/.test(process.env.WEDIG_AGENT_REASONING || "") ? process.env.WEDIG_AGENT_REASONING : "medium";
 if (!/^ocl_[A-Za-z0-9_-]{43}$/.test(launchCode || "") || !/^[A-Z0-9]{6}$/.test(code || "")) throw new Error("Invalid WeDig agent configuration");
 const base = new URL(origin);
-if (!/^https?:$/.test(base.protocol)) throw new Error("Invalid WeDig origin");
+// The MCP URL is spliced into a single-quoted PowerShell argument, and the URL serializer leaves
+// an apostrophe in userinfo unescaped, so the origin is validated the same way code and reasoning are.
+if (!/^https?:$/.test(base.protocol) || base.username || base.password ||
+  !/^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?$/.test(base.origin)) throw new Error("Invalid WeDig origin");
 
 let active = true;
 process.on("SIGINT", () => { active = false; });
