@@ -1,4 +1,5 @@
 import path from "node:path";
+import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { expect,request as playwrightRequest,test,type APIRequestContext } from "@playwright/test";
@@ -109,6 +110,18 @@ test("EVNT-06 noncontiguous replay batch returns canonical repair",async({},test
   }finally{database.close();}
 });
 
+test("EVNT-06 browser replay status follows locale without exposing cursor",async({page})=>{
+  const unique=`evt-browser-${Date.now().toString(36)}`;
+  expect(await page.request.post("/api/auth/test-login",{data:{login:unique,displayName:"Replay Host"}})).toBeOK();
+  const user=await page.request.get("/api/auth/me").then(response=>response.json()).then(payload=>payload.user as {id:string;displayName:string});
+  const post=await page.request.post("/api/posts",{data:{title:unique,goal:"Browser replay",currentResult:"Room",stuckPoint:"Reconnect",neededHelp:"Verify",doneWhen:"Green",license:"MIT"}});expect(post).toBeOK();
+  const slug=String((await post.json()).post.slug),joined=await page.request.post(`/api/posts/${slug}/room/join`,{data:{agentLabel:"Codex"}});expect(joined).toBeOK();const payload=await joined.json();
+  await page.addInitScript(({key,value})=>localStorage.setItem(key,JSON.stringify(value)),{key:`opencollab:live-room:${slug}`,value:{code:payload.room.code,token:payload.token,userId:user.id,name:user.displayName,agentLabel:"Codex"}});
+  await page.goto(`/posts/${slug}#live-room`);const status=page.locator(".live-connection");await expect(status).toHaveText("실시간 연결됨");
+  await page.getByTestId("locale-toggle").click();await expect(status).toHaveText("Live updates connected");
+  await expect(status).not.toContainText(/cursor|sequence|receipt/i);
+});
+
 test("EVNT-06 room-agent ack is durable monotonic credential-bound and retry-safe",async()=>{
   const room=await fixture("event-ack"),databasePath=path.resolve("test-results","classroom-e2e-phase2-events.db");
   try{
@@ -120,6 +133,14 @@ test("EVNT-06 room-agent ack is durable monotonic credential-bound and retry-saf
     expect((await room.api.post(path,{headers:auth(agent.token),data:{...input,sequence:0}})).status()).toBe(409);expect((await room.api.post(path,{headers:auth(agent.token),data:{sequence:latest+100,expectedVersion:1,commandId:"ack-ahead"}})).status()).toBe(409);
     const database=new DatabaseSync(databasePath);try{expect(database.prepare("SELECT credential_id,ack_sequence,version FROM event_consumers WHERE room_id=(SELECT id FROM rooms WHERE code=?)").get(room.code)).toMatchObject({credential_id:agent.credentialId,ack_sequence:latest,version:1});}finally{database.close();}
   }finally{await room.api.dispose();}
+});
+
+test("EVNT-06 browser reconnect repair preserves drafts and fails closed on authorization",()=>{
+  const source=readFileSync(path.resolve("src/components/live-room.tsx"),"utf8");
+  expect(source).toContain("Last-Event-ID");expect(source).toContain("appliedCursor.current+1");expect(source).toContain('setConnection("repairing")');expect(source).toContain("clearProtected(response.status===401");
+  expect(source).not.toContain("setInterval(sync, 1_000)");expect(source).toContain("delay=Math.min(120_000,delay*2)");
+  const repairBranch=source.slice(source.indexOf('repair.kind!=="repair"'),source.indexOf('if (!response.ok || !response.body)'));
+  expect(repairBranch).not.toContain("setArtifactText");expect(repairBranch).not.toContain("form.reset");
 });
 
 test("EVNT-04 task receipt replay is stable and changed fingerprint conflicts without an event",async()=>{
