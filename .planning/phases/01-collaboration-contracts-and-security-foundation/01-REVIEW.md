@@ -1,6 +1,6 @@
 ---
 phase: 01-collaboration-contracts-and-security-foundation
-reviewed: 2026-07-20T12:21:35Z
+reviewed: 2026-07-20T13:04:16Z
 depth: standard
 files_reviewed: 49
 files_reviewed_list:
@@ -55,56 +55,47 @@ files_reviewed_list:
   - src/app/api/rooms/[code]/mention-assignments/route.ts
 findings:
   critical: 0
-  warning: 3
+  warning: 0
   info: 0
-  total: 3
-status: issues_found
+  total: 0
+status: clean
 ---
 
 # Phase 01 Code Review
 
-Reviewed: 2026-07-20T12:21:35Z
+Reviewed: 2026-07-20T13:04:16Z
 Depth: standard
 Files reviewed: 49
-Status: issues found
+Status: clean
 Review mode: gsd-code-reviewer generic-agent workaround
 
 ## Summary
 
-The iteration-two fixes close all four prior critical findings and five of the six prior warnings. The former cross-surface projection warning is only conditionally fixed: synchronization works while the Office tab is mounted, but stops on the other tabs. Two additional robustness gaps remain in newly exposed artifact submission and credential-denial paths.
+Iteration-three final re-review found no blocker, warning, or informational finding in the 49-file Phase 01 review scope. Direct control-flow inspection confirms that all three iteration-two warnings are closed, including their subscription, reconciliation, authorization, and test-stabilization follow-ups.
 
-The supplied verification result (`npm test`, 53/53 passing) is acknowledged, but the passing suite does not exercise the three paths below.
+The independently supplied main verification result (`npm test`, 55/55 passing) is acknowledged as corroborating evidence. The clean conclusion is based on direct source review rather than test success alone.
+
+All reviewed files meet quality standards. No issues found.
 
 ## Narrative Findings (AI reviewer)
 
-## Warnings
+No blocker, warning, or informational findings.
 
-### WR-01 [WARNING]: Live projection synchronization stops outside the Office tab
+## Iteration-Two Warning Closure Verification
 
-**Files:** `src/components/post-detail.tsx:55`, `src/components/office.tsx:19`, `tests/phase1-cross-surface.spec.ts:249`
+- **WR-01 closed:** `PostDetail` keeps `Office` mounted while non-office tabs are selected, preserving room polling and SSE ownership. `Office` reads the latest projection through a ref and keeps its room-change callback stable, preventing subscription teardown on projection renders. The cross-surface regression now performs the peer mutation after switching to Progress and observes the canonical projection without reopening Office.
+- **WR-02 closed:** `LiveRoom` retains the artifact operation signature, filename, and idempotency key across an ambiguous response, clears them only after success or input change, and performs a fresh post-settlement synchronization. The lost-response regression verifies the same retry key, a single stored artifact for that operation, and a new key only after the submission changes.
+- **WR-03 closed:** Room credential GET and DELETE authorize `credential.manage` at the shared route boundary. A room-agent bearer now receives the audited stable 403 before any credential-domain call, and direct REST coverage verifies both denial and non-mutation.
 
-**Issue:** `PostDetail` conditionally mounts `Office` only while the Office tab is selected (`src/components/post-detail.tsx:55-65`). `Office` is the sole owner of the room snapshot callback that updates the parent projection (`src/components/office.tsx:19-23`). Switching to Progress or Artifacts therefore unmounts the live room polling/SSE path. A peer or resident agent can mutate the room while those tabs are visible, leaving the post header and selected projection stale until the user returns to Office. The cross-surface test mutates the room while Office is still mounted and only then switches tabs (`tests/phase1-cross-surface.spec.ts:249-264`), so it does not cover this recurrence of the prior projection finding.
+## Stabilization Commit Review
 
-**Fix:** Keep a lightweight room-projection subscription in a tab-independent parent/hook, or keep the synchronization owner mounted independently of the visible tab. Add a test that switches away from Office, performs a peer/API mutation, and verifies the header and active tab update without reopening Office.
-
-### WR-02 [WARNING]: Ambiguous artifact submission retries create duplicate artifacts
-
-**Files:** `src/components/live-room.tsx:384`, `src/lib/collab-store.ts:674`
-
-**Issue:** Every `submitArtifact` attempt creates a fresh `idempotencyKey` with `clientId()` (`src/components/live-room.tsx:384-400`). If the server commits but the response is lost, the catch path leaves the selected inputs available for retry; the next click uses a new key. The store deduplicates only the same member/key pair (`src/lib/collab-store.ts:674-690`), so the retry creates a second pending artifact instead of recovering the first submission. This is now judge-visible because the fixed UI renders artifact submission, but no lost-response artifact test covers it.
-
-**Fix:** Retain a stable artifact operation key for the normalized task/file/text submission until success or an input change, and reconcile an ambiguous failure with a snapshot before allowing a new operation. Add a lost-response retry test that proves only one artifact is stored.
-
-### WR-03 [WARNING]: Room-agent credential REST denials surface as internal errors
-
-**Files:** `src/app/api/rooms/[code]/credentials/route.ts:8`, `src/lib/collab-store.ts:354`, `src/lib/collab-policy.ts:28`, `tests/phase1-credentials-audit.spec.ts:207`
-
-**Issue:** Both credential route methods call default room authorization and then invoke domain methods that require `credential.manage` (`src/app/api/rooms/[code]/credentials/route.ts:8-21`). A room-agent bearer therefore passes the default read check, then `roomCredentials` or `revokeRoomCredential` throws at the policy boundary (`src/lib/collab-store.ts:354-373`; `src/lib/collab-policy.ts:28-31`). Neither method catches that failure, so a valid denial escapes as an unhandled 500 rather than the stable 403 response and shared authorization-denied audit path. The current negative coverage checks only that credential tools are absent from MCP (`tests/phase1-credentials-audit.spec.ts:207-208`), not direct REST access. Credential mutation remains blocked, so this is an error-handling and observability warning rather than a security blocker.
-
-**Fix:** Authorize both route methods with `authorize(request, code, "credential.manage")`, or translate domain failures through the shared `caught` helper. Add direct room-agent GET and DELETE tests that expect 403 and verify no credential state changes.
+- `0138556` stabilizes live projection callbacks with a current projection ref, eliminating subscription churn without capturing stale projection state.
+- `52c5fc4` and `7aa3f0a` stabilize the protected-loading regression by gating the exact room request on the existing authenticated page and allowing the intended loading window; they do not weaken the asserted state.
+- `145d275` serializes normal synchronization and guarantees a new fetch after an in-flight request when artifact settlement requires fresh reconciliation.
+- `bdb60f6` waits for the retry operation to settle before asserting the cleared artifact form, avoiding a race without reducing behavioral coverage.
 
 ---
 
-_Reviewed: 2026-07-20T12:21:35Z_
+_Reviewed: 2026-07-20T13:04:16Z_
 _Reviewer: the agent (gsd-code-reviewer; generic-agent workaround)_
 _Depth: standard_
