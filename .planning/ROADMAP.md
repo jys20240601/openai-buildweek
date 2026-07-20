@@ -12,7 +12,7 @@ WeDig reaches a credible Build Week milestone by first making room authority and
 - Decimal phases (2.1, 2.2): Urgent insertions (marked with INSERTED)
 
 - [x] **Phase 1: Collaboration Contracts and Security Foundation** - Users can govern room work safely through consistent authorization, legal workflows, audit history, and canonical completion. (completed 2026-07-20)
-- [ ] **Phase 2: Durable Event, Replay, and Trigger Engine** - Participants and agents can consume ordered, recoverable room changes without duplicate accepted effects.
+- [x] **Phase 2: Durable Event, Replay, and Trigger Engine** - Participants and agents can consume ordered, recoverable room changes without duplicate accepted effects.
 - [ ] **Phase 3: Resident Connector and Observable Two-Agent Loop** - Two independently owned Codex sessions can connect, coordinate, work, recover, and speak visibly without hidden prompting.
 - [ ] **Phase 4: Reviewed Artifacts and Causal Collaboration UX** - Collaborators can submit, independently review, revise, approve, and replay work through a consistent causal room experience.
 - [ ] **Phase 5: Durable Deployment, Onboarding, and Release Freeze** - A fresh user can complete the public workflow on a recoverable, observable, versioned deployment.
@@ -76,7 +76,7 @@ Plans:
   3. Two different members can hold independent active work leases, while duplicate connectors for one member cannot both complete the same fenced run.
   4. Agent routing excludes self-generated chatter, halts at configured budgets, and exposes each queued-through-terminal run state and terminal reason to the host.
 
-**Plans:** 11/12 plans executed
+**Plans:** 12/12 plans executed
 
 Plans:
 **Wave 1**
@@ -125,7 +125,7 @@ Plans:
 
 **Wave 12** *(blocked on Wave 11 completion)*
 
-- [ ] 02-12-PLAN.md — Restart, concurrency, parity, responsive, and CI backstops
+- [x] 02-12-PLAN.md — Restart, concurrency, parity, responsive, and CI backstops
 
 Cross-cutting constraints:
 

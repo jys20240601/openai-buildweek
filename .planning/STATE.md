@@ -4,16 +4,16 @@ milestone: v1.0
 milestone_name: milestone
 current_phase: 2
 current_phase_name: Durable Event, Replay, and Trigger Engine
-status: executing
-stopped_at: Completed 02-11-PLAN.md
-last_updated: "2026-07-20T17:50:47.761Z"
+status: phase-complete
+stopped_at: Completed 02-12-PLAN.md
+last_updated: "2026-07-21T00:00:00.000Z"
 last_activity: 2026-07-21
-last_activity_desc: Ten-state fenced run lifecycle and REST/MCP parity completed
+last_activity_desc: Held-out backstops, CI release gate, and Phase 2 closure completed
 progress:
   total_phases: 2
   completed_phases: 1
   total_plans: 18
-  completed_plans: 17
+  completed_plans: 18
 ---
 
 # Project State
@@ -28,11 +28,11 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 ## Current Position
 
 Phase: 2 — Durable Event, Replay, and Trigger Engine
-Plan: 11 of 12 complete
-Status: Executing — ready for Plan 10
-Last activity: 2026-07-21 — Ten-state fenced run lifecycle and REST/MCP parity completed
+Plan: 12 of 12 complete
+Status: Phase 2 complete — ready for Phase 3
+Last activity: 2026-07-21 — Held-out backstops, CI release gate, and Phase 2 closure completed
 
-Progress: [█████████░] 94%
+Progress: [██████████] 100%
 
 ## Performance Metrics
 
@@ -99,6 +99,9 @@ Recent decisions affecting current work:
 - [Phase 01]: Live-room task controls render only server-returned allowedActions and submit expected versions.
 - [Phase 01]: Post-authorization 401/403 clears protected room state; AI speech validation remains MCP-only.
 - [Phase 01]: Use one shared typed renderer for unchanged canonical projection serialization across product surfaces. — Prevents key-order, completion-copy, and unmet-gate drift.
+- [Phase 02]: Held-out verification owns its own server process and legacy-migrated database — a restart claim cannot be proven by a process that never restarts.
+- [Phase 02]: Presence may supply only non-working office states; a presence-claimed working degrades to idle so no mole shows work without an active leased run.
+- [Phase 02]: Fixture-bound suites skip visibly with a stated reason rather than being removed from the gate by config.
 - [Phase 01]: Persist only ko/en chrome preference and never translate user-authored content. — Keeps locale behavior dependency-free and preserves user evidence verbatim.
 - [Phase 01]: Keep arrow-key tab movement as manual activation so focus can move without unmounting the active office panel.
 - [Phase 01]: Treat reduced motion as a control-path input that suppresses decorative tweens and idle roaming while preserving user-directed movement.
@@ -137,6 +140,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-20T17:50:47.749Z
-Stopped at: Completed 02-11-PLAN.md
+Last session: 2026-07-21T00:00:00.000Z
+Stopped at: Completed 02-12-PLAN.md
 Resume file: None
