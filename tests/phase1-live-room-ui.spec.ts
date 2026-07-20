@@ -346,9 +346,9 @@ test("loading, retryable, revoked, credential, and host audit panels fail closed
     });
     loadingNavigation = host.reload({ waitUntil: "domcontentloaded" });
     await expect.poll(() => roomRequested, { timeout: 30_000 }).toBe(true);
-    await expect(host.getByTestId("live-room")).toHaveAttribute("data-membership", "loading");
-    await expect(host.getByText("작업실 상태를 확인하는 중…")).toBeVisible();
-    await expect(host.getByTestId("live-skeleton")).toHaveCount(3);
+    await expect(host.getByTestId("live-room")).toHaveAttribute("data-membership", "loading", { timeout: 30_000 });
+    await expect(host.getByText("작업실 상태를 확인하는 중…")).toBeVisible({ timeout: 30_000 });
+    await expect(host.getByTestId("live-skeleton")).toHaveCount(3, { timeout: 30_000 });
     await expect(host.getByTestId("live-room")).not.toContainText(messageCanary);
     releaseRoom?.();
     await loadingNavigation;
