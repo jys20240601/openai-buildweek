@@ -5,15 +5,15 @@ milestone_name: milestone
 current_phase: 2
 current_phase_name: Durable Event, Replay, and Trigger Engine
 status: executing
-stopped_at: Completed 02-07-PLAN.md
-last_updated: "2026-07-20T15:17:01.494Z"
-last_activity: 2026-07-20
-last_activity_desc: Durable replay acknowledgement and browser repair completed
+stopped_at: Completed 02-08-PLAN.md
+last_updated: "2026-07-20T16:02:51.140Z"
+last_activity: 2026-07-21
+last_activity_desc: Fenced run claims and lost-response authority rekey completed
 progress:
   total_phases: 6
   completed_phases: 1
   total_plans: 18
-  completed_plans: 12
+  completed_plans: 14
 ---
 
 # Project State
@@ -28,11 +28,11 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 ## Current Position
 
 Phase: 2 — Durable Event, Replay, and Trigger Engine
-Plan: 7 of 12 complete
-Status: Executing — ready for Plan 08
-Last activity: 2026-07-20 — Durable replay acknowledgement and browser repair completed
+Plan: 8 of 12 complete
+Status: Executing — ready for Plan 09
+Last activity: 2026-07-21 — Fenced run claims and lost-response authority rekey completed
 
-Progress: [███████░░░] 67%
+Progress: [████████░░] 78%
 
 ## Performance Metrics
 
@@ -72,6 +72,7 @@ Progress: [███████░░░] 67%
 | Phase 2 P5 | 10min | 3 tasks | 7 files |
 | Phase 2 P6 | 18min | 3 tasks | 9 files |
 | Phase 2 P7 | 35min | 3 tasks | 9 files |
+| Phase 02 P08 | 16min | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -102,6 +103,9 @@ Recent decisions affecting current work:
 - [Phase 01]: Select canonical categories before board fixture lookup so fully parallel pagination cannot hide the target projection.
 - [Phase 02]: Launch recovery is bounded by launch expiry and anchored to same-launch secret-free receipts. — Allows a new recovery command after a lost replacement response without letting an expired or unrelated launch rotate authority.
 - [Phase 02]: Durable replay accepts only contiguous sequences and repairs gaps from one canonical snapshot; acknowledgements remain credential-bound and monotonic.
+- [Phase 02]: Run claims atomically bind one wakeup to one fenced, hash-only authority while different members retain independent work leases.
+- [Phase 02]: Claim and rekey retries persist only secret-free receipts; a new recovery command rotates authority without creating another run.
+- [Phase 02]: Server time exclusively decides lease validity, and equality at `lease_expires_at` is expired.
 
 ### Pending Todos
 
@@ -125,6 +129,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-20T15:03:09.667Z
-Stopped at: Completed 02-07-PLAN.md
+Last session: 2026-07-20T16:02:51.127Z
+Stopped at: Completed 02-08-PLAN.md
 Resume file: None
