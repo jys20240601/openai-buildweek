@@ -492,6 +492,32 @@ test("EVNT-05 T2-BCK-04 every causal budget stops the run once with its own reas
   }finally{await room.api.dispose();}
 });
 
+test("EVNT-05 T2-BCK-05 a real host retry charges the source run so a replayed version cannot spawn an unbounded chain",async()=>{
+  const room=await makeRoom("retrychain");
+  try{
+    const agent=await issueAgent(room.api,room.code,room.token,"retry-chain-agent");
+    const claimed=await claimRun(room.api,room.code,room.memberId,agent.token,"retry-chain");
+    const runId=claimed.body.run.id,runPath=`/api/rooms/${room.code}/runs/${runId}`;
+    const released=await room.api.patch(runPath,{headers:auth(claimed.body.token),data:{action:"release",expectedVersion:1,expectedFence:1,commandId:"retry-chain-release"}});
+    expect(released).toBeOK();const releasedRun=(await released.json()).run;
+    const staleVersion=Number(releasedRun.version),staleFence=Number(releasedRun.fenceGeneration);
+    expect(Number(runRow(runId).retries_used)).toBe(0);
+    const first=await room.api.patch(runPath,{headers:auth(room.token),data:{action:"retry",expectedVersion:staleVersion,expectedFence:staleFence,commandId:"retry-chain-1"}});
+    expect(first.status()).toBe(201);
+    expect(runRow(runId)).toMatchObject({retries_used:1,version:staleVersion+1,state:"offline"});
+    const settled=roomCounts(room.code);
+    for(const attempt of [2,3,4,5]){
+      const replayed=await room.api.patch(runPath,{headers:auth(room.token),data:{action:"retry",expectedVersion:staleVersion,expectedFence:staleFence,commandId:`retry-chain-${attempt}`}});
+      expect(replayed.status(),`attempt ${attempt}`).toBe(409);
+      expect(await replayed.json(),`attempt ${attempt}`).toMatchObject({errorCode:"STALE_VERSION"});
+    }
+    const after=roomCounts(room.code);
+    expect(after.runs).toBe(settled.runs);
+    expect(after.wakeups).toBe(settled.wakeups);
+    expect(Number(runRow(runId).retries_used)).toBe(1);
+  }finally{await room.api.dispose();}
+});
+
 test("EVNT-02 T2-BCK-02 self chatter and injected target text never create a wakeup",async()=>{
   const room=await makeRoom("routing"),participant=await addMember(room,"routed");
   try{

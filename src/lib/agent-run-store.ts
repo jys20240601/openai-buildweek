@@ -307,6 +307,10 @@ export function commandAgentRun(auth:AgentRunCommandAuth,runIdInput:string,input
     if(action==="retry"){
       if(!RETRYABLE_STATES.has(fromState))throw new Error("INVALID_TRANSITION");
       enforceBudgets(connection,row,{retries:1},now);
+      // Charge the retry to the source run so a replayed expectedVersion/expectedFence pair cannot spawn an unbounded chain.
+      const charged=connection.prepare("UPDATE agent_runs SET retries_used=retries_used+1,version=?,updated_at=? WHERE id=? AND state=? AND version=? AND fence_generation=?")
+        .run(expectedVersion+1,now,runId,fromState,expectedVersion,expectedFence);
+      if(Number(charged.changes)!==1)throw new Error("FENCE_MISMATCH");
       const retriesUsed=Number(row.retries_used)+1,causationDepth=Number(row.causation_depth),revisionsUsed=Number(row.revisions_used);
       const retryRunId=randomUUID(),wakeupId=randomUUID(),event=appendRoomEvent(connection,{roomId:auth.roomId,type:"agent.run.retried",actorMemberId:auth.memberId,targetType:"agent-run",targetId:runId,targetMemberId:text(row.member_id),causeEventId:text(row.source_event_id),correlationId:`run:${retryRunId}`,commandId,payload:{state:"queued",version:0,fenceGeneration:0,retryRunId,terminalReason:text(row.terminal_reason)},createdAt:now});
       connection.prepare(`INSERT INTO agent_wakeups(id,room_id,source_event_id,target_member_id,wakeup_kind,state,version,fence_generation,cause_event_id,task_id,claimed_run_id,created_at,causation_depth,revisions_used,retries_used)
