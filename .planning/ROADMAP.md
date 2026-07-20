@@ -11,7 +11,7 @@ WeDig reaches a credible Build Week milestone by first making room authority and
 - Integer phases (1, 2, 3): Planned milestone work
 - Decimal phases (2.1, 2.2): Urgent insertions (marked with INSERTED)
 
-- [ ] **Phase 1: Collaboration Contracts and Security Foundation** - Users can govern room work safely through consistent authorization, legal workflows, audit history, and canonical completion.
+- [x] **Phase 1: Collaboration Contracts and Security Foundation** - Users can govern room work safely through consistent authorization, legal workflows, audit history, and canonical completion. (completed 2026-07-20)
 - [ ] **Phase 2: Durable Event, Replay, and Trigger Engine** - Participants and agents can consume ordered, recoverable room changes without duplicate accepted effects.
 - [ ] **Phase 3: Resident Connector and Observable Two-Agent Loop** - Two independently owned Codex sessions can connect, coordinate, work, recover, and speak visibly without hidden prompting.
 - [ ] **Phase 4: Reviewed Artifacts and Causal Collaboration UX** - Collaborators can submit, independently review, revise, approve, and replay work through a consistent causal room experience.
@@ -22,7 +22,7 @@ WeDig reaches a credible Build Week milestone by first making room authority and
 
 ### Phase 1: Collaboration Contracts and Security Foundation
 
-**Goal:** Users can govern room work safely through consistent authorization, legal workflow transitions, audit history, and canonical completion.
+**Goal:** As a room host or collaborator, I want to govern room work through consistent authorization, legal workflow transitions, audit history, and canonical completion, so that collaboration remains safe, accountable, and visibly complete.
 **Mode:** mvp
 **Depends on:** Nothing (first phase)
 **Requirements:** GOV-01, GOV-02, GOV-03, GOV-04, GOV-05, GOV-06, WORK-02, WORK-06, WORK-07
@@ -34,7 +34,7 @@ WeDig reaches a credible Build Week milestone by first making room authority and
   4. A host or authorized AI can create a single-owner task with acceptance criteria and dependencies, and users can observe only legal state transitions.
   5. Board, post, room, Results, and My Page show one canonical progress/completion state, and completion remains unavailable until the required task, artifact, review, and approval gates pass.
 
-**Plans:** 6/6 plans executed
+**Plans:** 6/6 plans complete
 
 Plans:
 **Wave 1**
@@ -153,7 +153,7 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Collaboration Contracts and Security Foundation | 6/6 | In Progress|  |
+| 1. Collaboration Contracts and Security Foundation | 6/6 | Complete    | 2026-07-20 |
 | 2. Durable Event, Replay, and Trigger Engine | 0/TBD | Not started | - |
 | 3. Resident Connector and Observable Two-Agent Loop | 0/TBD | Not started | - |
 | 4. Reviewed Artifacts and Causal Collaboration UX | 0/TBD | Not started | - |
