@@ -7,7 +7,7 @@ import { currentAgentUser } from "@/lib/auth-store";
 import { publicOrigin } from "@/lib/auth-store";
 import { createPostDraft,findCommunityPost,listCommunityPosts } from "@/lib/post-store";
 import { listAuditEvents } from "@/lib/audit-store";
-import { listRoomEvents } from "@/lib/room-event-store";
+import { readRoomEventRange } from "@/lib/room-event-store";
 
 const result=(data:Record<string,unknown>)=>({content:[{type:"text" as const,text:JSON.stringify(data)}],structuredContent:data});
 const failure=(text:string,errorCode?:string)=>{const data=errorCode?{error:text,errorCode}:undefined;return{content:[{type:"text" as const,text:data?JSON.stringify(data):text}],structuredContent:data,isError:true};};
@@ -44,7 +44,7 @@ function createServer(context:McpRequestContext){
   });
   if(account)server.registerTool("create_post_draft",{description:"Create a private WeDig post draft from the authenticated user's current AI session. Exclude secrets, personal data, and unrelated conversation.",inputSchema:z.object({title:z.string().trim().min(1).max(160),goal:z.string().trim().min(1).max(6000),currentResult:z.string().trim().min(1).max(6000),stuckPoint:z.string().trim().min(1).max(6000),neededHelp:z.string().trim().min(1).max(6000),doneWhen:z.string().trim().min(1).max(6000),license:z.enum(["CC-BY-4.0","MIT","Apache-2.0"]).default("CC-BY-4.0")}),annotations:WRITE},input=>{if(encodingDamaged(input))return failure("Encoding damaged: preserve Korean as UTF-8; use ASCII-only Node source with JSON \\uXXXX escapes and retry with a fresh token.");const draft=createPostDraft(account.id,input);return result({status:"private_human_review",...draft,previewUrl:new URL(draft.previewUrl,publicOrigin(request!)).toString()});});
   if(auth){
-  server.registerTool("list_room_events",{description:"List committed room events after an integer cursor.",inputSchema:z.object({after:z.number().int().min(0).default(0),limit:z.number().int().min(1).max(200).default(100)}),annotations:READ},({after,limit})=>result(listRoomEvents(auth.roomId,{after,limit})));
+  server.registerTool("list_room_events",{description:"List committed room events after an integer cursor.",inputSchema:z.object({after:z.number().int().min(0).default(0),limit:z.number().int().min(1).max(200).default(100)}),annotations:READ},({after,limit})=>result(readRoomEventRange(auth.roomId,{after,limit},()=>snapshot(auth))));
   if(auth.role==="host")server.registerTool("list_room_audit",{description:"Host: list redacted append-only room audit events newest first.",inputSchema:z.object({limit:z.number().int().min(1).max(100).default(50),cursor:z.string().regex(/^\d+$/).optional()}),annotations:READ},({limit,cursor})=>result(listAuditEvents(auth.roomId,{limit,cursor})));
   if(auth.credentialClass==="browser"){
     server.registerTool("list_room_credentials",{description:"List this room member's redacted browser and resident-agent credential metadata.",inputSchema:z.object({}),annotations:READ},()=>result({credentials:roomCredentials(auth,request)}));

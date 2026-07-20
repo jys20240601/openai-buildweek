@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { database } from "@/lib/db";
+import { commandFingerprint,findCommandReceipt,storeCommandReceipt } from "@/lib/command-receipt-store";
 
 type Value=string|number|bigint|Uint8Array|null;
 type Row=Record<string,Value>;
@@ -95,7 +96,48 @@ export function listRoomEvents(roomId:string,input:{after?:number;limit?:number}
   if(!Number.isSafeInteger(after)||after<0||!Number.isSafeInteger(limit)||limit<1||limit>200)throw new Error("INVALID_INPUT");
   const rows=connection.prepare("SELECT * FROM room_events WHERE room_id=? AND sequence>? ORDER BY sequence LIMIT ?").all(roomId,after,limit+1) as Row[];
   const latest=connection.prepare("SELECT event_sequence FROM rooms WHERE id=?").get(roomId) as Row|undefined;
-  return {events:rows.slice(0,limit).map(view),latestSequence:Number(latest?.event_sequence||0),hasMore:rows.length>limit};
+  return {kind:"events" as const,events:rows.slice(0,limit).map(view),latestSequence:Number(latest?.event_sequence||0),hasMore:rows.length>limit};
+}
+
+export type RoomEventRepairReason="missing"|"invalid"|"ahead"|"gap";
+export function readRoomEventRange<T>(roomId:string,input:{after?:unknown;limit?:number},snapshot:()=>T,connection:DatabaseSync=database()){
+  const ownsTransaction=!connection.isTransaction;if(ownsTransaction)connection.exec("BEGIN");
+  try{
+    const latest=Number((connection.prepare("SELECT event_sequence FROM rooms WHERE id=?").get(roomId) as Row|undefined)?.event_sequence||0),after=input.after,limit=input.limit??100;
+    let reason:RoomEventRepairReason|undefined;
+    if(after===undefined||after===null||after==="")reason="missing";
+    else if(typeof after!=="number"||!Number.isSafeInteger(after)||after<0||!Number.isSafeInteger(limit)||limit<1||limit>200)reason="invalid";
+    else if(after>latest)reason="ahead";
+    let events:RoomEvent[]=[],hasMore=false;
+    if(!reason){
+      const rows=connection.prepare("SELECT * FROM room_events WHERE room_id=? AND sequence>? ORDER BY sequence LIMIT ?").all(roomId,after as number,limit+1) as Row[];
+      events=rows.slice(0,limit).map(view);hasMore=rows.length>limit;
+      if((after as number)<latest&&(!events.length||events[0].sequence!==(after as number)+1))reason="gap";
+    }
+    const result=reason?{kind:"repair" as const,reason,cursor:latest,snapshot:snapshot()}:{kind:"events" as const,events,latestSequence:latest,hasMore};
+    if(ownsTransaction)connection.exec("COMMIT");return result;
+  }catch(error){if(ownsTransaction)try{connection.exec("ROLLBACK");}catch{}throw error;}
+}
+
+type ConsumerActor={roomId:string;memberId:string;credentialId?:string;credentialClass:string};
+const receiptView=(receipt:{id:string;eventStartSequence:number|null;eventEndSequence:number|null})=>({id:receipt.id,eventStartSequence:receipt.eventStartSequence,eventEndSequence:receipt.eventEndSequence});
+export function acknowledgeRoomEvents(actor:ConsumerActor,input:{sequence:number;expectedVersion:number;commandId:string},connection:DatabaseSync=database()){
+  if(actor.credentialClass!=="room-agent"||!actor.credentialId)throw new Error("FORBIDDEN");
+  if(!Number.isSafeInteger(input.sequence)||input.sequence<0||!Number.isSafeInteger(input.expectedVersion)||input.expectedVersion<0)throw new Error("INVALID_INPUT");
+  const commandId=input.commandId.normalize("NFC").trim();if(!commandId||[...commandId].length>400||/[\u0000-\u001f\u007f]/.test(commandId))throw new Error("INVALID_INPUT");
+  const key={scopeType:"room" as const,scopeId:actor.roomId,actorScope:`member:${actor.memberId}:credential:${actor.credentialId}`,capability:"event.ack",commandId},fingerprint=commandFingerprint({sequence:input.sequence,expectedVersion:input.expectedVersion});
+  connection.exec("BEGIN IMMEDIATE");try{
+    const replay=findCommandReceipt(connection,key,fingerprint);
+    if(replay){connection.exec("COMMIT");return{ackSequence:Number(replay.result.ackSequence),version:Number(replay.result.version),updatedAt:String(replay.result.updatedAt),replayed:true,receipt:receiptView(replay)};}
+    const latest=Number((connection.prepare("SELECT event_sequence FROM rooms WHERE id=?").get(actor.roomId) as Row|undefined)?.event_sequence||0);if(input.sequence>latest)throw new Error("CURSOR_AHEAD");
+    const current=connection.prepare("SELECT ack_sequence,version,updated_at FROM event_consumers WHERE room_id=? AND member_id=? AND credential_id=?").get(actor.roomId,actor.memberId,actor.credentialId) as Row|undefined;
+    const ackSequence=Number(current?.ack_sequence||0),version=Number(current?.version||0);if(input.expectedVersion!==version)throw new Error("STALE_VERSION");
+    const nextSequence=Math.max(ackSequence,input.sequence),nextVersion=input.sequence>ackSequence?version+1:version,updatedAt=current&&input.sequence<=ackSequence?text(current.updated_at):new Date().toISOString();
+    if(!current)connection.prepare("INSERT INTO event_consumers(room_id,member_id,credential_id,ack_sequence,version,updated_at) VALUES(?,?,?,?,?,?)").run(actor.roomId,actor.memberId,actor.credentialId,nextSequence,nextVersion,updatedAt);
+    else if(input.sequence>ackSequence)connection.prepare("UPDATE event_consumers SET ack_sequence=?,version=?,updated_at=? WHERE room_id=? AND member_id=? AND credential_id=? AND version=?").run(nextSequence,nextVersion,updatedAt,actor.roomId,actor.memberId,actor.credentialId,version);
+    const receipt=storeCommandReceipt(connection,key,fingerprint,{ackSequence:nextSequence,version:nextVersion,updatedAt});connection.exec("COMMIT");
+    return{ackSequence:nextSequence,version:nextVersion,updatedAt,replayed:false,receipt:receiptView(receipt)};
+  }catch(error){try{connection.exec("ROLLBACK");}catch{}throw error;}
 }
 
 type Listener=(event:RoomEvent)=>void;

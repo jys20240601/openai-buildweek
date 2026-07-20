@@ -1,12 +1,12 @@
 import { authorize,fail } from "@/app/api/rooms/_shared";
-import { listRoomEvents } from "@/lib/room-event-store";
+import { snapshot } from "@/lib/collab-store";
+import { readRoomEventRange } from "@/lib/room-event-store";
 
 export const runtime="nodejs";
 
 export async function GET(request:Request,{params}:{params:Promise<{code:string}>}){
   const {code}=await params,auth=authorize(request,code,"room.read");
   if(auth instanceof Response)return auth;
-  const query=new URL(request.url).searchParams,after=Number(query.get("after")||0),limit=Number(query.get("limit")||100);
-  if(!Number.isSafeInteger(after)||after<0||!Number.isSafeInteger(limit)||limit<1||limit>200)return fail("Invalid input",400);
-  try{return Response.json(listRoomEvents(auth.roomId,{after,limit}),{headers:{"Cache-Control":"no-store"}});}catch{return fail("Invalid input",400);}
+  const query=new URL(request.url).searchParams,rawAfter=query.get("after"),rawLimit=query.get("limit"),after=rawAfter===null?undefined:rawAfter!==""&&Number(rawAfter),limit=rawLimit===null?100:Number(rawLimit);
+  try{return Response.json(readRoomEventRange(auth.roomId,{after,limit},()=>snapshot(auth)),{headers:{"Cache-Control":"no-store"}});}catch{return fail("Invalid input",400);}
 }

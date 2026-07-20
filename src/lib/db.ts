@@ -323,6 +323,24 @@ const migrations: Migration[] = [
       addColumn(database,"artifact_review_commands","command_receipt_id","TEXT");
     },
   },
+  {
+    version: 9,
+    name: "durable-event-consumer-acknowledgements",
+    up(database) {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS event_consumers(
+          room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+          member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+          credential_id TEXT NOT NULL REFERENCES credentials(id) ON DELETE CASCADE,
+          ack_sequence INTEGER NOT NULL DEFAULT 0,
+          version INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY(room_id,member_id,credential_id));
+        CREATE INDEX IF NOT EXISTS idx_event_consumers_member
+          ON event_consumers(room_id,member_id,updated_at DESC);
+      `);
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync) {
