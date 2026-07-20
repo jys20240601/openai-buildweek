@@ -7,7 +7,10 @@ test("회전된 방 토큰을 로그인 세션으로 자동 복구한다",async(
   const slug=String((await created.json()).post.slug);await page.goto(`/posts/${slug}#live-room`);await page.getByRole("button",{name:"협업 참여"}).click();
   const stored=()=>page.evaluate((value)=>String(JSON.parse(localStorage.getItem(`opencollab:live-room:${value}`)||"{}").token||""),slug);
   await expect.poll(stored,{timeout:10_000}).toMatch(/^oc_/);const oldToken=await stored();
-  expect(await page.request.post(`/api/posts/${slug}/room/join`,{data:{agentLabel:"Codex"}})).toBeOK();
-  await expect.poll(stored,{timeout:10_000}).not.toBe(oldToken);
+  const rejoined=await page.request.post(`/api/posts/${slug}/room/join`,{data:{agentLabel:"Codex"}});expect(rejoined).toBeOK();
+  const payload=await rejoined.json(),newToken=String(payload.token),code=String(payload.room.code);
+  expect(newToken).toMatch(/^oc_/);expect(newToken).not.toBe(oldToken);expect(await stored()).toBe(oldToken);
+  expect(await page.request.get(`/api/rooms/${code}`,{headers:{Authorization:`Bearer ${oldToken}`}})).toBeOK();
+  expect(await page.request.get(`/api/rooms/${code}`,{headers:{Authorization:`Bearer ${newToken}`}})).toBeOK();
   await page.getByLabel("공용 채팅").fill("복구 뒤 채팅");await page.getByRole("button",{name:"전송"}).click();await expect(page.getByTestId("live-room")).toContainText("복구 뒤 채팅",{timeout:15_000});
 });
