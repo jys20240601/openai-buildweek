@@ -31,9 +31,10 @@ export function AuditPanel({ code, request, onAuthorizationEnd }: { code:string;
   const oldestCursor=useRef<string|null|undefined>(undefined);
 
   const load=useCallback(async(next?:string)=>{
-    if(requestController.current)return;
+    if(requestController.current){if(!next)return;requestController.current.abort();requestController.current=null;}
     const controller=new AbortController();requestController.current=controller;
-    setLoading(true);setError("");
+    const showLoading=!!next||oldestCursor.current===undefined;
+    if(showLoading)setLoading(true);setError("");
     try{
       const query=new URLSearchParams({limit:"20"});if(next)query.set("cursor",next);
       const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(5_000)]);
@@ -47,7 +48,7 @@ export function AuditPanel({ code, request, onAuthorizationEnd }: { code:string;
       });
       if(next||oldestCursor.current===undefined){oldestCursor.current=payload.nextCursor||null;setCursor(oldestCursor.current);}
     }catch(cause){if((cause as {name?:string}).name!=="AbortError")setError(cause instanceof Error?cause.message:"행동 기록을 불러오지 못했습니다.");}
-    finally{if(requestController.current===controller){requestController.current=null;setLoading(false);}}
+    finally{if(requestController.current===controller){requestController.current=null;if(showLoading)setLoading(false);}}
   },[code,onAuthorizationEnd,request]);
 
   useEffect(()=>{void load();const timer=window.setInterval(()=>void load(),1_000);return()=>{window.clearInterval(timer);requestController.current?.abort();requestController.current=null;};},[load]);

@@ -157,14 +157,16 @@ test("audit polling preserves loaded history and deduplicates the refreshed head
   await routeState(page, fixture, {});
   await page.unroute(`**/api/rooms/${fixture.session.code}/audit?**`);
   let headReads = 0;
+  let historyLoaded = false;
   await page.route(`**/api/rooms/${fixture.session.code}/audit?**`, async (route) => {
     const cursor = new URL(route.request().url()).searchParams.get("cursor");
     if (cursor) {
+      historyLoaded = true;
       await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ events: [auditEvent(0)], nextCursor: null }) });
       return;
     }
     headReads += 1;
-    const events = headReads === 1 ? [auditEvent(2), auditEvent(1)] : [auditEvent(3), auditEvent(2)];
+    const events = historyLoaded ? [auditEvent(3), auditEvent(2)] : [auditEvent(2), auditEvent(1)];
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ events, nextCursor: "2" }) });
   });
   await page.clock.install();
