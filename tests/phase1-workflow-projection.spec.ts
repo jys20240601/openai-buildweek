@@ -167,9 +167,20 @@ test("task creation requires an active owner and criteria, preserves Unicode, de
     const missingDependency = await createTask(fixture, "missing-dependency", { dependencyIds: ["00000000-0000-4000-8000-000000000000"] });
     expect(missingDependency.status()).toBe(400);
     expect((await missingDependency.json()).errorCode).toBe("INVALID_DEPENDENCY");
-    const dependent = await createTask(fixture, "dependent", { dependencyIds: [first.id], requiredWeight: 7 });
+    const secondPrerequisite = await createTask(fixture, "second-prerequisite");
+    expect(secondPrerequisite.status()).toBe(201);
+    const secondId=String((await secondPrerequisite.json()).task.id);
+    const dependent = await createTask(fixture, "dependent", { dependencyIds: [secondId,first.id], requiredWeight: 7 });
     expect(dependent.status()).toBe(201);
-    expect((await dependent.json()).task).toMatchObject({ dependencyIds: [first.id], requiredWeight: 7 });
+    expect((await dependent.json()).task).toMatchObject({ dependencyIds: [first.id,secondId], requiredWeight: 7 });
+    const reorderedReplay=await createTask(fixture,"dependent",{dependencyIds:[first.id,secondId],requiredWeight:7});
+    expect(reorderedReplay.status()).toBe(200);
+    expect(await reorderedReplay.json()).toMatchObject({replayed:true,task:{dependencyIds:[first.id,secondId]}});
+
+    const emojiBoundary=await createTask(fixture,"c".repeat(200),{title:"🐹".repeat(160)});
+    expect(emojiBoundary.status()).toBe(201);
+    expect((await emojiBoundary.json()).task.title).toBe("🐹".repeat(160));
+    expect((await createTask(fixture,"emoji-overflow",{title:"🐹".repeat(161)})).status()).toBe(400);
   } finally {
     await Promise.all(fixture.clients.map((client) => client.dispose()));
   }
@@ -273,7 +284,7 @@ test("every listed cancellation, change-request, rejection, and resubmission tra
     expect(await transition(fixture,fixture.host,fixture.hostToken,queued.id,"cancelled",1,"cancel-queued-command","not needed")).toBeOK();
 
     const active = (await (await createTask(fixture, "cancel-active")).json()).task as TaskView;
-    expect(await transition(fixture,fixture.owner,fixture.ownerToken,active.id,"in_progress",1,"active-start")).toBeOK();
+    expect(await transition(fixture,fixture.owner,fixture.ownerToken,active.id,"in_progress",1,"s".repeat(200))).toBeOK();
     expect(await transition(fixture,fixture.host,fixture.hostToken,active.id,"cancelled",2,"active-cancel","scope changed")).toBeOK();
 
     const changeRequested = await createSubmittedTask(fixture,"change-request");

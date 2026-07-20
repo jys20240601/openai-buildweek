@@ -90,6 +90,11 @@ function auditEvent(auth:RoomAuth,input:{capability:string;targetType:string;tar
   });
 }
 
+function commandRequestId(prefix:string,commandId:string,...scope:string[]){
+  const digest=createHash("sha256").update(commandId,"utf8").digest("hex");
+  return [prefix,...scope,digest].join(":");
+}
+
 function roomCode() {
   for (let tries = 0; tries < 12; tries++) {
     const code = randomBytes(5).toString("base64url").replace(/[-_]/g, "").slice(0, 6).toUpperCase();
@@ -437,24 +442,28 @@ export function createTask(auth: RoomAuth, input: CreateTaskInput) {
     const actor=db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND role='host' AND membership_status='approved' AND removed_at IS NULL").get(auth.memberId,auth.roomId);
     const assignee=db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL").get(ownerMemberId,auth.roomId);
     if(!actor||!assignee)throw new Error("FORBIDDEN");
+    const orderRows=db().prepare("SELECT id,created_at FROM tasks WHERE room_id=? ORDER BY created_at,id").all(auth.roomId) as Row[];
+    const taskOrder=new Map(orderRows.map((row,index)=>[asString(row.id),index]));
+    if(dependencyIds.some((dependencyId)=>!taskOrder.has(dependencyId)))throw new Error("INVALID_DEPENDENCY");
+    const orderedDependencyIds=[...dependencyIds].sort((left,right)=>taskOrder.get(left)!-taskOrder.get(right)!||left.localeCompare(right));
     const existing=db().prepare("SELECT * FROM tasks WHERE room_id=? AND created_by=? AND idempotency_key=?").get(auth.roomId,auth.memberId,commandId) as Row|undefined;
     if(existing){
       const existingDependencies=taskDependencyIds(asString(existing.id));
       if(asString(existing.assigned_member_id)!==ownerMemberId||asString(existing.title)!==title||
         (asString(existing.acceptance_criteria)||asString(existing.body))!==acceptanceCriteria||Number(existing.required_weight||1)!==requiredWeight||
-        JSON.stringify(existingDependencies)!==JSON.stringify(dependencyIds))throw new Error("IDEMPOTENCY_CONFLICT");
+        JSON.stringify(existingDependencies)!==JSON.stringify(orderedDependencyIds))throw new Error("IDEMPOTENCY_CONFLICT");
       db().exec("COMMIT");
       return {task:taskView(existing,auth),replayed:true};
     }
     const task={id:randomUUID(),ownerMemberId,createdBy:auth.memberId,title,acceptanceCriteria,requiredWeight,status:"queued" as TaskState,version:1,createdAt:isoNow(),updatedAt:""};
     task.updatedAt=task.createdAt;
-    validateTaskGraph(auth.roomId,task.id,dependencyIds);
+    validateTaskGraph(auth.roomId,task.id,orderedDependencyIds);
     db().prepare(`INSERT INTO tasks(id,room_id,assigned_member_id,created_by,title,body,status,idempotency_key,version,acceptance_criteria,required_weight,workflow_status,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(task.id,auth.roomId,task.ownerMemberId,task.createdBy,task.title,task.acceptanceCriteria,
         legacyTaskStatus(task.status),commandId,task.version,task.acceptanceCriteria,task.requiredWeight,task.status,task.createdAt,task.updatedAt);
     const dependencyInsert=db().prepare("INSERT INTO task_dependencies(task_id,dependency_task_id,created_at) VALUES(?,?,?)");
-    for(const dependencyId of dependencyIds)dependencyInsert.run(task.id,dependencyId,task.createdAt);
-    auditEvent(auth,{capability:"task.create",targetType:"task",targetId:task.id,action:"task.created",before:{status:"absent"},after:{status:task.status,assignedMemberId:task.ownerMemberId,version:1},requestId:`task:${auth.memberId}:${commandId}`,createdAt:task.createdAt});
+    for(const dependencyId of orderedDependencyIds)dependencyInsert.run(task.id,dependencyId,task.createdAt);
+    auditEvent(auth,{capability:"task.create",targetType:"task",targetId:task.id,action:"task.created",before:{status:"absent"},after:{status:task.status,assignedMemberId:task.ownerMemberId,version:1},requestId:commandRequestId("task",commandId,auth.memberId),createdAt:task.createdAt});
     db().exec("COMMIT");
     const created=db().prepare("SELECT * FROM tasks WHERE id=?").get(task.id) as Row;
     return {task:taskView(created,auth),replayed:false};
@@ -520,7 +529,7 @@ export function transitionTask(auth:RoomAuth,taskId:string,input:TransitionTaskI
     if(Number(changed.changes)!==1)throw new Error("STALE_VERSION");
     db().prepare(`INSERT INTO task_transition_commands(task_id,actor_member_id,command_id,fingerprint,result_status,result_version,terminal_reason,created_at)
       VALUES(?,?,?,?,?,?,?,?)`).run(taskId,auth.memberId,commandId,fingerprint,input.toState,resultVersion,terminalReason,updatedAt);
-    auditEvent(auth,{capability:"task.transition",targetType:"task",targetId:taskId,action:"task.transitioned",before:{status:fromState,version:input.expectedVersion},after:{status:input.toState,version:resultVersion},requestId:`task-transition:${taskId}:${auth.memberId}:${commandId}`,createdAt:updatedAt});
+    auditEvent(auth,{capability:"task.transition",targetType:"task",targetId:taskId,action:"task.transitioned",before:{status:fromState,version:input.expectedVersion},after:{status:input.toState,version:resultVersion},requestId:commandRequestId("task-transition",commandId,taskId,auth.memberId),createdAt:updatedAt});
     const updated=db().prepare("SELECT * FROM tasks WHERE id=?").get(taskId) as Row;
     db().exec("COMMIT");return {task:taskView(updated,auth),replayed:false};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}

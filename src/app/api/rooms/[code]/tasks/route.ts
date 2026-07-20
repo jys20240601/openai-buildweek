@@ -3,7 +3,7 @@ import { authorize,body,caught,text } from "../../_shared";
 export const runtime="nodejs";type Context={params:Promise<{code:string}>};
 export async function GET(request:Request,{params}:Context){const {code}=await params,auth=authorize(request,code);if(auth instanceof Response)return auth;heartbeat(auth);return Response.json({tasks:listTasks(auth)});}
 export async function POST(request:Request,{params}:Context){
-  try{const {code}=await params,auth=authorize(request,code,"task.create");if(auth instanceof Response)return auth;const input=await body(request,16*1024);heartbeat(auth);
+  try{const {code}=await params,auth=authorize(request,code,"task.create");if(auth instanceof Response)return auth;const input=await body(request,64*1024);heartbeat(auth);
     const dependencyIds=input.dependencyIds===undefined?[]:input.dependencyIds;if(!Array.isArray(dependencyIds)||dependencyIds.some((value)=>typeof value!=="string"))throw new Error("INVALID_INPUT");
     const requiredWeight=input.requiredWeight===undefined?1:Number(input.requiredWeight);
     const outcome=createTask(auth,{
