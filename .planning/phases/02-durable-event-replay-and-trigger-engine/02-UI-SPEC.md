@@ -5,6 +5,7 @@ status: approved
 shadcn_initialized: false
 preset: none
 created: 2026-07-20
+reviewed_at: 2026-07-20
 ---
 
 # Phase 2 — UI Design Contract
@@ -74,6 +75,12 @@ Exceptions: 44px minimum interactive width/height is an accessibility target, no
 
 Accent lime is reserved for one primary action per panel, confirmed connection, and a server-active lease. Idle/offline never uses lime.
 
+## Visual Hierarchy
+
+1. The shared pixel office and chat remain the primary focal point.
+2. The replay/repair banner is a narrow contextual strip above room content, with status text before its single recovery action.
+3. The run monitor is secondary: member and task/cause read before state, lease health, time, and terminal reason; diagnostics remain collapsed.
+
 ## Surface Contract
 
 ### Participant Replay Status
@@ -83,12 +90,12 @@ Accent lime is reserved for one primary action per panel, confirmed connection, 
 - Successful repair announces `최신 방 상태로 복구했어요.` through `aria-live="polite"`; raw cursor values are absent.
 - Unauthorized/removed/revoked responses clear protected content exactly as in Phase 1 and do not retry forever.
 
-### Host Run Monitor
+### Run Monitor
 
-- A host-only `에이전트 실행` panel shows a bounded newest-first queue/history.
+- A host sees the bounded newest-first queue/history for every room member. A participant sees only their own run rows plus aggregate active/terminal counts; other members' diagnostics and reasons remain hidden.
 - Each row contains member, task/cause, one of ten server states, lease health, last event time, and allowlisted terminal reason.
 - State labels are localized as `대기`, `확보`, `작업 중`, `막힘`, `검토 중`, `완료`, `취소`, `실패`, `만료`, `오프라인`.
-- Active rows may expose `중지` or `재시도` only when returned by server `allowedActions`; both use explicit confirmation and expected version.
+- Active rows may expose `AI 작업 중단` or `실행 다시 시도` only when returned by server `allowedActions`; both use explicit confirmation and expected version.
 - An expandable `진단 정보` disclosure may show redacted run/event IDs, cursor, receipt, and fence generation to the host. It never shows tokens, prompts, chat bodies, private reasoning, raw tool output, or local paths.
 
 ### Pixel Office Truth
@@ -126,6 +133,10 @@ All Korean literals below are canonical UTF-8. English locale keys must be added
 | Element | Korean copy |
 |---|---|
 | Panel heading | `에이전트 실행` |
+| Primary recovery CTA | `최신 상태로 복구` |
+| Connection retry CTA | `연결 다시 시도` |
+| Run retry CTA | `실행 다시 시도` |
+| Run stop CTA | `AI 작업 중단` |
 | Empty state heading | `아직 시작된 에이전트 작업이 없어요.` |
 | Empty state body | `작업 배정이나 직접 호출이 생기면 여기에 표시돼요.` |
 | Reconnect state | `다시 연결 중이에요. 입력 내용은 보관했어요.` |
@@ -133,16 +144,18 @@ All Korean literals below are canonical UTF-8. English locale keys must be added
 | Repair success | `최신 방 상태로 복구했어요.` |
 | Load error | `실행 기록을 불러오지 못했어요. 다시 시도해 주세요.` |
 | Stop confirmation | `이 에이전트 작업을 중지할까요? 진행 중인 연결은 더 이상 결과를 제출할 수 없어요.` |
+| Stop confirmation action | `이 실행 중단` |
+| Stop confirmation escape | `작업으로 돌아가기` |
 | Retry confirmation | `이 작업을 새 실행으로 다시 대기열에 넣을까요?` |
 | Diagnostics disclosure | `진단 정보` |
 
 ## UI Considerations
 
-Applicable state considerations resolved: 6 covered, 2 backstop, 0 unresolved.
+Applicable state considerations resolved: 21 element-category pairs aggregated below — 12 covered, 9 backstop, 0 unresolved.
 
 | Category | Element(s) | Status | Resolution / Reason |
 |---|---|---|---|
-| empty | Host run queue/history | covered | Empty monitor renders the documented empty heading/body and no fabricated rows. |
+| empty | Run queue/history | covered | Empty monitor renders the documented empty heading/body and no fabricated rows. |
 | loading | Replay banner, run monitor | covered | Initial load preserves the shell and renders three non-animated skeleton rows with documented copy. |
 | error | Replay banner, run monitor | covered | Retryable errors preserve context and show one retry; authorization errors clear protected content. |
 | populated | Run queue/history | covered | Typical rows show member, cause, state, lease health, last event, and terminal reason. |
