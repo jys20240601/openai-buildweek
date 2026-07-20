@@ -1,0 +1,299 @@
+import { DatabaseSync } from "node:sqlite";
+import { expect, request as playwrightRequest, test, type APIRequestContext } from "@playwright/test";
+import { migrateDatabase } from "../src/lib/db";
+
+type CredentialClass = "browser" | "account-agent" | "room-agent" | "launch" | "run";
+type CredentialMetadata = {
+  id: string;
+  credentialClass: CredentialClass;
+  audience: string;
+  current?: boolean;
+};
+type CredentialModule = {
+  issueCredential(input: {
+    credentialClass: CredentialClass;
+    audience: string;
+    subjectUserId?: string;
+    roomId?: string;
+    memberId?: string;
+    purpose: string;
+    scopes: string[];
+    createdAt: string;
+    expiresAt: string;
+    secretPrefix?: string;
+  }): { credential: CredentialMetadata; secret: string };
+  authenticateCredential(secret: string, expected: {
+    credentialClass: CredentialClass;
+    audience: string;
+    subjectUserId?: string;
+    roomId?: string;
+    memberId?: string;
+    purpose: string;
+    scopes: string[];
+    at: string;
+  }): CredentialMetadata | undefined;
+  listCredentials(owner: { subjectUserId?: string; roomId?: string; memberId?: string }): CredentialMetadata[];
+  revokeCredential(credentialId: string, owner: { subjectUserId?: string; roomId?: string; memberId?: string }, revokedAt: string): boolean;
+};
+type AuditModule = {
+  appendAuditEvent(database: DatabaseSync, input: {
+    roomId: string;
+    actorMemberId: string;
+    actorUserId?: string;
+    credentialClass: string;
+    capability: string;
+    targetType: string;
+    targetId: string;
+    action: string;
+    before?: Record<string, unknown>;
+    after?: Record<string, unknown>;
+    outcome: string;
+    requestId: string;
+    createdAt: string;
+  }): { id: string; replayed: boolean };
+  listAuditEvents(roomId: string, input?: { limit?: number; cursor?: string }): {
+    events: Array<{ id: string; sequence: number; action: string; requestId: string }>;
+    nextCursor: string | null;
+  };
+};
+
+const baseURL = "http://127.0.0.1:3107";
+const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
+
+async function context() {
+  return playwrightRequest.newContext({ baseURL });
+}
+
+async function login(client: APIRequestContext, loginName: string, displayName: string) {
+  const response = await client.post("/api/auth/test-login", { data: { login: loginName, displayName } });
+  expect(response).toBeOK();
+}
+
+async function roomFixture(label: string) {
+  const unique = `${label}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`.toLowerCase();
+  const host = await context();
+  const member = await context();
+  await login(host, `host-${unique}`.slice(0, 39), "Credential Host");
+  const post = await host.post("/api/posts", { data: {
+    title: `Credential ${unique}`,
+    goal: "Keep credentials independently revocable.",
+    currentResult: "A room exists.",
+    stuckPoint: "Credential classes are coupled.",
+    neededHelp: "Prove lifecycle and audit contracts.",
+    doneWhen: "Credential and audit tests pass.",
+    license: "MIT",
+  } });
+  expect(post).toBeOK();
+  const slug = String((await post.json()).post.slug);
+  const hostJoin = await host.post(`/api/posts/${slug}/room/join`, { data: { agentLabel: "Codex" } });
+  expect(hostJoin).toBeOK();
+  const hostPayload = await hostJoin.json();
+  await login(member, `member-${unique}`.slice(0, 39), "Credential Member");
+  const memberJoin = await member.post(`/api/posts/${slug}/room/join`, { data: { agentLabel: "Codex" } });
+  expect(memberJoin).toBeOK();
+  const memberPayload = await memberJoin.json();
+  return {
+    clients: [host, member],
+    code: String(hostPayload.room.code),
+    hostToken: String(hostPayload.token),
+    memberToken: String(memberPayload.token),
+    memberId: String(memberPayload.member.id),
+  };
+}
+
+async function mcpCall(client: APIRequestContext, token: string, name: string, args: Record<string, unknown>) {
+  return client.post("/api/mcp", { headers: {
+    ...auth(token),
+    Accept: "application/json, text/event-stream",
+    "MCP-Protocol-Version": "2025-06-18",
+  }, data: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } });
+}
+
+test("credential classes bind expiry, audience, subject, purpose, and scope with hash-only storage", async ({}, testInfo) => {
+  process.env.OPENCOLLAB_DB_PATH = testInfo.outputPath("credentials.sqlite");
+  const modulePath = "../src/lib/" + "credential-store";
+  const credentials = await import(modulePath) as CredentialModule;
+  const createdAt = "2026-07-20T00:00:00.000Z";
+  const expiresAt = "2026-07-20T00:05:00.000Z";
+  const issued = credentials.issueCredential({
+    credentialClass: "room-agent",
+    audience: "room:R1",
+    subjectUserId: "U1",
+    roomId: "R1",
+    memberId: "M1",
+    purpose: "resident-agent",
+    scopes: ["room.read", "task.write"],
+    createdAt,
+    expiresAt,
+    secretPrefix: "oca_",
+  });
+  const expected = {
+    credentialClass: "room-agent" as const,
+    audience: "room:R1",
+    subjectUserId: "U1",
+    roomId: "R1",
+    memberId: "M1",
+    purpose: "resident-agent",
+    scopes: ["room.read"],
+    at: "2026-07-20T00:04:59.999Z",
+  };
+  expect(credentials.authenticateCredential(issued.secret, expected)?.id).toBe(issued.credential.id);
+  expect(credentials.authenticateCredential(issued.secret, { ...expected, at: expiresAt })).toBeUndefined();
+  expect(credentials.authenticateCredential(issued.secret, { ...expected, audience: "room:R2" })).toBeUndefined();
+  expect(credentials.authenticateCredential(issued.secret, { ...expected, roomId: "R2" })).toBeUndefined();
+  expect(credentials.authenticateCredential(issued.secret, { ...expected, memberId: "M2" })).toBeUndefined();
+  expect(credentials.authenticateCredential(issued.secret, { ...expected, purpose: "browser" })).toBeUndefined();
+  expect(credentials.authenticateCredential(issued.secret, { ...expected, scopes: ["audit.read"] })).toBeUndefined();
+
+  const database = new DatabaseSync(process.env.OPENCOLLAB_DB_PATH);
+  try {
+    const rows = database.prepare("SELECT * FROM credentials").all();
+    const stored = JSON.stringify(rows);
+    expect(stored).not.toContain(issued.secret);
+    expect(stored).not.toContain(issued.secret.slice(4));
+    expect(stored).not.toContain("token\"");
+  } finally {
+    database.close();
+  }
+});
+
+test("selected browser and room-agent revocation leaves sibling sessions valid with REST MCP parity", async () => {
+  const first = await context();
+  const second = await context();
+  const unique = `sessions-${Date.now().toString(36)}`;
+  try {
+    await login(first, unique, "Session Owner");
+    await login(second, unique, "Session Owner");
+    const listed = await first.get("/api/auth/credentials");
+    expect(listed).toBeOK();
+    const sessions = (await listed.json()).credentials as Array<CredentialMetadata>;
+    expect(sessions.filter((item) => item.credentialClass === "browser")).toHaveLength(2);
+    const current = sessions.find((item) => item.current);
+    expect(current).toBeTruthy();
+    const revoked = await first.delete("/api/auth/credentials", { data: { credentialId: current!.id } });
+    expect(revoked.status()).toBe(204);
+    expect((await first.get("/api/auth/me")).status()).toBe(401);
+    expect((await second.get("/api/auth/me")).status()).toBe(200);
+
+    const fixture = await roomFixture("room-revoke");
+    const [host] = fixture.clients;
+    try {
+      const one = await host.post(`/api/rooms/${fixture.code}/agent-token`, { headers: auth(fixture.hostToken) });
+      const two = await host.post(`/api/rooms/${fixture.code}/agent-token`, { headers: auth(fixture.hostToken) });
+      expect(one.status()).toBe(201);
+      expect(two.status()).toBe(201);
+      const firstAgent = String((await one.json()).token);
+      const secondAgent = String((await two.json()).token);
+      const rest = await host.get(`/api/rooms/${fixture.code}/credentials`, { headers: auth(fixture.hostToken) });
+      expect(rest).toBeOK();
+      const roomCredentials = (await rest.json()).credentials as Array<CredentialMetadata>;
+      const agentCredentials = roomCredentials.filter((item) => item.credentialClass === "room-agent");
+      expect(agentCredentials).toHaveLength(2);
+      const mcpList = await mcpCall(host, fixture.hostToken, "list_room_credentials", {});
+      expect(mcpList).toBeOK();
+      const listText = await mcpList.text();
+      for (const item of agentCredentials) expect(listText).toContain(item.id);
+      const mcpRevoke = await mcpCall(host, fixture.hostToken, "revoke_room_credential", { credentialId: agentCredentials[0].id });
+      expect(mcpRevoke).toBeOK();
+      const statuses = await Promise.all([firstAgent, secondAgent].map((token) => host.get(`/api/rooms/${fixture.code}`, { headers: auth(token) }).then((response) => response.status())));
+      expect(statuses.sort()).toEqual([200, 401]);
+      expect((await host.get(`/api/rooms/${fixture.code}`, { headers: auth(fixture.hostToken) })).status()).toBe(200);
+    } finally {
+      await Promise.all(fixture.clients.map((client) => client.dispose()));
+    }
+  } finally {
+    await first.dispose();
+    await second.dispose();
+  }
+});
+
+test("append-only audit deduplicates replay and paginates tied timestamps stably", async ({}, testInfo) => {
+  const database = new DatabaseSync(testInfo.outputPath("audit.sqlite"));
+  try {
+    migrateDatabase(database);
+    const modulePath = "../src/lib/" + "audit-store";
+    const audit = await import(modulePath) as AuditModule;
+    const base = {
+      roomId: "room-audit",
+      actorMemberId: "member-host",
+      actorUserId: "user-host",
+      credentialClass: "browser",
+      capability: "task.create",
+      targetType: "task",
+      before: { status: "absent" },
+      after: { status: "assigned", token: "secret-token-canary", body: "prompt-body-canary" },
+      outcome: "success",
+      createdAt: "2026-07-20T00:00:00.000Z",
+    };
+    database.exec("BEGIN IMMEDIATE");
+    const first = audit.appendAuditEvent(database, { ...base, targetId: "task-1", action: "task.created", requestId: "request-1" });
+    const replay = audit.appendAuditEvent(database, { ...base, targetId: "task-1", action: "task.created", requestId: "request-1" });
+    const second = audit.appendAuditEvent(database, { ...base, targetId: "task-2", action: "task.created", requestId: "request-2" });
+    database.exec("COMMIT");
+    expect(replay).toMatchObject({ id: first.id, replayed: true });
+    const page = audit.listAuditEvents("room-audit", { limit: 1 });
+    expect(page.events.map((event) => event.id)).toEqual([second.id]);
+    const next = audit.listAuditEvents("room-audit", { limit: 1, cursor: page.nextCursor! });
+    expect(next.events.map((event) => event.id)).toEqual([first.id]);
+    expect(page.events[0].sequence).toBeGreaterThan(next.events[0].sequence);
+    const serialized = JSON.stringify([page, next]);
+    expect(serialized).not.toContain("secret-token-canary");
+    expect(serialized).not.toContain("prompt-body-canary");
+    const protections = database.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='audit_events'").all();
+    expect(protections).toHaveLength(2);
+    expect(() => database.prepare("UPDATE audit_events SET action='tampered' WHERE id=?").run(first.id)).toThrow();
+    expect(() => database.prepare("DELETE FROM audit_events WHERE id=?").run(first.id)).toThrow();
+  } finally {
+    try { database.exec("ROLLBACK"); } catch {}
+    database.close();
+  }
+});
+
+test("host-only room audit is redacted, causally ordered, and replay-safe across REST and MCP", async () => {
+  const fixture = await roomFixture("audit-api");
+  const [host, member] = fixture.clients;
+  try {
+    const review = await host.post(`/api/rooms/${fixture.code}/requests/${fixture.memberId}/review`, {
+      headers: auth(fixture.hostToken), data: { decision: "approved" },
+    });
+    expect(review).toBeOK();
+    const task = {
+      assignedMemberId: fixture.memberId,
+      title: "Audit-safe assignment",
+      body: "secret-token-canary prompt-body-canary reasoning-canary",
+      idempotencyKey: "audit-task-replay",
+    };
+    const created = await host.post(`/api/rooms/${fixture.code}/tasks`, { headers: auth(fixture.hostToken), data: task });
+    const replay = await host.post(`/api/rooms/${fixture.code}/tasks`, { headers: auth(fixture.hostToken), data: task });
+    expect(created.status()).toBe(201);
+    expect(replay.status()).toBe(200);
+
+    const denied = await member.get(`/api/rooms/${fixture.code}/audit`, { headers: auth(fixture.memberToken) });
+    expect(denied.status()).toBe(403);
+    const firstPage = await host.get(`/api/rooms/${fixture.code}/audit?limit=1`, { headers: auth(fixture.hostToken) });
+    expect(firstPage).toBeOK();
+    const firstPayload = await firstPage.json();
+    expect(firstPayload.events).toHaveLength(1);
+    expect(firstPayload.nextCursor).toBeTruthy();
+    const secondPage = await host.get(`/api/rooms/${fixture.code}/audit?limit=20&cursor=${encodeURIComponent(firstPayload.nextCursor)}`, { headers: auth(fixture.hostToken) });
+    expect(secondPage).toBeOK();
+    const events = [...firstPayload.events, ...(await secondPage.json()).events] as Array<{ id: string; sequence: number; action: string; targetId: string }>;
+    expect(new Set(events.map((event) => event.id)).size).toBe(events.length);
+    expect(events.filter((event) => event.action === "task.created")).toHaveLength(1);
+    const approval = events.find((event) => event.action === "membership.approved");
+    const assignment = events.find((event) => event.action === "task.created");
+    expect(approval).toBeTruthy();
+    expect(assignment).toBeTruthy();
+    expect(assignment!.sequence).toBeGreaterThan(approval!.sequence);
+    const serialized = JSON.stringify(events);
+    for (const canary of ["secret-token-canary", "prompt-body-canary", "reasoning-canary"]) expect(serialized).not.toContain(canary);
+
+    const mcp = await mcpCall(host, fixture.hostToken, "list_room_audit", { limit: 20 });
+    expect(mcp).toBeOK();
+    const mcpText = await mcp.text();
+    expect(mcpText).toContain(assignment!.id);
+    expect(mcpText).not.toContain("prompt-body-canary");
+  } finally {
+    await Promise.all(fixture.clients.map((client) => client.dispose()));
+  }
+});
