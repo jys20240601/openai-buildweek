@@ -109,9 +109,10 @@ test("두 컴퓨터가 명령과 작업물을 중앙 방에서 공유한다", as
     expect(runnerText).toContain("submit_room_artifact");
     expect(runnerText).toContain("shell_environment_policy.exclude");
     expect(runnerText).toContain("mole speech");
-    expect(runnerText).toContain("점수: N/100");
+    expect(runnerText).toContain("score against the post completion criteria");
     expect(runnerText).toContain("independent of the claimant");
-    expect(runnerText).toContain("critical exploit caps the score below 80");
+    expect(runnerText).toContain("Never approve or reject an artifact");
+    expect(runnerText).toContain("explicit human-host decision in the browser");
     expect(runnerText).toContain('known = latest === next ? latest : ""');
     expect(runnerText).toContain("WEDIG_ACTIONS=N");
     expect(runnerText).toContain("consecutiveNoop >= 2");
