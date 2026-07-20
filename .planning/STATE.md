@@ -5,15 +5,15 @@ milestone_name: milestone
 current_phase: 2
 current_phase_name: Durable Event, Replay, and Trigger Engine
 status: executing
-stopped_at: Completed 02-09-PLAN.md
-last_updated: "2026-07-20T16:34:09.696Z"
+stopped_at: Completed 02-10-PLAN.md
+last_updated: "2026-07-20T17:19:55.743Z"
 last_activity: 2026-07-21
 last_activity_desc: Ten-state fenced run lifecycle and REST/MCP parity completed
 progress:
-  total_phases: 6
+  total_phases: 2
   completed_phases: 1
   total_plans: 18
-  completed_plans: 15
+  completed_plans: 16
 ---
 
 # Project State
@@ -28,11 +28,11 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 ## Current Position
 
 Phase: 2 — Durable Event, Replay, and Trigger Engine
-Plan: 9 of 12 complete
+Plan: 10 of 12 complete
 Status: Executing — ready for Plan 10
 Last activity: 2026-07-21 — Ten-state fenced run lifecycle and REST/MCP parity completed
 
-Progress: [████████░░] 83%
+Progress: [█████████░] 89%
 
 ## Performance Metrics
 
@@ -74,6 +74,7 @@ Progress: [████████░░] 83%
 | Phase 2 P7 | 35min | 3 tasks | 9 files |
 | Phase 02 P08 | 16min | 3 tasks | 9 files |
 | Phase 02 P09 | 27min | 3 tasks | 7 files |
+| Phase 02 P10 | 9min | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -109,6 +110,9 @@ Recent decisions affecting current work:
 - [Phase 02]: Server time exclusively decides lease validity, and equality at `lease_expires_at` is expired.
 - [Phase 02]: Terminal run transitions revoke active authority and advance the fence while exact receipt replay remains available. — This preserves retry safety without allowing stale connectors to regain command authority.
 - [Phase 02]: REST completion and MCP done transitions share the same transition fingerprint and receipt identity. — Both transports must expose one idempotency contract.
+- [Phase 02]: Routing eligibility keys on a typed server-chosen origin, not event type alone, so no payload text can reach the decision.
+- [Phase 02]: Candidate member ids must match a canonical identifier shape, discarding injected mentions and instructions before any membership lookup.
+- [Phase 02]: Wall-clock budget starts at claim, and a chain reaching the causation or revision ceiling records one suppression event instead of another wakeup.
 
 ### Pending Todos
 
@@ -132,6 +136,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-21 (Claude ownership handoff from Codex)
-Stopped at: Session resumed — running Wave 9 post-merge gate, then executing Plans 02-10 through 02-12
-Resume file: None (HANDOFF.json and .continue-here.md consumed)
+Last session: 2026-07-20T17:19:55.732Z
+Stopped at: Completed 02-10-PLAN.md
+Resume file: None

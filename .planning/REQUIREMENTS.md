@@ -17,10 +17,10 @@
 ### Durable Events and Agent Runs
 
 - [x] **EVNT-01**: A room participant can observe every canonical collaboration change in a deterministic order identified by a monotonic room sequence.
-- [ ] **EVNT-02**: An eligible room change creates its targeted agent wakeup atomically with the underlying collaboration mutation.
+- [x] **EVNT-02**: An eligible room change creates its targeted agent wakeup atomically with the underlying collaboration mutation.
 - [x] **EVNT-03**: A connected agent can claim work with an expiring fenced lease so duplicate connectors cannot both complete the same run.
 - [x] **EVNT-04**: Retrying the same command or delivery returns a stable receipt and does not duplicate a message, task transition, review, or artifact effect.
-- [ ] **EVNT-05**: Agent routing excludes self-generated chatter and stops after configured turn, time, tool, retry, revision, and causation-depth budgets.
+- [x] **EVNT-05**: Agent routing excludes self-generated chatter and stops after configured turn, time, tool, retry, revision, and causation-depth budgets.
 - [ ] **EVNT-06**: A browser or connector can resume from its last acknowledged event cursor and repair missed or duplicate deltas from a canonical snapshot.
 - [x] **EVNT-07**: A host can see whether each run is queued, claimed, running, blocked, reviewing, done, cancelled, failed, expired, or offline, including its terminal reason.
 
@@ -117,10 +117,10 @@ Which phases cover which requirements. Updated during roadmap creation.
 | GOV-05 | Phase 1 | Complete |
 | GOV-06 | Phase 1 | Complete |
 | EVNT-01 | Phase 2 | Complete |
-| EVNT-02 | Phase 2 | Pending |
+| EVNT-02 | Phase 2 | Complete |
 | EVNT-03 | Phase 2 | Complete |
 | EVNT-04 | Phase 2 | Complete |
-| EVNT-05 | Phase 2 | Pending |
+| EVNT-05 | Phase 2 | Complete |
 | EVNT-06 | Phase 2 | Pending |
 | EVNT-07 | Phase 2 | Complete |
 | AGNT-01 | Phase 3 | Pending |
