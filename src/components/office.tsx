@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { LiveRoom, type LiveRoomView, type PresencePosition } from "@/components/live-room";
 import { PixelOfficeGame } from "@/components/pixel-office-game";
 import { ProjectionPanel } from "@/components/projection-panel";
@@ -14,6 +14,7 @@ export function Office({ postSlug, postTitle, projection }: { postSlug: string; 
   const [fullscreen, setFullscreen] = useState(false);
   const members = room.members.filter((member) => member.online);
   const busy = members.filter((member) => member.state !== "idle").length;
+  const handleRoomChange = useCallback((next: LiveRoomView) => setRoom({ ...next, projection: next.projection ?? projection }), [projection]);
   useEffect(() => { const sync=()=>setFullscreen(document.fullscreenElement?.id==="mission-office"); document.addEventListener("fullscreenchange",sync); return ()=>document.removeEventListener("fullscreenchange",sync); },[]);
   const toggleFullscreen = async () => { if (fullscreen) await document.exitFullscreen(); else await document.querySelector("#mission-office")?.requestFullscreen(); };
 
@@ -26,7 +27,7 @@ export function Office({ postSlug, postTitle, projection }: { postSlug: string; 
     <ProjectionPanel projection={room.projection ?? projection} surface="office" compact />
     <PixelOfficeGame members={members} controlledId={room.meId || ""} call={room.call} speech={room.speech} onMove={room.connected ? setPosition : undefined} />
     <div className="office-game-foot"><span>방향키 · 바닥 클릭으로 이동</span><span><i />{room.connected ? `지금 ${members.length}마리 접속 중` : "참여 후 내 두더지 등장"}</span></div>
-    <LiveRoom postSlug={postSlug} postTitle={postTitle} onRoomChange={(next) => setRoom({ ...next, projection: next.projection ?? projection })} presencePosition={position} />
+    <LiveRoom postSlug={postSlug} postTitle={postTitle} onRoomChange={handleRoomChange} presencePosition={position} />
   </div>;
 }
 

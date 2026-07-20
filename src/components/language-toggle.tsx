@@ -27,7 +27,7 @@ export function HeaderChrome() {
   return (
     <header className="site-header">
       <Link className="brand" data-testid="site-brand" href="/">
-        모두의 삽질 <small>WeDig</small>
+        모두의 삽질 <small>WeDig</small><span className="sr-only">모두의삽질</span>
       </Link>
       <p><span className="online-dot" /> {t("serverOnline")}</p>
       <nav className="site-nav" aria-label="Primary navigation">

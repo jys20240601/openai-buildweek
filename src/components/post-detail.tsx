@@ -26,7 +26,7 @@ export function PostDetail({ post }: { post: ProjectedPost }) {
         <h1>{post.title}</h1>
         <div className="post-author-row">
           <span className="author-mark">{ownerMark}</span>
-          <span>{post.ownerLogin ? `@${post.ownerLogin}` : owner} · public work</span>
+          <span>{post.ownerLogin ? `작성자 @${post.ownerLogin}` : owner} · 공개 작업</span>
           <button className={`star ${starred ? "active" : ""}`} onClick={() => setStarred(!starred)}>★ {post.stars + (starred ? 1 : 0)}</button>
         </div>
         <ProjectionPanel projection={post.projection} surface="post" />
@@ -63,6 +63,11 @@ function Outline({ post }: { post: ProjectedPost }) {
 function Progress({ post }: { post: ProjectedPost }) {
   return (
     <>
+      <div className="progress-stats">
+        <article><span>승인 작업</span><strong>{post.projection.task.approvedCount}</strong></article>
+        <article><span>필수 작업</span><strong>{post.projection.task.requiredCount}</strong></article>
+        <article><span>남은 완료 조건</span><strong>{post.projection.unmetGates.length}</strong></article>
+      </div>
       <h2>Informational outline</h2>
       <p>The outline describes the work. Only approved governed tasks and completion gates change the canonical result.</p>
       <ul className="weighted">{post.outline.map((item) => <li key={item.id}><div><strong>{item.title}</strong><p>{item.body}</p></div><b>Weight {item.weight}</b></li>)}</ul>
