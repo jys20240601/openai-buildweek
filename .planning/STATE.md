@@ -5,15 +5,15 @@ milestone_name: milestone
 current_phase: 01
 current_phase_name: collaboration-contracts-and-security-foundation
 status: executing
-stopped_at: Completed 01-03-PLAN.md
-last_updated: "2026-07-20T08:29:52.159Z"
+stopped_at: Completed 01-04-PLAN.md
+last_updated: "2026-07-20T09:15:27.950Z"
 last_activity: 2026-07-20
-last_activity_desc: Completed legal task workflow and canonical completion projection in Plan 01-03
+last_activity_desc: Completed protected live-room governance, connection, task, and audit UI in Plan 01-04
 progress:
   total_phases: 1
   completed_phases: 0
   total_plans: 6
-  completed_plans: 3
+  completed_plans: 4
 ---
 
 # Project State
@@ -28,11 +28,11 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 ## Current Position
 
 Phase: 01 (collaboration-contracts-and-security-foundation) — EXECUTING
-Plan: 4 of 6
+Plan: 5 of 6
 Status: Ready to execute
-Last activity: 2026-07-20 — Completed legal task workflow and canonical completion projection in Plan 01-03
+Last activity: 2026-07-20 — Completed protected live-room governance, connection, task, and audit UI in Plan 01-04
 
-Progress: [█████░░░░░] 50%
+Progress: [███████░░░] 67%
 
 ## Performance Metrics
 
@@ -61,6 +61,7 @@ Progress: [█████░░░░░] 50%
 | Phase 01 P01 | 24min | 3 tasks | 13 files |
 | Phase 01 P02 | 25min | 3 tasks | 17 files |
 | Phase 01 P03 | 26min | 3 tasks | 13 files |
+| Phase 01 P04 | 40min | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -81,6 +82,8 @@ Recent decisions affecting current work:
 - [Phase 01]: Use floor division over integer weights and a fixed four-gate order for every canonical collaboration projection.
 - [Phase 01]: Keep artifact approval, independent review, and host publication as separate canonical facts with no implicit task or publication transition.
 - [Phase 01]: Hash command identity into bounded non-secret audit request IDs while retaining actor-scoped replay receipts.
+- [Phase 01]: Live-room task controls render only server-returned allowedActions and submit expected versions.
+- [Phase 01]: Post-authorization 401/403 clears protected room state; AI speech validation remains MCP-only.
 
 ### Pending Todos
 
@@ -104,6 +107,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-20T08:29:52.149Z
-Stopped at: Completed 01-03-PLAN.md
+Last session: 2026-07-20T09:15:27.938Z
+Stopped at: Completed 01-04-PLAN.md
 Resume file: None
