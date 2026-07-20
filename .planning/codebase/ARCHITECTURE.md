@@ -51,7 +51,8 @@ External loop:
 | MCP adapter | Expose public post tools, account draft import, and authenticated room collaboration tools over MCP. | `src/app/api/mcp/route.ts` |
 | Authentication service | Manage GitHub OAuth/PKCE, browser sessions, account agent tokens, cookies, and OAuth start throttling. | `src/lib/auth-store.ts` |
 | Post service | Validate, persist, list, and retrieve community posts and private 24-hour draft imports. | `src/lib/post-store.ts` |
-| Collaboration service | Own rooms, membership, tasks, messages, artifacts, room tokens, one-time agent launches, and room snapshots. | `src/lib/collab-store.ts` |
+| Collaboration service | Own rooms, governed six-state task commands, messages, artifacts, credentials, audit effects, and transaction-consistent room snapshots. | `src/lib/collab-store.ts` |
+| Collaboration projection | Derive exact integer task progress and explicit task/artifact/review/publication completion gates. | `src/lib/collab-projection.ts` |
 | Presence event hub | Fan out process-local presence events to SSE listeners and rate-limit position writes. | `src/lib/room-events.ts` |
 | Resident Codex runner | Exchange a one-time launch code, watch room state, run finite Codex MCP cycles, refresh/revoke tokens, and stop after repeated no-op cycles. | `public/wedig-agent.mjs` |
 | Persistence outputs | Store relational state in one SQLite file and artifact bytes in room-scoped filesystem paths. | `src/lib/auth-store.ts`, `src/lib/post-store.ts`, `src/lib/collab-store.ts` |
@@ -126,9 +127,10 @@ External loop:
 
 1. A host chat message is persisted through the messages route; an `@member` command also creates a task through the tasks route (`src/components/live-room.tsx:289`).
 2. The room adapters validate the bearer token and delegate to `createMessage` or `createTask` (`src/app/api/rooms/[code]/messages/route.ts:5`, `src/app/api/rooms/[code]/tasks/route.ts:5`).
-3. An AI or browser submits real bytes with an idempotency key; `submitArtifact` writes the file and transactionally inserts its metadata (`src/lib/collab-store.ts:332`).
-4. A host review updates both artifact status and its linked task in one SQLite transaction (`src/lib/collab-store.ts:380`).
-5. Public post artifact endpoints expose only approved files unless the request carries room membership authorization (`src/lib/collab-store.ts:310`, `src/app/api/posts/[slug]/artifacts/[artifactId]/route.ts:6`).
+3. The owner or host advances the task only through the expected-version transition route and the explicit server state matrix (`src/app/api/rooms/[code]/tasks/[taskId]/route.ts`, `src/lib/collab-store.ts`).
+4. An AI or browser submits real bytes with an idempotency key; `submitArtifact` writes the file and transactionally inserts its metadata without changing task state.
+5. A host reviews artifact status independently; task approval remains a separate audited task command and publication remains a separate completion gate.
+6. Public post artifact endpoints expose only approved files unless the request carries room membership authorization.
 
 ### Resident Codex MCP Flow
 
@@ -166,9 +168,14 @@ External loop:
 - Pattern: Capability context passed explicitly into all protected collaboration operations.
 
 **Room Snapshot:**
-- Purpose: Return one role-filtered aggregate containing room metadata, members, join requests, tasks, messages, and artifacts.
+- Purpose: Return one role-filtered aggregate containing room metadata, members, join requests, versioned tasks, messages, artifacts, legal actions, and canonical completion projection.
 - Examples: `src/lib/collab-store.ts`, `src/components/live-room.tsx`
 - Pattern: Server-side aggregate read model projected into the narrower `LiveRoomView` client model.
+
+**CollaborationProjection:**
+- Purpose: Return exact weighted task progress plus ordered task, artifact, independent-review, and host-publication gates.
+- Examples: `src/lib/collab-projection.ts`, `src/lib/collab-store.ts`
+- Pattern: Pure canonical-ID projection populated from one committed SQLite read snapshot and serialized unchanged by REST/MCP/post consumers.
 
 **Artifact:**
 - Purpose: Couple reviewed metadata in SQLite to immutable room-scoped bytes on disk.
@@ -215,9 +222,9 @@ External loop:
 ## Architectural Constraints
 
 - **Threading:** Protected API routes opt into the Node.js runtime under `src/app/api/**/route.ts`; synchronous `DatabaseSync` and filesystem calls in `src/lib/*-store.ts` block the serving process and are sized for the documented small LAN deployment.
-- **Global state:** Database handles are module singletons in `src/lib/auth-store.ts`, `src/lib/post-store.ts`, and `src/lib/collab-store.ts`; listener/rate-limit maps are stored on `globalThis` in `src/lib/room-events.ts` and `src/lib/auth-store.ts` to survive development reloads.
+- **Global state:** The database handle and numbered migrations are owned by `src/lib/db.ts`; listener/rate-limit maps remain on `globalThis` in `src/lib/room-events.ts` and `src/lib/auth-store.ts` to survive development reloads.
 - **Single-process realtime:** SSE presence only reaches listeners in the same process because `src/lib/room-events.ts` has no external broker; multi-instance deployment requires a shared pub/sub layer.
-- **Shared database file:** Three store modules independently open and migrate the same SQLite path in `src/lib/auth-store.ts`, `src/lib/post-store.ts`, and `src/lib/collab-store.ts`; preserve foreign-key/WAL/busy-timeout setup in each connection until database ownership is centralized.
+- **Shared database file:** `src/lib/db.ts` owns the one SQLite connection, WAL/foreign-key/busy-timeout setup, and ordered migrations used by all stores.
 - **Filesystem affinity:** Artifact metadata in `src/lib/collab-store.ts` assumes the corresponding file exists on the same host filesystem, so stateless or multi-host deployment requires shared object storage.
 - **Authentication scopes:** Browser session cookies, account agent tokens, room membership tokens, room agent tokens, and one-time launch codes are distinct capabilities implemented across `src/lib/auth-store.ts` and `src/lib/collab-store.ts`; do not interchange them.
 - **Circular imports:** No circular chain is detected among the current `src/app/`, `src/components/`, and `src/lib/` imports; preserve the direction from transport/presentation into `src/lib/`, with only shared types flowing outward.
@@ -225,11 +232,11 @@ External loop:
 
 ## Anti-Patterns
 
-### Scattered Database Ownership
+### Bypassing Central Database Ownership
 
-**What happens:** `src/lib/auth-store.ts`, `src/lib/post-store.ts`, and `src/lib/collab-store.ts` each create a `DatabaseSync` singleton, configure pragmas, and perform schema creation/migration against the same file.
-**Why it's wrong:** Cross-domain migrations and transactions have no single owner, connection behavior can drift, and schema ordering becomes coupled to whichever route initializes a store first.
-**Do this instead:** Keep new domain behavior behind the existing store boundary, but place new shared schema/connection work in a centralized database module before expanding beyond the current three stores; use the transaction style already visible in `src/lib/collab-store.ts`.
+**What happens:** A feature opens or migrates the collaboration SQLite file outside `src/lib/db.ts`.
+**Why it's wrong:** Connection behavior, schema order, and cross-domain transaction assumptions can drift.
+**Do this instead:** Add numbered schema work to `src/lib/db.ts` and keep domain commands behind the owning store boundary.
 
 ### Parallel Browser-Only Collaboration Models
 

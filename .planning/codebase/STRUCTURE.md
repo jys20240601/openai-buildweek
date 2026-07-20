@@ -112,7 +112,9 @@ Ignored/generated directories present in the working tree include `.data/`, `.ne
 **Core Logic:**
 - `src/lib/auth-store.ts`: Identity, GitHub OAuth, sessions, cookies, and account-scoped agent tokens.
 - `src/lib/post-store.ts`: Persisted posts, private import drafts, validation, and post queries.
-- `src/lib/collab-store.ts`: Rooms, membership, snapshots, tasks, messages, artifacts, reviews, and room-scoped tokens.
+- `src/lib/db.ts`: One SQLite connection, pragmas, and ordered cross-domain schema migrations.
+- `src/lib/collab-store.ts`: Rooms, membership, versioned task commands, transaction-consistent snapshots, messages, artifacts, reviews, credentials, and audit effects.
+- `src/lib/collab-projection.ts`: Pure exact weighted progress and ordered four-gate completion projection.
 - `src/lib/room-events.ts`: Process-local presence fan-out and write rate limiting.
 - `src/lib/data.ts`: Shared post types, taxonomy, seeded posts, and seeded result evidence.
 - `src/components/live-room.tsx`: Browser-side collaboration orchestration and connector generation.
@@ -126,6 +128,9 @@ Ignored/generated directories present in the working tree include `.data/`, `.ne
 - `tests/session-recovery.spec.ts`: Browser session-to-room-token recovery coverage.
 - `tests/my-page.spec.ts`: Account ownership and personal collaboration summary coverage.
 - `tests/approved-design.spec.ts`: Desktop/mobile visual contract coverage.
+- `tests/phase1-governance.spec.ts`: Membership policy, migration, REST/MCP parity, replay, and race coverage.
+- `tests/phase1-credentials-audit.spec.ts`: Credential lifecycle, revocation, audit immutability, redaction, and causality coverage.
+- `tests/phase1-workflow-projection.spec.ts`: Six-state task, dependency, optimistic-version, completion-gate, and transport projection coverage.
 
 ## Naming Conventions
 
@@ -154,6 +159,7 @@ Ignored/generated directories present in the working tree include `.data/`, `.ne
 - Implementation: Put reusable React UI in `src/components/<descriptive-name>.tsx`; put framework-light domain logic in `src/lib/<descriptive-name>.ts`.
 - API adapter: Put resource handlers in `src/app/api/<resource>/route.ts`; nested identifiers follow `src/app/api/<resource>/[id]/route.ts`.
 - Room operation: Reuse request parsing and authorization from `src/app/api/rooms/_shared.ts`, add the invariant/persistence operation to `src/lib/collab-store.ts`, and keep the route handler thin beside existing `src/app/api/rooms/[code]/**/route.ts` files.
+- Canonical projection: Put framework-free calculation in `src/lib/collab-projection.ts`, collect facts inside a store read transaction, and return the same JSON value from every adapter.
 - Authentication operation: Add session/token behavior to `src/lib/auth-store.ts` and expose it through a focused route under `src/app/api/auth/`.
 - Post operation: Add validation/query behavior to `src/lib/post-store.ts` and expose it through `src/app/api/posts/` or `src/app/api/post-drafts/`.
 - MCP tool: Register the schema and adapter in `src/app/api/mcp/route.ts`, but place reusable domain work in the matching `src/lib/` store so REST and MCP share it.

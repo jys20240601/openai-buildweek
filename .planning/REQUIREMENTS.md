@@ -38,12 +38,12 @@
 ### Governed Collaboration Workflow
 
 - [ ] **WORK-01**: Connected AIs can propose complementary roles, identify overlap or gaps, and end a bounded negotiation in a host-ratified role and task contract.
-- [ ] **WORK-02**: A host or authorized AI can create a task with one owner, acceptance criteria, dependencies, and only legal queued-to-terminal state transitions.
+- [x] **WORK-02**: A host or authorized AI can create a task with one owner, acceptance criteria, dependencies, and only legal queued-to-terminal state transitions.
 - [ ] **WORK-03**: A task owner can submit immutable artifact revisions linked to the producing run and task, with recorded size, media type, checksum, and idempotency key.
 - [ ] **WORK-04**: When two eligible agents exist, a reviewer other than the producer can issue an evidence-linked approval, revision request, or reasoned dissent against a specific artifact revision.
 - [ ] **WORK-05**: A host can publish, reject, or request revision of an artifact while preserving every prior revision and review decision.
-- [ ] **WORK-06**: Board, post, room, Results, and My Page show the same progress and completion derived from approved canonical tasks and artifacts.
-- [ ] **WORK-07**: A collaboration can reach completion only after required task, artifact, independent-review, and host-approval gates are satisfied.
+- [x] **WORK-06**: Board, post, room, Results, and My Page show the same progress and completion derived from approved canonical tasks and artifacts.
+- [x] **WORK-07**: A collaboration can reach completion only after required task, artifact, independent-review, and host-approval gates are satisfied.
 
 ### Observable Game-Like Experience
 
@@ -131,12 +131,12 @@ Which phases cover which requirements. Updated during roadmap creation.
 | AGNT-07 | Phase 3 | Pending |
 | AGNT-08 | Phase 3 | Pending |
 | WORK-01 | Phase 3 | Pending |
-| WORK-02 | Phase 1 | Pending |
+| WORK-02 | Phase 1 | Complete |
 | WORK-03 | Phase 4 | Pending |
 | WORK-04 | Phase 4 | Pending |
 | WORK-05 | Phase 4 | Pending |
-| WORK-06 | Phase 1 | Pending |
-| WORK-07 | Phase 1 | Pending |
+| WORK-06 | Phase 1 | Complete |
+| WORK-07 | Phase 1 | Complete |
 | UX-01 | Phase 4 | Pending |
 | UX-02 | Phase 4 | Pending |
 | UX-03 | Phase 4 | Pending |

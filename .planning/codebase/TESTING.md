@@ -21,6 +21,9 @@ The checked-in commands come from `package.json`; `README.md` also identifies `n
 npm test                       # Typecheck, then run all Playwright tests
 npm run test:e2e               # Run all Playwright specs
 npm run test:classroom         # Run tests/live-room.spec.ts only
+npm run test:phase1-governance # Membership migration/policy request-domain suite
+npm run test:phase1-credentials-audit # Credential and audit suite, one worker
+npm run test:phase1-workflow   # Task workflow and projection suite, one worker
 npm run typecheck              # Strict TypeScript check without browser tests
 npm run mcp:smoke -- <url>     # Manual MCP integration smoke against a running server
 ```
@@ -32,7 +35,7 @@ npm run mcp:smoke -- <url>     # Manual MCP integration smoke against a running 
 
 **Location:**
 - Keep browser tests in the separate top-level `tests/` directory configured by `testDir: "./tests"` in `playwright.config.ts`; tests are not colocated with `src/` modules.
-- The suite contains 7 spec files and 14 top-level scenarios across `tests/approved-design.spec.ts`, `tests/live-room.spec.ts`, `tests/my-page.spec.ts`, `tests/office-movement.spec.ts`, `tests/opencollab.spec.ts`, `tests/results-tab.spec.ts`, and `tests/session-recovery.spec.ts`.
+- The suite contains 10 spec files and 31 top-level scenarios, including focused Phase 1 governance, credential/audit, and workflow/projection contracts alongside the original browser journeys.
 - Keep generated databases, artifacts, traces, downloads, and screenshots under ignored `test-results/` paths configured in `playwright.config.ts` and `.gitignore`.
 
 **Naming:**
@@ -48,6 +51,9 @@ tests/                              # playwright.config.ts testDir
 ├── my-page.spec.ts                 # authenticated ownership summary
 ├── office-movement.spec.ts         # keyboard, pointer, fullscreen game behavior
 ├── opencollab.spec.ts              # core board, publishing, and MCP-draft flows
+├── phase1-governance.spec.ts       # membership policy, migration, replay, parity
+├── phase1-credentials-audit.spec.ts # credential lifecycle and immutable audit
+├── phase1-workflow-projection.spec.ts # six-state tasks and canonical completion
 ├── results-tab.spec.ts             # artifact visibility, review, preview, download
 └── session-recovery.spec.ts        # stale room-token recovery
 ```

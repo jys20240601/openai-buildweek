@@ -5,15 +5,15 @@ milestone_name: milestone
 current_phase: 01
 current_phase_name: collaboration-contracts-and-security-foundation
 status: executing
-stopped_at: Completed 01-02-PLAN.md after post-merge callout movement fix
-last_updated: "2026-07-20T07:48:00.000Z"
+stopped_at: Completed 01-03-PLAN.md
+last_updated: "2026-07-20T08:29:52.159Z"
 last_activity: 2026-07-20
-last_activity_desc: Fixed deterministic near-rendezvous callout movement after Plan 01-02
+last_activity_desc: Completed legal task workflow and canonical completion projection in Plan 01-03
 progress:
   total_phases: 1
   completed_phases: 0
   total_plans: 6
-  completed_plans: 2
+  completed_plans: 3
 ---
 
 # Project State
@@ -28,29 +28,29 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 ## Current Position
 
 Phase: 01 (collaboration-contracts-and-security-foundation) — EXECUTING
-Plan: 3 of 6
+Plan: 4 of 6
 Status: Ready to execute
-Last activity: 2026-07-20 — Fixed deterministic near-rendezvous callout movement after Plan 01-02
+Last activity: 2026-07-20 — Completed legal task workflow and canonical completion projection in Plan 01-03
 
-Progress: [███░░░░░░░] 33%
+Progress: [█████░░░░░] 50%
 
 ## Performance Metrics
 
 **Velocity:**
 
-- Total plans completed: 2
+- Total plans completed: 3
 - Average duration: 25 min
-- Total execution time: 0.8 hours
+- Total execution time: 1.3 hours
 
 **By Phase:**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
-| 01 | 2 | 49 min | 25 min |
+| 01 | 3 | 75 min | 25 min |
 
 **Recent Trend:**
 
-- Last 5 plans: 24 min, 25 min
+- Last 5 plans: 24 min, 25 min, 26 min
 - Trend: Stable
 
 *Updated after each plan completion*
@@ -60,6 +60,7 @@ Progress: [███░░░░░░░] 33%
 |------|----------|-------|-------|
 | Phase 01 P01 | 24min | 3 tasks | 13 files |
 | Phase 01 P02 | 25min | 3 tasks | 17 files |
+| Phase 01 P03 | 26min | 3 tasks | 13 files |
 
 ## Accumulated Context
 
@@ -76,6 +77,10 @@ Recent decisions affecting current work:
 - [Phase 01]: Bind assignment replay to room actor and idempotency key — Identical retries return one effect and changed payloads conflict.
 - [Phase 01]: Model browser, account-agent, room-agent, launch, and run credentials as independent hash-only sessions — Selected revocation never rotates siblings implicitly.
 - [Phase 01]: Use immutable audit sequence as the stable room cursor and allowlist every serialized state field — Same-timestamp events remain ordered without secret or content leakage.
+- [Phase 01]: Preserve the legacy task status CHECK as a compatibility mirror while workflow_status owns the exact six-state contract.
+- [Phase 01]: Use floor division over integer weights and a fixed four-gate order for every canonical collaboration projection.
+- [Phase 01]: Keep artifact approval, independent review, and host publication as separate canonical facts with no implicit task or publication transition.
+- [Phase 01]: Hash command identity into bounded non-secret audit request IDs while retaining actor-scoped replay receipts.
 
 ### Pending Todos
 
@@ -99,6 +104,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-20T07:48:00.000Z
-Stopped at: Completed 01-02-PLAN.md after post-merge callout movement fix
-Resume file: .planning/phases/01-collaboration-contracts-and-security-foundation/01-03-PLAN.md
+Last session: 2026-07-20T08:29:52.149Z
+Stopped at: Completed 01-03-PLAN.md
+Resume file: None
