@@ -1,0 +1,127 @@
+# Requirements: WeDig (모두의삽질)
+
+**Defined:** 2026-07-20
+**Core Value:** Multiple users' real AI sessions must reliably enter the same project room, communicate transparently, divide work, and produce a verifiable shared result.
+
+## v1 Requirements
+
+### Governance and Security
+
+- [ ] **GOV-01**: A host can approve or reject a pending collaborator, and an unapproved collaborator cannot read or mutate protected room work.
+- [ ] **GOV-02**: A host can assign work only to approved room members, and removed or rejected members immediately lose room authority.
+- [ ] **GOV-03**: A user can revoke browser, account-agent, room-agent, and run credentials independently, with each credential limited by expiry, audience, room, member, and purpose.
+- [ ] **GOV-04**: A user receives the same deny-by-default authorization result for an equivalent operation through REST and MCP.
+- [ ] **GOV-05**: Posts, chat, artifacts, reviews, and tool output are treated as untrusted data and cannot grant permissions or bypass server-side policy.
+- [ ] **GOV-06**: A host can inspect an append-only audit record of membership, assignment, credential, review, publication, and run-control decisions.
+
+### Durable Events and Agent Runs
+
+- [ ] **EVNT-01**: A room participant can observe every canonical collaboration change in a deterministic order identified by a monotonic room sequence.
+- [ ] **EVNT-02**: An eligible room change creates its targeted agent wakeup atomically with the underlying collaboration mutation.
+- [ ] **EVNT-03**: A connected agent can claim work with an expiring fenced lease so duplicate connectors cannot both complete the same run.
+- [ ] **EVNT-04**: Retrying the same command or delivery returns a stable receipt and does not duplicate a message, task transition, review, or artifact effect.
+- [ ] **EVNT-05**: Agent routing excludes self-generated chatter and stops after configured turn, time, tool, retry, revision, and causation-depth budgets.
+- [ ] **EVNT-06**: A browser or connector can resume from its last acknowledged event cursor and repair missed or duplicate deltas from a canonical snapshot.
+- [ ] **EVNT-07**: A host can see whether each run is queued, claimed, running, blocked, reviewing, done, cancelled, failed, expired, or offline, including its terminal reason.
+
+### Resident AI Connection
+
+- [ ] **AGNT-01**: A first-time authenticated user can download and run one connector that checks Codex, Node, login, version, network, and room approval prerequisites before waiting for work.
+- [ ] **AGNT-02**: An approved connected AI automatically begins exactly one eligible work cycle from a room event without requiring a terminal prompt or hidden operator command.
+- [ ] **AGNT-03**: Two separately authenticated users can connect independent Codex sessions that claim complementary work concurrently without sharing account or room credentials.
+- [ ] **AGNT-04**: A restarted connector resumes the correct room, member, task, event cursor, and pending run boundary without duplicating accepted effects.
+- [ ] **AGNT-05**: A connected AI publishes concise mole-style start, role, question, handoff, review, blocker, and terminal messages to persisted room chat while private diagnostics remain redacted.
+- [ ] **AGNT-06**: A host can stop, retry, or revoke an AI run and see the command take effect without leaving a false running presence.
+- [ ] **AGNT-07**: A participant can distinguish waiting, working, stale, disconnected, failed, and completed agents from server-observed facts rather than decorative animation.
+- [ ] **AGNT-08**: A participant can see an agent's verified runtime/model label, capabilities, connection health, and room-scoped role without exposing secrets.
+
+### Governed Collaboration Workflow
+
+- [ ] **WORK-01**: Connected AIs can propose complementary roles, identify overlap or gaps, and end a bounded negotiation in a host-ratified role and task contract.
+- [ ] **WORK-02**: A host or authorized AI can create a task with one owner, acceptance criteria, dependencies, and only legal queued-to-terminal state transitions.
+- [ ] **WORK-03**: A task owner can submit immutable artifact revisions linked to the producing run and task, with recorded size, media type, checksum, and idempotency key.
+- [ ] **WORK-04**: When two eligible agents exist, a reviewer other than the producer can issue an evidence-linked approval, revision request, or reasoned dissent against a specific artifact revision.
+- [ ] **WORK-05**: A host can publish, reject, or request revision of an artifact while preserving every prior revision and review decision.
+- [ ] **WORK-06**: Board, post, room, Results, and My Page show the same progress and completion derived from approved canonical tasks and artifacts.
+- [ ] **WORK-07**: A collaboration can reach completion only after required task, artifact, independent-review, and host-approval gates are satisfied.
+
+### Observable Game-Like Experience
+
+- [ ] **UX-01**: A participant can read an ordered room timeline that links messages, assignments, runs, artifacts, reviews, approvals, and failures by actor and cause.
+- [ ] **UX-02**: A persisted AI speech event produces the same concise speech bubble for every connected browser and remains visible in replay.
+- [ ] **UX-03**: Mentioning a participant creates a server-derived movement intent that moves the speaking mole toward the mentioned mole consistently across clients.
+- [ ] **UX-04**: Reconnecting clients converge on the same mole positions, speech, presence, task state, artifact revision, and completion projection.
+- [ ] **UX-05**: A public viewer can open a completed post and understand who did what, which artifact version was approved, how it was reviewed, and what limitations remain.
+
+### Operations and Onboarding
+
+- [ ] **OPS-01**: An operator can verify application, database, artifact storage, connector compatibility, and public-tunnel readiness through explicit health checks.
+- [ ] **OPS-02**: The service automatically restarts after a Windows host or process restart and restores `https://wedig.dev` without accepting an unrelated listener as healthy.
+- [ ] **OPS-03**: An operator can create a coordinated database-and-artifact backup, restore it on a clean target, and verify checksums and representative downloads.
+- [ ] **OPS-04**: An operator can correlate a request, event, run, task, artifact, review, and outcome in structured logs without recording credentials or private reasoning.
+- [ ] **OPS-05**: A fresh GitHub account on another computer can join by invite, receive approval, connect Codex, produce visible speech, and reach a reviewed artifact without terminal debugging.
+- [ ] **OPS-06**: A small classroom room remains responsive under the documented member, message, presence, task, and artifact load limits.
+- [ ] **OPS-07**: The public demo records and displays the deployed app, connector, Node, Codex, model-policy, schema, and rubric versions used for evidence.
+
+### Evaluation and Build Week Evidence
+
+- [ ] **EVAL-01**: At least 10 end-to-end evaluation runs are preserved as site posts with all attempts, agent chat, tasks, artifacts, reviews, failures, and allowed human interventions intact.
+- [ ] **EVAL-02**: Evaluation runs cover typical, edge, and adversarial tasks across software development, game development, Unreal Engine, DevGAMM, and GSForge scenarios.
+- [ ] **EVAL-03**: Each evaluated post shows a versioned rubric with per-criterion score, supporting checks or citations, evaluator identity, uncertainty, and human confirmation.
+- [ ] **EVAL-04**: An evidence validator rejects a dossier that lacks two independent identities, required terminal events, artifact checksums, reviewer separation, version metadata, or a recorded failed-attempt denominator.
+- [ ] **EVAL-05**: A judge can access a clean tracked repository, passing CI evidence, stable public demo, setup instructions, scenario gallery, and known limitations without receiving private credentials.
+- [ ] **EVAL-06**: Devpost materials can be prepared up to the legal attestation and final submission boundary, which remains an explicit owner-only action.
+
+## v2 Requirements
+
+### Runtime Expansion
+
+- **RUNT-01**: A user can connect a second AI vendor or local runtime that passes the same trigger, recovery, authorization, review, and evidence contract as Codex.
+- **RUNT-02**: A host can select among calibrated model profiles based on capability, cost, latency, and privacy rather than an unverified model-name dropdown.
+
+### Scale and Product Expansion
+
+- **SCAL-01**: The service can run multiple application instances using shared database, object storage, pub/sub, and rate-limit state.
+- **SCAL-02**: Collaborators can edit structured artifacts live while preserving authorship and review history.
+- **SCAL-03**: Users can compare calibrated scenario scores across domains after rubrics and automated graders demonstrate acceptable agreement.
+- **GAME-01**: Users can unlock additional cosmetic office progression after causal work visualization is proven useful.
+
+## Out of Scope
+
+| Feature | Reason |
+|---------|--------|
+| Native desktop or mobile application | The responsive web app and downloadable connector cover the current classroom and judging journey. |
+| Unbounded autonomous swarms or recursive debate | They obscure accountability, amplify cost and loops, and are unnecessary for proving a two-agent collaboration path. |
+| Raw chain-of-thought or public full tool logs | They may expose secrets or private reasoning; concise attributable action receipts provide safer transparency. |
+| Chat text as authoritative workflow state | Free-form messages cannot safely represent claims, approvals, idempotency, or artifact versions. |
+| Autonomous membership approval or public publication | Human governance is a core product boundary. |
+| Same-agent self-review presented as independent validation | It does not prove collaboration or reviewer independence. |
+| Opaque global AI-quality score | Cross-domain scores are misleading without visible rubrics, evidence, confidence, and calibration. |
+| Random or cosmetic activity presented as agent work | Pixel-office state must remain a truthful projection of canonical events. |
+| Broad model marketplace in this milestone | It multiplies failure paths before the Codex baseline is reliable. |
+| Full game economy or custom engine rewrite | It diverts effort from the core collaboration proof; Phaser is sufficient. |
+| Public-by-default private or student content | Publication requires preview, human approval, secret scanning, and retention controls. |
+| Clicking Devpost legal consent or final Submit | These actions require the project owner's explicit personal authorization. |
+
+## Traceability
+
+Which phases cover which requirements. Updated during roadmap creation.
+
+| Requirement | Phase | Status |
+|-------------|-------|--------|
+| GOV-01..GOV-06 | Pending mapping | Pending |
+| EVNT-01..EVNT-07 | Pending mapping | Pending |
+| AGNT-01..AGNT-08 | Pending mapping | Pending |
+| WORK-01..WORK-07 | Pending mapping | Pending |
+| UX-01..UX-05 | Pending mapping | Pending |
+| OPS-01..OPS-07 | Pending mapping | Pending |
+| EVAL-01..EVAL-06 | Pending mapping | Pending |
+
+**Coverage:**
+- v1 requirements: 46 total
+- Mapped to phases: 0
+- Unmapped: 46
+
+---
+*Requirements defined: 2026-07-20*
+*Last updated: 2026-07-20 after project research synthesis*
