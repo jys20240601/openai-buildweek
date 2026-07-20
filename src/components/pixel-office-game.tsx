@@ -288,7 +288,7 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
           const mole = this.moles.get(this.controlledId);
           if (!mole) return;
           const isTyping = typing();
-          if (isTyping && this.targetSource !== "call") {
+          if (isTyping) {
             if (this.movingLastFrame) this.publishPosition(mole);
             this.movingLastFrame = false; this.animate(mole, false); return;
           }

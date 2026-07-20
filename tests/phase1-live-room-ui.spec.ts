@@ -429,6 +429,31 @@ test("resident AI can recommend artifacts but only the human host browser can ap
   }
 });
 
+test("a mention call pauses while chat has focus and resumes after blur", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const fixture = await uiFixture(browser, String(testInfo.project.use.baseURL), "call-pause");
+  const { host, member, code, hostSession, memberName } = fixture;
+  try {
+    await host.getByTestId("join-requests").filter({ hasText: memberName }).getByRole("button", { name: "승인" }).click();
+    await expect(member.getByTestId("live-room")).toHaveAttribute("data-membership", "active", { timeout: 10_000 });
+    const chat = member.getByLabel("공용 채팅");
+    await chat.focus();
+    const callBody = `@${memberName} 회의 자리로 와 줘`;
+    expect(await host.context().request.post(`/api/rooms/${code}/messages`, {
+      headers: authorization(hostSession.token), data: { body: callBody },
+    })).toBeOK();
+    await expect(member.getByTestId("live-room")).toContainText(callBody, { timeout: 10_000 });
+    const game = member.getByTestId("pixel-office-game");
+    const focused = await game.evaluate((element) => [element.getAttribute("data-player-x"), element.getAttribute("data-player-y")]);
+    await member.waitForTimeout(500);
+    expect(await game.evaluate((element) => [element.getAttribute("data-player-x"), element.getAttribute("data-player-y")])).toEqual(focused);
+    await member.locator(".live-head h2").click();
+    await expect.poll(async () => game.evaluate((element) => `${element.getAttribute("data-player-x")}:${element.getAttribute("data-player-y")}`)).not.toBe(`${focused[0]}:${focused[1]}`);
+  } finally {
+    await closeFixture(fixture);
+  }
+});
+
 test("MCP AI speech requires a concise informal model-prefixed mole register while REST and artifacts stay verbatim", async ({ browser }, testInfo) => {
   const baseURL = String(testInfo.project.use.baseURL);
   const context = await browser.newContext({ baseURL });
