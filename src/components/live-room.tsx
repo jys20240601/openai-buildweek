@@ -4,13 +4,14 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { clientId } from "@/lib/client-id";
 import { AuditPanel } from "@/components/audit-panel";
 import { CredentialPanel } from "@/components/credential-panel";
+import type { CollaborationProjection } from "@/lib/collab-projection";
 
 export type AgentState = "idle" | "working" | "researching" | "meeting" | "error" | "done";
 export type PresencePosition = { x: number; y: number };
 export type CharacterCall = { id: string; sourceId: string; targetId: string };
 export type CharacterSpeech = { id: string; memberId: string; body: string };
 export type LiveMember = { id: string; displayName: string; role?: string; agentLabel: string; online: boolean; state: AgentState; detail?: string; position?: PresencePosition | null };
-export type LiveRoomView = { connected: boolean; members: LiveMember[]; meId?: string; code?: string; title?: string; isHost?: boolean; call?: CharacterCall; speech?: CharacterSpeech };
+export type LiveRoomView = { connected: boolean; members: LiveMember[]; projection?: CollaborationProjection; meId?: string; code?: string; title?: string; isHost?: boolean; call?: CharacterCall; speech?: CharacterSpeech };
 type GitHubUser = { id:string; login:string; displayName:string };
 type Session = { code: string; token: string; userId:string; name: string; agentLabel: string };
 type PendingSession = Session & { pending: true };
@@ -34,8 +35,7 @@ type Task = {
 };
 type Artifact = { id: string; memberId?: string; authorName?: string; taskId?: string; fileName: string; mediaType?: string; byteSize?: number; status?: string; approved?: boolean; reviewStatus?: string; reviewNote?: string };
 type JoinRequest = { id: string; displayName: string; agentLabel: string; createdAt?: string };
-type Projection = { progress: number; completionState: "incomplete" | "ready_for_publication" | "complete"; unmetGates: string[] };
-type Room = { code: string; title: string; hostMemberId: string; me?: Member; members: Member[]; messages: Message[]; tasks: Task[]; artifacts: Artifact[]; joinRequests?: JoinRequest[]; projection?: Projection };
+type Room = { code: string; title: string; hostMemberId: string; me?: Member; members: Member[]; messages: Message[]; tasks: Task[]; artifacts: Artifact[]; joinRequests?: JoinRequest[]; projection?: CollaborationProjection };
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const AI_MODELS = ["Codex","Claude","ChatGPT","Gemini","Cursor"];
@@ -171,7 +171,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     }
     const latestMessage = next.messages?.at(-1);
     const speech = latestMessage?.memberId ? { id: latestMessage.id, memberId: latestMessage.memberId, body: latestMessage.body } : undefined;
-    onRoomChange({ connected: true, members, meId: me?.id, code: next.code, title: next.title, isHost: me?.role === "host" || me?.id === next.hostMemberId, call, speech });
+    onRoomChange({ connected: true, members, projection: next.projection, meId: me?.id, code: next.code, title: next.title, isHost: me?.role === "host" || me?.id === next.hostMemberId, call, speech });
   }, [onRoomChange, session?.name]);
 
   const applyRoom = useCallback((next: Room) => { authorizedRoom.current = true; roomRef.current = next; setRoom(next); setDenied(""); setInitialRoomLoading(false); projectRoom(next); }, [projectRoom]);

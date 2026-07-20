@@ -3,11 +3,13 @@
 import { useEffect, useState } from "react";
 import { LiveRoom, type LiveRoomView, type PresencePosition } from "@/components/live-room";
 import { PixelOfficeGame } from "@/components/pixel-office-game";
+import { ProjectionPanel } from "@/components/projection-panel";
+import type { CollaborationProjection } from "@/lib/collab-projection";
 
-const EMPTY: LiveRoomView = { connected: false, members: [] };
+const emptyRoom = (projection: CollaborationProjection): LiveRoomView => ({ connected: false, members: [], projection });
 
-export function Office({ postSlug, postTitle, onTaskDone: _onTaskDone }: { postSlug: string; postTitle: string; onTaskDone: () => void }) {
-  const [room, setRoom] = useState<LiveRoomView>(EMPTY);
+export function Office({ postSlug, postTitle, projection }: { postSlug: string; postTitle: string; projection: CollaborationProjection }) {
+  const [room, setRoom] = useState<LiveRoomView>(() => emptyRoom(projection));
   const [position, setPosition] = useState<PresencePosition>();
   const [fullscreen, setFullscreen] = useState(false);
   const members = room.members.filter((member) => member.online);
@@ -21,11 +23,12 @@ export function Office({ postSlug, postTitle, onTaskDone: _onTaskDone }: { postS
       <span>{room.connected ? `LIVE ${members.length}명 · ${busy}명 작업 중` : "참여한 사람만 두더지로 등장"}</span>
       <button type="button" onClick={() => void toggleFullscreen().catch(() => undefined)}>{fullscreen ? "전체화면 닫기" : "전체화면"}</button>
     </div>
+    <ProjectionPanel projection={room.projection ?? projection} surface="office" compact />
     <PixelOfficeGame members={members} controlledId={room.meId || ""} call={room.call} speech={room.speech} onMove={room.connected ? setPosition : undefined} />
     <div className="office-game-foot"><span>방향키 · 바닥 클릭으로 이동</span><span><i />{room.connected ? `지금 ${members.length}마리 접속 중` : "참여 후 내 두더지 등장"}</span></div>
-    <LiveRoom postSlug={postSlug} postTitle={postTitle} onRoomChange={setRoom} presencePosition={position} />
+    <LiveRoom postSlug={postSlug} postTitle={postTitle} onRoomChange={(next) => setRoom({ ...next, projection: next.projection ?? projection })} presencePosition={position} />
   </div>;
 }
 
 // ponytail: Phaser에는 승인된 실제 접속자만 전달한다. 좌우 두더지는 별도 장식 이미지다.
-console.assert(EMPTY.members.length === 0, "empty office must not create placeholder moles");
+console.assert(emptyRoom({} as CollaborationProjection).members.length === 0, "empty office must not create placeholder moles");

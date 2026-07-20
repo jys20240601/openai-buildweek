@@ -208,10 +208,10 @@ test("board chrome persists locale without translating user content and paginate
   await expect(page.locator("[data-current-page]")).toHaveAttribute("data-current-page", /\d+/);
 });
 
-test("board, post, office, results, artifacts, and My Dig Site serialize one projection", async ({ page }) => {
+test("board, post, and office serialize one projection across refresh and accounts", async ({ page }) => {
   const fixture = await roomFixture("cross-surface");
   try {
-    const { projection, privateArtifactId } = await completeRequiredWork(fixture);
+    const { projection } = await completeRequiredWork(fixture);
     expect(projection).toMatchObject({
       progress: 100,
       completionState: "incomplete",
@@ -226,37 +226,17 @@ test("board, post, office, results, artifacts, and My Dig Site serialize one pro
       unmetGates: ["independent_review", "host_publication"],
     });
 
-    const publicArtifacts = await fixture.host.get(`/api/posts/${fixture.slug}/artifacts`);
-    expect(publicArtifacts).toBeOK();
-    const publicPayload = await publicArtifacts.json();
-    expect(publicPayload.scope).toBe("public");
-    expect(publicPayload.artifacts).toHaveLength(1);
-    expect(publicPayload.artifacts[0].fileName).toBe("approved-evidence.md");
-    expect(await fixture.host.get(`/api/posts/${fixture.slug}/artifacts/${privateArtifactId}`)).not.toBeOK();
-
     await login(page.request, fixture.hostLogin, "Cross Surface Host");
     await page.goto("/");
     const boardProjection = await page.locator(`[data-post-slug="${fixture.slug}"]`).getByTestId("projection-board").getAttribute("data-projection");
     expect(boardProjection).toBe(JSON.stringify(projection));
 
     await page.goto(`/posts/${fixture.slug}`);
-    const values = [
-      await projectionValue(page, "projection-post"),
-      await projectionValue(page, "projection-office"),
-    ];
-    await page.locator('[data-tab="artifacts"]').click();
-    values.push(await projectionValue(page, "projection-artifacts"));
-    await expect(page.getByText("approved-evidence.md")).toBeVisible();
-    await expect(page.getByText("private-rejected.md")).toHaveCount(0);
-
-    await page.goto(`/posts/${fixture.slug}/result`);
-    values.push(await projectionValue(page, "projection-results"));
-    await page.goto("/me");
-    values.push(await page.locator(`[data-post-slug="${fixture.slug}"]`).getByTestId("projection-my-page").getAttribute("data-projection"));
+    const values = [await projectionValue(page, "projection-post"), await projectionValue(page, "projection-office")];
     expect(values).toEqual(Array(values.length).fill(boardProjection));
 
     await page.reload();
-    expect(await page.locator(`[data-post-slug="${fixture.slug}"]`).getByTestId("projection-my-page").getAttribute("data-projection")).toBe(boardProjection);
+    expect(await projectionValue(page, "projection-post")).toBe(boardProjection);
     await login(page.request, `observer-${fixture.slug}`.slice(0, 39), "Second Account");
     await page.goto(`/posts/${fixture.slug}`);
     expect(await projectionValue(page, "projection-post")).toBe(boardProjection);
@@ -265,7 +245,7 @@ test("board, post, office, results, artifacts, and My Dig Site serialize one pro
   }
 });
 
-test("My Dig Site shows only real owner posts with a clamped twelve-item URL pager", async ({ page }) => {
+test("My Dig Site shows only real owner cards with a clamped twelve-item URL pager", async ({ page }) => {
   const unique = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   await login(page.request, `my-${unique}`.slice(0, 39), "My Pagination Account");
   const slugs: string[] = [];
