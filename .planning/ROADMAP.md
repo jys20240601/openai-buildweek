@@ -34,7 +34,7 @@ WeDig reaches a credible Build Week milestone by first making room authority and
   4. A host or authorized AI can create a single-owner task with acceptance criteria and dependencies, and users can observe only legal state transitions.
   5. Board, post, room, Results, and My Page show one canonical progress/completion state, and completion remains unavailable until the required task, artifact, review, and approval gates pass.
 
-**Plans:** 5/6 plans executed
+**Plans:** 6/6 plans executed
 
 Plans:
 **Wave 1**
@@ -59,7 +59,7 @@ Plans:
 
 **Wave 6** *(blocked on Wave 5 completion)*
 
-- [ ] 01-06-PLAN.md — Responsive, accessible UI-state and visual backstop closure
+- [x] 01-06-PLAN.md — Responsive, accessible UI-state and visual backstop closure
 
 **UI hint**: yes
 
@@ -153,7 +153,7 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Collaboration Contracts and Security Foundation | 5/6 | In Progress|  |
+| 1. Collaboration Contracts and Security Foundation | 6/6 | In Progress|  |
 | 2. Durable Event, Replay, and Trigger Engine | 0/TBD | Not started | - |
 | 3. Resident Connector and Observable Two-Agent Loop | 0/TBD | Not started | - |
 | 4. Reviewed Artifacts and Causal Collaboration UX | 0/TBD | Not started | - |
