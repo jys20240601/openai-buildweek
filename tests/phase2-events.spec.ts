@@ -23,6 +23,10 @@ async function range(api:APIRequestContext,code:string,token:string,after=0){
 async function mcp(api:APIRequestContext,token:string,name:string,args:Record<string,unknown>){
   return api.post("/api/mcp",{headers:{...auth(token),Accept:"application/json, text/event-stream","MCP-Protocol-Version":"2025-06-18"},data:{jsonrpc:"2.0",id:1,method:"tools/call",params:{name,arguments:args}}});
 }
+async function mcpResult(response:Awaited<ReturnType<typeof mcp>>){
+  const raw=await response.text(),data=raw.split(/\r?\n/).find(line=>line.startsWith("data: "));
+  expect(data).toBeTruthy();return JSON.parse(data!.slice(6)).result as {structuredContent?:Record<string,any>;content?:Array<{text:string}>;isError?:boolean};
+}
 
 test("EVNT-01 migration is idempotent and empty cursor is zero",async({},testInfo)=>{
   const databasePath=testInfo.outputPath("legacy.sqlite"),prepared=spawnSync(process.execPath,[path.resolve("scripts","phase2-db-fixtures.cjs"),"prepare",databasePath],{encoding:"utf8"});
@@ -204,6 +208,36 @@ test("EVNT-04 credential receipt issue and selected/all revoke retry without pre
   }finally{await room.api.dispose();}
 });
 
+test("EVNT-04 message parity shares one receipt across REST and MCP without presence mutation",async()=>{
+  const room=await fixture("message-parity"),databasePath=path.resolve("test-results","classroom-e2e-phase2-events.db"),body="[AI·Codex] 근거를 파서 정리했어.";
+  try{
+    const seen=()=>{const database=new DatabaseSync(databasePath);try{return String((database.prepare("SELECT last_seen_at value FROM members WHERE id=?").get(room.memberId) as {value:string}).value);}finally{database.close();}},beforeSeen=seen();
+    expect((await room.api.post(`/api/rooms/${room.code}/messages`,{headers:auth(room.token),data:{body}})).status()).toBe(400);
+    expect((await room.api.post(`/api/rooms/${room.code}/messages`,{headers:{...auth(room.token),"x-wedig-command-id":"header-id"},data:{body,commandId:"body-id"}})).status()).toBe(400);
+    const first=await room.api.post(`/api/rooms/${room.code}/messages`,{headers:auth(room.token),data:{body,commandId:"message-parity"}});expect(first.status()).toBe(201);const firstMessage=(await first.json()).message;
+    const cursor=(await range(room.api,room.code,room.token)).latestSequence;expect(seen()).toBe(beforeSeen);
+    const replay=await mcp(room.api,room.token,"send_room_message",{body,commandId:"message-parity"});expect(replay).toBeOK();const replayMessage=(await mcpResult(replay)).structuredContent!.message;
+    expect(replayMessage.id).toBe(firstMessage.id);expect(replayMessage.receipt).toEqual(firstMessage.receipt);expect((await range(room.api,room.code,room.token)).latestSequence).toBe(cursor);expect(seen()).toBe(beforeSeen);
+    const conflict=await mcp(room.api,room.token,"send_room_message",{body:"[AI·Codex] 다른 근거를 파서 정리했어.",commandId:"message-parity"});expect((await mcpResult(conflict)).structuredContent).toMatchObject({errorCode:"CONFLICT"});
+    expect((await range(room.api,room.code,room.token)).latestSequence).toBe(cursor);expect(seen()).toBe(beforeSeen);
+  }finally{await room.api.dispose();}
+});
+
+test("EVNT-04 explicit heartbeat is receipt-backed and emits no durable event",async()=>{
+  const room=await fixture("explicit-heartbeat"),databasePath=path.resolve("test-results","classroom-e2e-phase2-events.db");
+  try{
+    const database=new DatabaseSync(databasePath);try{database.prepare("UPDATE members SET last_seen_at=? WHERE id=?").run("2000-01-01T00:00:00.000Z",room.memberId);}finally{database.close();}
+    const seen=()=>{const current=new DatabaseSync(databasePath);try{return String((current.prepare("SELECT last_seen_at value FROM members WHERE id=?").get(room.memberId) as {value:string}).value);}finally{current.close();}},beforeSeen=seen(),cursor=(await range(room.api,room.code,room.token)).latestSequence;
+    expect((await room.api.post(`/api/rooms/${room.code}/heartbeat`,{headers:auth(room.token),data:{state:"working",detail:"digging"}})).status()).toBe(400);
+    const first=await room.api.post(`/api/rooms/${room.code}/heartbeat`,{headers:auth(room.token),data:{state:"working",detail:"digging",commandId:"heartbeat-parity"}});expect(first).toBeOK();const firstPresence=(await first.json()).presence;
+    expect(firstPresence.lastSeenAt).not.toBe(beforeSeen);expect((await range(room.api,room.code,room.token)).latestSequence).toBe(cursor);
+    const replay=await mcp(room.api,room.token,"heartbeat",{state:"working",detail:"digging",commandId:"heartbeat-parity"});expect(replay).toBeOK();const replayPresence=(await mcpResult(replay)).structuredContent!.presence;
+    expect(replayPresence.receipt).toEqual(firstPresence.receipt);expect(replayPresence.lastSeenAt).toBe(firstPresence.lastSeenAt);expect(seen()).toBe(firstPresence.lastSeenAt);
+    const conflict=await room.api.post(`/api/rooms/${room.code}/heartbeat`,{headers:auth(room.token),data:{state:"done",detail:"digging",commandId:"heartbeat-parity"}});expect(conflict.status()).toBe(409);
+    expect((await range(room.api,room.code,room.token)).latestSequence).toBe(cursor);expect(seen()).toBe(firstPresence.lastSeenAt);
+  }finally{await room.api.dispose();}
+});
+
 test("EVNT-01 canonical mutation coverage excludes transient presence and no-ops",async()=>{
   const room=await fixture("coverage"),member=await client();
   try{
@@ -226,7 +260,7 @@ test("EVNT-01 canonical mutation coverage excludes transient presence and no-ops
     const logged=await range(room.api,room.code,room.token),types=new Set((logged.events as Array<{type:string}>).map(event=>event.type));
     for(const type of ["room.created","membership.requested","membership.approved","membership.removed","credential.issued","credential.revoked","message.created","task.created","task.transitioned","artifact.submitted","artifact.reviewed"])expect(types).toContain(type);
     const cursor=logged.latestSequence;
-    expect(await room.api.post(`/api/rooms/${room.code}/heartbeat`,{headers:auth(room.token),data:{state:"idle"}})).toBeOK();
+    expect(await room.api.post(`/api/rooms/${room.code}/heartbeat`,{headers:auth(room.token),data:{state:"idle",commandId:"coverage-heartbeat"}})).toBeOK();
     expect((await range(room.api,room.code,room.token)).latestSequence).toBe(cursor);
     const database=new DatabaseSync(path.resolve("test-results","classroom-e2e-phase2-events.db"));
     try{
