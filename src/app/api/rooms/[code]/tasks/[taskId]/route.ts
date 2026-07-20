@@ -12,7 +12,7 @@ export async function PATCH(request:Request,{params}:Context){
     if(!TASK_STATES.includes(toState))return fail("Invalid task state",400);
     const expectedVersion=Number(input.expectedVersion);
     const outcome=transitionTask(auth,taskId,{
-      toState,expectedVersion,commandId:writeCommandId(request,input),reason:text(input,"reason",2000,false)||undefined,
+      toState,expectedVersion,commandId:writeCommandId(request,input,undefined,true),reason:text(input,"reason",2000,false)||undefined,
     });
     return outcome?Response.json(outcome):fail("Task not found",404);
   }catch(error){return caught(error);}

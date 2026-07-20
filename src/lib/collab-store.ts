@@ -855,7 +855,7 @@ export function submitArtifact(auth: RoomAuth, input: ArtifactInput) {
     .get(auth.memberId,commandId) as Row | undefined;
   if(shared){if(!existing)throw new Error("COMMAND_RECEIPT_CORRUPT");return {artifact:artifactView(existing),replayed:true,receipt:receiptView(shared)};}
   if (existing) {
-    if (existing.sha256 !== sha256 || existing.original_name !== input.fileName || asString(existing.task_id) !== (input.taskId || "")) throw new Error("IDEMPOTENCY_CONFLICT");
+    if (existing.sha256 !== sha256 || existing.original_name !== input.fileName || existing.media_type !== input.mediaType || Number(existing.byte_size)!==input.content.length || asString(existing.task_id) !== (input.taskId || "")) throw new Error("IDEMPOTENCY_CONFLICT");
     return { artifact: artifactView(existing), replayed: true };
   }
   const id=randomUUID(),storedName=`${id}.blob`,createdAt=isoNow(),path=artifactPath(auth.roomId,storedName);
@@ -872,7 +872,8 @@ export function submitArtifact(auth: RoomAuth, input: ArtifactInput) {
   } catch(error) {
     try{db().exec("ROLLBACK");}catch{}try{unlinkSync(path);}catch{}
     const duplicate=db().prepare("SELECT a.*,m.display_name AS author_name FROM artifacts a JOIN members m ON m.id=a.member_id WHERE a.member_id=? AND a.idempotency_key=?").get(auth.memberId,input.idempotencyKey) as Row|undefined;
-    if(duplicate&&duplicate.sha256===sha256&&duplicate.original_name===input.fileName&&asString(duplicate.task_id)===(input.taskId||""))return {artifact:artifactView(duplicate),replayed:true};
+    const recovered=findCommandReceipt(db(),key,fingerprint);
+    if(recovered&&duplicate)return {artifact:artifactView(duplicate),replayed:true,receipt:receiptView(recovered)};
     throw error;
   }
   const receipt=findCommandReceipt(db(),key,fingerprint)!;

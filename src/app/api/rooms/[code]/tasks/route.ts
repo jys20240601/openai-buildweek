@@ -11,7 +11,7 @@ export async function POST(request:Request,{params}:Context){
       title:text(input,"title",400,false)||String(input.acceptanceCriteria??input.body??"").slice(0,160),
       acceptanceCriteria:text(input,"acceptanceCriteria",8000,false)||text(input,"body",8000,false)||undefined,
       dependencyIds:dependencyIds as string[],requiredWeight,
-      commandId:writeCommandId(request,input,text(input,"idempotencyKey",400,false)||undefined),
+      commandId:writeCommandId(request,input,text(input,"idempotencyKey",400,false)||undefined,true),
     });return Response.json(outcome,{status:outcome.replayed?200:201});}
   catch(error){return caught(error);}
 }
