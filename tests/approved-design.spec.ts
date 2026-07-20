@@ -3,8 +3,10 @@ import { expect, test } from "@playwright/test";
 const postPath = "/posts/repair-public-notice-summary";
 
 test("승인된 데스크톱 게시판 프레임과 상세 탭을 표시한다", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto("/");
+  await expect(page.locator(".side-cats img")).toHaveCount(4);
+  await expect(page.locator(".side-cats").first()).toBeVisible();
   await expect(page.locator(".home-layout")).toBeVisible();
   await expect(page.locator(".home-sidebar")).toBeVisible();
   await expect(page.locator(".start-dig-card")).toContainText("새 삽질 시작하기");
@@ -27,6 +29,7 @@ test("승인된 데스크톱 게시판 프레임과 상세 탭을 표시한다",
 test("390px 모바일에서 한 열 게시판과 스크롤 탭을 유지한다", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
+  await expect(page.locator(".side-cats").first()).toBeHidden();
   await expect(page.locator(".home-ranking")).toBeHidden();
   await expect(page.locator(".start-dig-card")).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
