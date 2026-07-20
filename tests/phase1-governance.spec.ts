@@ -90,6 +90,7 @@ test("migration preserves representative legacy rows and is idempotent", async (
   const database = new DatabaseSync(databasePath);
   try {
     migrateDatabase(database);
+    const applied = (database.prepare("SELECT COUNT(*) count FROM schema_migrations").get() as { count: number }).count;
     migrateDatabase(database);
     expect(database.prepare("SELECT id FROM users WHERE id='legacy-user'").get()).toBeTruthy();
     expect(database.prepare("SELECT id FROM auth_sessions WHERE id='legacy-session' AND expires_at>'2026-01-01'").get()).toBeTruthy();
@@ -97,7 +98,8 @@ test("migration preserves representative legacy rows and is idempotent", async (
     expect(database.prepare("SELECT id FROM rooms WHERE id='legacy-room'").get()).toBeTruthy();
     expect(database.prepare("SELECT id FROM members WHERE id='legacy-member'").get()).toBeTruthy();
     expect(database.prepare("SELECT id FROM artifacts WHERE id='legacy-artifact'").get()).toBeTruthy();
-    expect(database.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({ count: 8 });
+    expect(applied).toBeGreaterThanOrEqual(8);
+    expect(database.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({ count: applied });
     expect(database.prepare("SELECT id FROM credentials WHERE legacy_source='auth_sessions' AND legacy_id='legacy-session'").get()).toBeTruthy();
     expect(database.prepare("SELECT id FROM credentials WHERE legacy_source='members' AND legacy_id='legacy-member'").get()).toBeTruthy();
     expect(database.prepare("SELECT token_hash FROM members WHERE id='legacy-member'").get()).toMatchObject({ token_hash: createHash("sha256").update(roomToken).digest("hex") });
@@ -120,12 +122,12 @@ test("pending protected reads stay denied and approval replay is stable", async 
     const reviewPath = `/api/rooms/${room.code}/requests/${room.memberId}/review`;
     const approved = await host.post(reviewPath, {
       headers: { Authorization: `Bearer ${room.hostToken}` },
-      data: { decision: "approved" },
+      data: { decision: "approved", commandId: "approval-review" },
     });
     expect(approved).toBeOK();
     const replay = await host.post(reviewPath, {
       headers: { Authorization: `Bearer ${room.hostToken}` },
-      data: { decision: "approved" },
+      data: { decision: "approved", commandId: "approval-review" },
     });
     expect(replay).toBeOK();
     expect((await replay.json()).request.status).toBe("approved");
@@ -150,13 +152,14 @@ test("removal blocks assignment replay and concurrent incompatible decisions", a
 
     const reviewPath = `/api/rooms/${room.code}/requests/${room.memberId}/review`;
     const [approved, rejected] = await Promise.all([
-      host.post(reviewPath, { headers: { Authorization: `Bearer ${room.hostToken}` }, data: { decision: "approved" } }),
-      host.post(reviewPath, { headers: { Authorization: `Bearer ${room.hostToken}` }, data: { decision: "rejected" } }),
+      host.post(reviewPath, { headers: { Authorization: `Bearer ${room.hostToken}` }, data: { decision: "approved", commandId: "race-approve" } }),
+      host.post(reviewPath, { headers: { Authorization: `Bearer ${room.hostToken}` }, data: { decision: "rejected", commandId: "race-reject" } }),
     ]);
     expect([approved.status(), rejected.status()].sort()).toEqual([200, 409]);
 
     const removed = await host.delete(`/api/rooms/${room.code}/members/${room.memberId}`, {
       headers: { Authorization: `Bearer ${room.hostToken}` },
+      data: { commandId: "removal-remove-member" },
     });
     expect(removed.status()).toBe(200);
     const afterRemoval = await host.post(taskPath, {
@@ -175,7 +178,7 @@ test("REST MCP parity ignores Unicode authority claims", async () => {
   try {
     const approved = await host.post(`/api/rooms/${room.code}/requests/${room.memberId}/review`, {
       headers: { Authorization: `Bearer ${room.hostToken}` },
-      data: { decision: "approved" },
+      data: { decision: "approved", commandId: "parity-review" },
     });
     expect(approved).toBeOK();
 
@@ -192,6 +195,7 @@ test("REST MCP parity ignores Unicode authority claims", async () => {
       title: authorityClaim,
       body: authorityClaim,
       idempotencyKey: "unicode-claim",
+      commandId: "unicode-claim",
     });
     expect(mcp).toBeOK();
     expect(await mcp.text()).toContain('"errorCode":"FORBIDDEN"');
@@ -206,7 +210,7 @@ test("assignment idempotency replay is stable", async () => {
   try {
     const approved = await host.post(`/api/rooms/${room.code}/requests/${room.memberId}/review`, {
       headers: { Authorization: `Bearer ${room.hostToken}` },
-      data: { decision: "approved" },
+      data: { decision: "approved", commandId: "idempotency-review" },
     });
     expect(approved).toBeOK();
     const taskPath = `/api/rooms/${room.code}/tasks`;

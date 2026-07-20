@@ -6,8 +6,14 @@ const testRunId = process.env.OPENCOLLAB_TEST_RUN_ID ?? String(process.pid);
 const isCI = Boolean(process.env.CI);
 const testDistDir = isCI ? ".next" : ".next-test";
 
+// tests/phase2-events.spec.ts reads the prepared fixture database directly, so it is only
+// meaningful under scripts/phase2-db-fixtures.cjs, which pins OPENCOLLAB_TEST_RUN_ID. A bare
+// `playwright test` would point the server at a pid-named database the spec never inspects.
+const fixtureBoundSpecs = ["**/phase2-events.spec.ts"];
+
 export default defineConfig({
   testDir: "./tests",
+  testIgnore: process.env.OPENCOLLAB_TEST_RUN_ID ? [] : fixtureBoundSpecs,
   fullyParallel: true,
   workers: process.env.CI ? 1 : 4,
   forbidOnly: !!process.env.CI,

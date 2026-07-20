@@ -92,15 +92,15 @@ test("두 컴퓨터가 명령과 작업물을 중앙 방에서 공유한다", as
     expect(connectorText).toMatch(/^[\x00-\x7F]*$/);
     const launchCode=connectorText.match(/set "WEDIG_AGENT_LAUNCH=(ocl_[A-Za-z0-9_-]{43})"/)?.[1];
     expect(launchCode).toBeTruthy();
-    const exchange=await member.request.post("/api/agent-launch/exchange",{data:{launchCode}});
+    const exchange=await member.request.post("/api/agent-launch/exchange",{data:{launchCode,commandId:"live-room-exchange"}});
     expect(exchange).toBeOK();
     const {token:agentToken}=await exchange.json() as {token:string};
     expect(agentToken).toMatch(/^oca_[A-Za-z0-9_-]{43}$/);
-    expect((await member.request.post("/api/agent-launch/exchange",{data:{launchCode}})).status()).toBe(410);
+    expect((await member.request.post("/api/agent-launch/exchange",{data:{launchCode,commandId:"live-room-exchange-reuse"}})).status()).toBe(410);
     const connected=await member.request.post("/api/mcp",{headers:{Authorization:`Bearer ${agentToken}`,Accept:"application/json, text/event-stream","MCP-Protocol-Version":"2025-06-18"},data:{jsonrpc:"2.0",id:77,method:"tools/call",params:{name:"get_room",arguments:{}}}});
     expect(connected).toBeOK();
     expect(await connected.text()).toContain(postSlug);
-    const revoked=await member.request.delete(`/api/rooms/${code}/agent-token`,{headers:{Authorization:`Bearer ${agentToken}`}});
+    const revoked=await member.request.delete(`/api/rooms/${code}/agent-token`,{headers:{Authorization:`Bearer ${agentToken}`},data:{commandId:"live-room-revoke-agent"}});
     expect(revoked.status()).toBe(204);
     expect((await member.request.post("/api/mcp",{headers:{Authorization:`Bearer ${agentToken}`,Accept:"application/json, text/event-stream","MCP-Protocol-Version":"2025-06-18"},data:{jsonrpc:"2.0",id:78,method:"tools/call",params:{name:"get_room",arguments:{}}}})).status()).toBe(401);
     const runnerText=await readFile("public/wedig-agent.mjs","utf8");
@@ -138,7 +138,7 @@ test("두 컴퓨터가 명령과 작업물을 중앙 방에서 공유한다", as
     await member.evaluate(async () => {
       const key = Object.keys(localStorage).find((item)=>item.startsWith("opencollab:live-room:"));
       const session = JSON.parse(key ? localStorage.getItem(key) || "{}" : "{}");
-      const response = await fetch(`/api/rooms/${session.code}/heartbeat`, { method: "POST", headers: { Authorization: `Bearer ${session.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ state: "researching", detail: "근거 조사" }) });
+      const response = await fetch(`/api/rooms/${session.code}/heartbeat`, { method: "POST", headers: { Authorization: `Bearer ${session.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ state: "researching", detail: "근거 조사", commandId: "live-room-state-heartbeat" }) });
       if (!response.ok) throw new Error(`state heartbeat failed: ${response.status}`);
     });
     await expect(remoteCat).toHaveAttribute("data-state", "researching", { timeout: 2_000 });

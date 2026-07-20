@@ -8,11 +8,14 @@ import { RUN_BUDGET_DEFAULTS } from "../src/lib/agent-router";
 
 // ponytail: this suite owns its own server process and database so restart, migration, and
 // listener-memory claims are proven against real boots rather than the shared harness process.
-const root=process.cwd(),port=3117,baseURL=`http://127.0.0.1:${port}`;
+const root=process.cwd();
 const fixtureScript=path.resolve(root,"scripts","phase2-db-fixtures.cjs");
-const databasePath=path.resolve(root,"test-results","classroom-e2e-phase2-backstop.db");
-const artifactDir=path.resolve(root,"test-results","classroom-artifacts-phase2-backstop");
 const distDir=process.env.CI?".next":".next-test";
+// Each worker owns a distinct port, database, and artifact directory so a fully parallel
+// run cannot have one worker delete the database another worker's server still holds open.
+let port=3117,baseURL=`http://127.0.0.1:${port}`;
+let databasePath=path.resolve(root,"test-results","classroom-e2e-phase2-backstop.db");
+let artifactDir=path.resolve(root,"test-results","classroom-artifacts-phase2-backstop");
 const auth=(token:string)=>({Authorization:`Bearer ${token}`});
 const wait=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 
@@ -52,6 +55,10 @@ async function stopServer(){
 
 test.beforeAll(async({},testInfo)=>{
   testInfo.setTimeout(300_000);
+  port=3117+testInfo.workerIndex;
+  baseURL=`http://127.0.0.1:${port}`;
+  databasePath=path.resolve(root,"test-results",`classroom-e2e-phase2-backstop-${testInfo.workerIndex}.db`);
+  artifactDir=path.resolve(root,"test-results",`classroom-artifacts-phase2-backstop-${testInfo.workerIndex}`);
   const prepared=spawnSync(process.execPath,[fixtureScript,"prepare",databasePath],{encoding:"utf8"});
   expect(prepared.status,prepared.stderr).toBe(0);
   await startServer();
