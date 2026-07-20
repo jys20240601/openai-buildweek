@@ -175,8 +175,9 @@ test("audit polling preserves loaded history and deduplicates the refreshed head
   await expect(panel.getByTestId("audit-row")).toHaveCount(2);
   await panel.getByRole("button", { name: "이전 기록 더 보기" }).click();
   await expect(panel.getByTestId("audit-row")).toHaveCount(3);
+  const headReadsBeforeRefresh = headReads;
   await page.clock.fastForward(1_100);
-  await expect.poll(() => headReads).toBeGreaterThan(1);
+  await expect.poll(() => headReads).toBeGreaterThan(headReadsBeforeRefresh);
   await expect(panel.getByTestId("audit-row")).toHaveCount(4);
   await expect(panel.getByText("task.transitioned")).toHaveCount(4);
   await expect(panel.getByRole("button", { name: "이전 기록 더 보기" })).toHaveCount(0);
