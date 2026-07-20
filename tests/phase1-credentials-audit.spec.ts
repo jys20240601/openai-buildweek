@@ -280,6 +280,37 @@ test("artifact review commands preserve approve reject approve ledger order and 
   }
 });
 
+test("mention assignment bulk commands roll back mixed targets and replay without duplicates", async () => {
+  const fixture = await roomFixture("mention-atomic");
+  const [host] = fixture.clients;
+  try {
+    const initial = await host.get(`/api/rooms/${fixture.code}`, { headers: auth(fixture.hostToken) }).then((response) => response.json());
+    const hostId = String(initial.room.me.id);
+    const body = "@전체 원자 배정";
+    const commandId = "atomic-mention-retry";
+    const request = (assignments: Array<{ ownerMemberId: string; title: string; acceptanceCriteria: string }>) => host.post(`/api/rooms/${fixture.code}/mention-assignments`, {
+      headers: auth(fixture.hostToken), data: { body, commandId, assignments },
+    });
+    const valid = { ownerMemberId: hostId, title: "원자 작업", acceptanceCriteria: "한 번만 만들어진다." };
+    expect(await request([valid, { ...valid, ownerMemberId: fixture.memberId, title: "승인 전 대상" }]).then((response) => response.status())).toBe(403);
+    const afterFailure = await host.get(`/api/rooms/${fixture.code}`, { headers: auth(fixture.hostToken) }).then((response) => response.json());
+    expect(afterFailure.room.messages).toHaveLength(0);
+    expect(afterFailure.room.tasks).toHaveLength(0);
+
+    const created = await request([valid]);
+    expect(created.status()).toBe(201);
+    expect(await created.json()).toMatchObject({ replayed: false, tasks: [{ title: "원자 작업" }] });
+    const replay = await request([valid]);
+    expect(replay.status()).toBe(201);
+    expect(await replay.json()).toMatchObject({ replayed: true, tasks: [{ title: "원자 작업" }] });
+    const final = await host.get(`/api/rooms/${fixture.code}`, { headers: auth(fixture.hostToken) }).then((response) => response.json());
+    expect(final.room.messages.filter((message: { body: string }) => message.body === body)).toHaveLength(1);
+    expect(final.room.tasks.filter((task: { title: string }) => task.title === "원자 작업")).toHaveLength(1);
+  } finally {
+    await Promise.all(fixture.clients.map((client) => client.dispose()));
+  }
+});
+
 test("append-only audit deduplicates replay and paginates tied timestamps stably", async ({}, testInfo) => {
   const database = new DatabaseSync(testInfo.outputPath("audit.sqlite"));
   try {

@@ -253,6 +253,22 @@ const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 7,
+    name: "atomic-mention-assignment-commands",
+    up(database) {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS mention_assignment_commands(
+          room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+          actor_member_id TEXT NOT NULL REFERENCES members(id),
+          command_id TEXT NOT NULL,
+          fingerprint TEXT NOT NULL,
+          result_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY(room_id,actor_member_id,command_id));
+      `);
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync) {

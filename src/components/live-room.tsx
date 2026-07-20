@@ -125,6 +125,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const presenceSending = useRef(false);
   const presenceTimer = useRef<number | undefined>(undefined);
   const lastPresenceSent = useRef(0);
+  const mentionOperation = useRef<{signature:string;commandId:string}|null>(null);
   const storageKey = `opencollab:live-room:${postSlug}`;
 
   useEffect(() => {
@@ -412,10 +413,20 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     if (targets.length && !command) { setError("이름 뒤에 작업 명령을 입력하세요."); return; }
     setBusy(true); setError("");
     try {
-      await json(await request(`/api/rooms/${room.code}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body: message }) }));
-      await Promise.all(targets.map(async (member) => json(await request(`/api/rooms/${room.code}/tasks`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ assignedMemberId: member.id, title: command.slice(0, 120), body: command }) }))));
+      if(targets.length){
+        const signature=JSON.stringify({message,targetIds:targets.map((member)=>member.id)});
+        if(mentionOperation.current?.signature!==signature)mentionOperation.current={signature,commandId:clientId()};
+        await json(await request(`/api/rooms/${room.code}/mention-assignments`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+          body:message,commandId:mentionOperation.current.commandId,
+          assignments:targets.map((member)=>({ownerMemberId:member.id,title:command.slice(0,120),acceptanceCriteria:command})),
+        })}));
+        mentionOperation.current=null;
+      }else{
+        mentionOperation.current=null;
+        await json(await request(`/api/rooms/${room.code}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body: message }) }));
+      }
       form.reset(); await sync();
-    } catch (cause) { setError(errorText(cause)); }
+    } catch (cause) { await sync();setError(targets.length?`명령 결과를 확인하지 못했습니다. 같은 내용을 다시 보내도 중복 배정되지 않습니다. (${errorText(cause)})`:errorText(cause)); }
     finally { setBusy(false); }
   }
 

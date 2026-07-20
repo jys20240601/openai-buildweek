@@ -12,6 +12,7 @@ type Row = Record<string, Value>;
 export type RoomAuth = CollabPrincipal;
 export type ArtifactInput = { taskId?: string; fileName: string; mediaType: string; content: Buffer; idempotencyKey: string };
 export type ReviewArtifactInput = { decision: "approved"|"rejected"; expectedVersion: number; commandId: string; note?: string };
+export type MentionAssignmentInput = { body: string; commandId: string; assignments: Array<{ ownerMemberId: string; title: string; acceptanceCriteria: string }> };
 export const TASK_STATES = ["queued", "in_progress", "submitted", "approved", "rejected", "cancelled"] as const;
 export type TaskState = typeof TASK_STATES[number];
 export type CreateTaskInput = {
@@ -571,6 +572,50 @@ export function createMessage(auth: RoomAuth, body: string) {
   db().prepare("INSERT INTO messages(id,room_id,member_id,body,created_at) VALUES(?,?,?,?,?)")
     .run(message.id,auth.roomId,auth.memberId,body,message.createdAt);
   return message;
+}
+
+export function createMentionAssignments(auth:RoomAuth,input:MentionAssignmentInput){
+  authorizeAction(auth,"task.create");authorizeAction(auth,"message.create");
+  const body=normalizedText(input.body,4000),commandId=normalizedText(input.commandId,200);
+  if(!Array.isArray(input.assignments)||!input.assignments.length||input.assignments.length>50)throw new Error("INVALID_INPUT");
+  const assignments=input.assignments.map((assignment)=>({
+    ownerMemberId:normalizedText(assignment.ownerMemberId,100),title:normalizedText(assignment.title,160),
+    acceptanceCriteria:normalizedText(assignment.acceptanceCriteria,4000),
+  }));
+  if(new Set(assignments.map((assignment)=>assignment.ownerMemberId)).size!==assignments.length)throw new Error("INVALID_INPUT");
+  const fingerprint=JSON.stringify({body,assignments});
+  db().exec("BEGIN IMMEDIATE");
+  try{
+    const actor=db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND role='host' AND membership_status='approved' AND removed_at IS NULL").get(auth.memberId,auth.roomId);
+    if(!actor)throw new Error("FORBIDDEN");
+    const settled=db().prepare("SELECT fingerprint,result_json FROM mention_assignment_commands WHERE room_id=? AND actor_member_id=? AND command_id=?")
+      .get(auth.roomId,auth.memberId,commandId) as Row|undefined;
+    if(settled){
+      if(asString(settled.fingerprint)!==fingerprint)throw new Error("IDEMPOTENCY_CONFLICT");
+      const receipt=JSON.parse(asString(settled.result_json)) as {message:ReturnType<typeof messageView>;tasks:ReturnType<typeof taskView>[]};
+      db().exec("COMMIT");return {...receipt,replayed:true};
+    }
+    const taskCount=Number((db().prepare("SELECT COUNT(*) count FROM tasks WHERE room_id=?").get(auth.roomId) as Row).count||0);
+    if(taskCount+assignments.length>MAX_ROOM_TASKS)throw new Error("TASK_LIMIT");
+    for(const assignment of assignments){
+      if(!db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL").get(assignment.ownerMemberId,auth.roomId))throw new Error("FORBIDDEN");
+    }
+    const createdAt=isoNow(),message={id:randomUUID(),memberId:auth.memberId,authorName:auth.displayName,body,createdAt};
+    db().prepare("INSERT INTO messages(id,room_id,member_id,body,created_at) VALUES(?,?,?,?,?)").run(message.id,auth.roomId,auth.memberId,body,createdAt);
+    const tasks=assignments.map((assignment,index)=>{
+      const id=randomUUID(),taskCommandId=commandRequestId("mention-assignment",commandId,auth.memberId,assignment.ownerMemberId);
+      db().prepare(`INSERT INTO tasks(id,room_id,assigned_member_id,created_by,title,body,status,idempotency_key,version,acceptance_criteria,required_weight,workflow_status,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id,auth.roomId,assignment.ownerMemberId,auth.memberId,assignment.title,assignment.acceptanceCriteria,
+          legacyTaskStatus("queued"),taskCommandId,1,assignment.acceptanceCriteria,1,"queued",createdAt,createdAt);
+      auditEvent(auth,{capability:"task.create",targetType:"task",targetId:id,action:"task.created",before:{status:"absent"},after:{status:"queued",assignedMemberId:assignment.ownerMemberId,version:1},requestId:commandRequestId("task",taskCommandId,auth.memberId),createdAt});
+      const row=db().prepare("SELECT * FROM tasks WHERE id=?").get(id) as Row;
+      return {...taskView(row,auth),assignmentIndex:index};
+    });
+    const receipt={message,tasks};
+    db().prepare("INSERT INTO mention_assignment_commands(room_id,actor_member_id,command_id,fingerprint,result_json,created_at) VALUES(?,?,?,?,?,?)")
+      .run(auth.roomId,auth.memberId,commandId,fingerprint,JSON.stringify(receipt),createdAt);
+    db().exec("COMMIT");return {...receipt,replayed:false};
+  }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
 function artifactRows(auth: RoomAuth) {

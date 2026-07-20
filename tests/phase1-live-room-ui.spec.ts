@@ -476,6 +476,38 @@ test("runtime reduced-motion changes stop active Phaser traversal", async ({ bro
   }
 });
 
+test("a lost mention-assignment response retries with the same operation and no duplicates", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const fixture = await uiFixture(browser, String(testInfo.project.use.baseURL), "mention-retry");
+  const { host, member, code, memberName } = fixture;
+  try {
+    await host.getByTestId("join-requests").filter({ hasText: memberName }).getByRole("button", { name: "승인" }).click();
+    await expect(member.getByTestId("live-room")).toHaveAttribute("data-membership", "active", { timeout: 10_000 });
+    let responseLost = false;
+    await host.route(`**/api/rooms/${code}/mention-assignments`, async (route) => {
+      if(responseLost){await route.continue();return;}
+      responseLost=true;
+      const committed=await route.fetch();
+      expect(committed.status()).toBe(201);
+      await route.fulfill({status:503,contentType:"application/json",body:JSON.stringify({error:"response lost"})});
+    });
+    const message=`@${memberName} 중복 없는 원자 배정`;
+    const chat=host.getByLabel("공용 채팅");
+    await chat.fill(message);
+    await host.getByRole("button",{name:"전송"}).click();
+    await expect(host.getByRole("alert").filter({hasText:"중복 배정되지 않습니다."})).toBeVisible();
+    await expect(chat).toHaveValue(message);
+    await expect(host.getByTestId("task-card").filter({hasText:"중복 없는 원자 배정"})).toHaveCount(1);
+    await host.unroute(`**/api/rooms/${code}/mention-assignments`);
+    await host.getByRole("button",{name:"전송"}).click();
+    await expect(chat).toHaveValue("");
+    await expect(host.getByTestId("task-card").filter({hasText:"중복 없는 원자 배정"})).toHaveCount(1);
+    await expect(host.locator(".live-messages p").filter({hasText:message})).toHaveCount(1);
+  }finally{
+    await closeFixture(fixture);
+  }
+});
+
 test("MCP AI speech requires a concise informal model-prefixed mole register while REST and artifacts stay verbatim", async ({ browser }, testInfo) => {
   const baseURL = String(testInfo.project.use.baseURL);
   const context = await browser.newContext({ baseURL });
