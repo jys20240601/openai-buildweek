@@ -284,7 +284,7 @@ test("loading, retryable, revoked, credential, and host audit panels fail closed
       }
       await route.continue();
     });
-    await expect(host.getByRole("alert")).toContainText("연결이 불안정합니다. 입력 내용은 보관했어요. 다시 시도해 주세요.", { timeout: 5_000 });
+    await expect(host.getByRole("alert").filter({ hasText: "연결이 불안정합니다. 입력 내용은 보관했어요. 다시 시도해 주세요." })).toBeVisible({ timeout: 5_000 });
     expect(await host.getByLabel("공용 채팅").inputValue()).toBe(retryDraft);
     await expect(host.getByRole("button", { name: "다시 시도" })).toBeVisible();
     await host.unroute(`**/api/rooms/${code}`);

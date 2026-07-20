@@ -2,6 +2,8 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clientId } from "@/lib/client-id";
+import { AuditPanel } from "@/components/audit-panel";
+import { CredentialPanel } from "@/components/credential-panel";
 
 export type AgentState = "idle" | "working" | "researching" | "meeting" | "error" | "done";
 export type PresencePosition = { x: number; y: number };
@@ -490,6 +492,8 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
       </aside>
     </div>
     {removeTarget&&<div className="live-confirm" role="dialog" aria-modal="true" aria-label="참여자 내보내기 확인"><h3>참여자 내보내기 확인</h3><p><b>{removeTarget.displayName}</b>님의 작업실 권한과 방 연결을 종료합니다.</p><div><button onClick={()=>setRemoveTarget(null)}>취소</button><button className="destructive" disabled={pendingAction===`member:${removeTarget.id}`} onClick={()=>void removeMember()}>참여자 내보내기 확인</button></div></div>}
+    <CredentialPanel code={room.code} request={request} onAuthorizationEnd={clearProtected}/>
+    {isHost&&<AuditPanel code={room.code} request={request} onAuthorizationEnd={clearProtected}/>} 
     <button className="button ai-quick-connect" disabled={busy} onClick={()=>void downloadConnector()}>{busy?"연결 준비 중…":"AI 자동 연결 파일 받기"}</button>
   </section>;
 }
