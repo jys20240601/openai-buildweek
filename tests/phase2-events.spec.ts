@@ -172,16 +172,48 @@ test("EVNT-04 launch exchange lost response replays metadata and recovery keeps 
   }finally{await room.api.dispose();}
 });
 
+test("EVNT-04 membership receipt review and removal retry once without presence mutation",async()=>{
+  const room=await fixture("membership-receipt"),member=await client(),databasePath=path.resolve("test-results","classroom-e2e-phase2-events.db");
+  try{
+    await login(member,`member-receipt-${Date.now().toString(36)}`);
+    const joined=await member.post(`/api/posts/${room.slug}/room/join`,{data:{agentLabel:"Codex",commandId:"member-join"}});expect(joined.status()).toBe(201);const memberId=String((await joined.json()).member.id);
+    const seen=()=>{const database=new DatabaseSync(databasePath);try{return String((database.prepare("SELECT last_seen_at value FROM members WHERE id=?").get(memberId) as {value:string}).value);}finally{database.close();}};
+    const beforeSeen=seen();
+    const reviewData={decision:"approved",commandId:"review-once"},reviewPath=`/api/rooms/${room.code}/requests/${memberId}/review`;
+    const first=await room.api.post(reviewPath,{headers:auth(room.token),data:reviewData});expect(first).toBeOK();const reviewed=await first.json(),cursor=(await range(room.api,room.code,room.token)).latestSequence;
+    const replay=await room.api.post(reviewPath,{headers:auth(room.token),data:reviewData});expect(replay).toBeOK();expect((await replay.json()).request.receipt.id).toBe(reviewed.request.receipt.id);expect((await range(room.api,room.code,room.token)).latestSequence).toBe(cursor);
+    expect((await room.api.post(reviewPath,{headers:auth(room.token),data:{decision:"rejected",commandId:"review-once"}})).status()).toBe(409);expect(seen()).toBe(beforeSeen);
+    const removePath=`/api/rooms/${room.code}/members/${memberId}`,removeData={commandId:"remove-once",reason:"requested"};
+    const removed=await room.api.delete(removePath,{headers:auth(room.token),data:removeData});expect(removed).toBeOK();const removedBody=await removed.json(),removeCursor=(await range(room.api,room.code,room.token)).latestSequence;
+    const removeReplay=await room.api.delete(removePath,{headers:auth(room.token),data:removeData});expect(removeReplay).toBeOK();expect((await removeReplay.json()).member.receipt.id).toBe(removedBody.member.receipt.id);expect((await range(room.api,room.code,room.token)).latestSequence).toBe(removeCursor);
+    expect((await room.api.delete(removePath,{headers:auth(room.token),data:{commandId:"remove-once",reason:"changed"}})).status()).toBe(409);expect(seen()).toBe(beforeSeen);
+  }finally{await Promise.all([room.api.dispose(),member.dispose()]);}
+});
+
+test("EVNT-04 credential receipt issue and selected/all revoke retry without presence mutation",async()=>{
+  const room=await fixture("credential-governance"),databasePath=path.resolve("test-results","classroom-e2e-phase2-events.db");
+  try{
+    const seen=()=>{const database=new DatabaseSync(databasePath);try{return String((database.prepare("SELECT last_seen_at value FROM members WHERE id=?").get(room.memberId) as {value:string}).value);}finally{database.close();}},beforeSeen=seen();
+    const issue=async(commandId:string)=>{const response=await room.api.post(`/api/rooms/${room.code}/agent-token`,{headers:auth(room.token),data:{commandId}});expect(response.status()).toBe(201);return response.json();};
+    const first=await issue("governance-issue-one"),second=await issue("governance-issue-two");
+    const revokePath=`/api/rooms/${room.code}/credentials`,selected={credentialId:first.credentialId,commandId:"selected-revoke"};
+    expect((await room.api.delete(revokePath,{headers:auth(room.token),data:selected})).status()).toBe(204);expect((await room.api.delete(revokePath,{headers:auth(room.token),data:selected})).status()).toBe(204);
+    expect((await room.api.delete(revokePath,{headers:auth(room.token),data:{credentialId:second.credentialId,commandId:"selected-revoke"}})).status()).toBe(409);
+    const all={all:true,commandId:"all-revoke"};expect((await room.api.delete(revokePath,{headers:auth(room.token),data:all})).status()).toBe(204);expect((await room.api.delete(revokePath,{headers:auth(room.token),data:all})).status()).toBe(204);
+    expect(seen()).toBe(beforeSeen);
+  }finally{await room.api.dispose();}
+});
+
 test("EVNT-01 canonical mutation coverage excludes transient presence and no-ops",async()=>{
   const room=await fixture("coverage"),member=await client();
   try{
     await login(member,`member-${Date.now().toString(36)}`);
     const joined=await member.post(`/api/posts/${room.slug}/room/join`,{data:{agentLabel:"Codex"}});expect(joined).toBeOK();
     const pending=await joined.json(),memberId=String(pending.member.id);
-    expect(await room.api.post(`/api/rooms/${room.code}/requests/${memberId}/review`,{headers:auth(room.token),data:{decision:"approved"}})).toBeOK();
-    const agent=await room.api.post(`/api/rooms/${room.code}/agent-token`,{headers:auth(room.token)});expect(agent.status()).toBe(201);
+    expect(await room.api.post(`/api/rooms/${room.code}/requests/${memberId}/review`,{headers:auth(room.token),data:{decision:"approved",commandId:"coverage-review-member"}})).toBeOK();
+    const agent=await room.api.post(`/api/rooms/${room.code}/agent-token`,{headers:auth(room.token),data:{commandId:"coverage-agent"}});expect(agent.status()).toBe(201);
     const credentialId=String((await agent.json()).credentialId);
-    expect((await room.api.delete(`/api/rooms/${room.code}/credentials`,{headers:auth(room.token),data:{credentialId}})).status()).toBe(204);
+    expect((await room.api.delete(`/api/rooms/${room.code}/credentials`,{headers:auth(room.token),data:{credentialId,commandId:"coverage-revoke"}})).status()).toBe(204);
     const taskResponse=await room.api.post(`/api/rooms/${room.code}/tasks`,{headers:auth(room.token),data:{ownerMemberId:room.memberId,title:"Covered task",acceptanceCriteria:"Reach in progress",commandId:"coverage-task"}});expect(taskResponse.status()).toBe(201);
     const task=(await taskResponse.json()).task;
     expect(await room.api.patch(`/api/rooms/${room.code}/tasks/${task.id}`,{headers:auth(room.token),data:{toState:"in_progress",expectedVersion:1,commandId:"coverage-transition"}})).toBeOK();
@@ -190,7 +222,7 @@ test("EVNT-01 canonical mutation coverage excludes transient presence and no-ops
     const artifactResponse=await room.api.post(`/api/rooms/${room.code}/artifacts`,{headers:auth(room.token),data:{taskId:task.id,fileName:"coverage.md",mediaType:"text/markdown",encoding:"utf8",content:"proof",idempotencyKey:"coverage-artifact"}});expect(artifactResponse.status()).toBe(201);
     const artifact=(await artifactResponse.json()).artifact;
     expect(await room.api.post(`/api/rooms/${room.code}/artifacts/${artifact.id}/review`,{headers:auth(room.token),data:{decision:"approved",expectedVersion:1,commandId:"coverage-review"}})).toBeOK();
-    expect(await room.api.delete(`/api/rooms/${room.code}/members/${memberId}`,{headers:auth(room.token)})).toBeOK();
+    expect(await room.api.delete(`/api/rooms/${room.code}/members/${memberId}`,{headers:auth(room.token),data:{commandId:"coverage-remove"}})).toBeOK();
     const logged=await range(room.api,room.code,room.token),types=new Set((logged.events as Array<{type:string}>).map(event=>event.type));
     for(const type of ["room.created","membership.requested","membership.approved","membership.removed","credential.issued","credential.revoked","message.created","task.created","task.transitioned","artifact.submitted","artifact.reviewed"])expect(types).toContain(type);
     const cursor=logged.latestSequence;
