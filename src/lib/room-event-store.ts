@@ -112,7 +112,9 @@ export function readRoomEventRange<T>(roomId:string,input:{after?:unknown;limit?
     if(!reason){
       const rows=connection.prepare("SELECT * FROM room_events WHERE room_id=? AND sequence>? ORDER BY sequence LIMIT ?").all(roomId,after as number,limit+1) as Row[];
       events=rows.slice(0,limit).map(view);hasMore=rows.length>limit;
-      if((after as number)<latest&&(!events.length||events[0].sequence!==(after as number)+1))reason="gap";
+      if((after as number)<latest&&(
+        !events.length||events.some((event,index)=>event.sequence!==(after as number)+index+1)
+      ))reason="gap";
     }
     const result=reason?{kind:"repair" as const,reason,cursor:latest,snapshot:snapshot()}:{kind:"events" as const,events,latestSequence:latest,hasMore};
     if(ownsTransaction)connection.exec("COMMIT");return result;
