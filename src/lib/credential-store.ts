@@ -167,6 +167,11 @@ export function listCredentials(owner: CredentialOwner, connection: DatabaseSync
   return (connection.prepare(`SELECT * FROM credentials WHERE ${where.sql} ORDER BY created_at DESC,id DESC`).all(...where.values) as Row[]).map(view);
 }
 
+export function credentialById(credentialId:string,connection:DatabaseSync=database()){
+  const row=connection.prepare("SELECT * FROM credentials WHERE id=?").get(credentialId) as Row|undefined;
+  return row?view(row):undefined;
+}
+
 export function revokeCredential(credentialId: string, owner: CredentialOwner, revokedAt = nowIso(), connection: DatabaseSync = database()) {
   const where = ownerWhere(owner);
   const changed = connection.prepare(`UPDATE credentials SET revoked_at=? WHERE id=? AND ${where.sql} AND revoked_at IS NULL`)

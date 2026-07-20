@@ -341,6 +341,78 @@ const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 10,
+    name: "fenced-agent-run-claims",
+    up(database) {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS agent_wakeups(
+          id TEXT PRIMARY KEY,
+          room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+          source_event_id TEXT NOT NULL REFERENCES room_events(id),
+          target_member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+          wakeup_kind TEXT NOT NULL,
+          state TEXT NOT NULL CHECK(state IN('queued','claimed','cancelled','expired')),
+          version INTEGER NOT NULL DEFAULT 0 CHECK(version>=0),
+          fence_generation INTEGER NOT NULL DEFAULT 0 CHECK(fence_generation>=0),
+          cause_event_id TEXT,
+          task_id TEXT,
+          claimed_run_id TEXT,
+          created_at TEXT NOT NULL,
+          claimed_at TEXT,
+          expires_at TEXT,
+          cancelled_at TEXT,
+          UNIQUE(source_event_id,target_member_id,wakeup_kind));
+        CREATE TABLE IF NOT EXISTS agent_runs(
+          id TEXT PRIMARY KEY,
+          room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+          member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+          wakeup_id TEXT NOT NULL UNIQUE REFERENCES agent_wakeups(id),
+          source_event_id TEXT NOT NULL REFERENCES room_events(id),
+          cause_event_id TEXT,
+          task_id TEXT,
+          claim_command_id TEXT NOT NULL,
+          state TEXT NOT NULL CHECK(state IN('queued','claimed','running','blocked','reviewing','done','cancelled','failed','expired','offline')),
+          version INTEGER NOT NULL CHECK(version>=0),
+          fence_generation INTEGER NOT NULL CHECK(fence_generation>=0),
+          credential_epoch INTEGER NOT NULL CHECK(credential_epoch>=0),
+          claimed_by_credential_id TEXT NOT NULL REFERENCES credentials(id),
+          active_credential_id TEXT UNIQUE REFERENCES credentials(id),
+          lease_expires_at TEXT NOT NULL,
+          recovery_count INTEGER NOT NULL DEFAULT 0 CHECK(recovery_count>=0),
+          max_turns INTEGER NOT NULL DEFAULT 12 CHECK(max_turns>0),
+          max_wall_ms INTEGER NOT NULL DEFAULT 900000 CHECK(max_wall_ms>0),
+          max_tool_actions INTEGER NOT NULL DEFAULT 40 CHECK(max_tool_actions>0),
+          max_retries INTEGER NOT NULL DEFAULT 3 CHECK(max_retries>=0),
+          max_revisions INTEGER NOT NULL DEFAULT 3 CHECK(max_revisions>=0),
+          max_causation_depth INTEGER NOT NULL DEFAULT 8 CHECK(max_causation_depth>0),
+          turns_used INTEGER NOT NULL DEFAULT 0 CHECK(turns_used>=0),
+          tool_actions_used INTEGER NOT NULL DEFAULT 0 CHECK(tool_actions_used>=0),
+          retries_used INTEGER NOT NULL DEFAULT 0 CHECK(retries_used>=0),
+          revisions_used INTEGER NOT NULL DEFAULT 0 CHECK(revisions_used>=0),
+          causation_depth INTEGER NOT NULL DEFAULT 0 CHECK(causation_depth>=0),
+          deadline_at TEXT NOT NULL,
+          terminal_reason TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          claimed_at TEXT NOT NULL,
+          started_at TEXT,
+          blocked_at TEXT,
+          reviewing_at TEXT,
+          completed_at TEXT,
+          cancelled_at TEXT,
+          failed_at TEXT,
+          expired_at TEXT,
+          offline_at TEXT);
+        CREATE INDEX IF NOT EXISTS idx_agent_wakeups_claim
+          ON agent_wakeups(room_id,target_member_id,state,created_at,id);
+        CREATE INDEX IF NOT EXISTS idx_agent_runs_member
+          ON agent_runs(room_id,member_id,created_at DESC,id DESC);
+        CREATE INDEX IF NOT EXISTS idx_agent_runs_lease
+          ON agent_runs(room_id,state,lease_expires_at);
+      `);
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync) {

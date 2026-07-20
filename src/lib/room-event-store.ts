@@ -11,6 +11,7 @@ export const ROOM_EVENT_TYPES=[
   "room.created","membership.requested","membership.approved","membership.rejected","membership.removed",
   "credential.issued","credential.consumed","credential.revoked","message.created","task.created","task.transitioned",
   "artifact.submitted","artifact.reviewed",
+  "agent.run.claimed","agent.run.rekeyed",
 ] as const;
 export type RoomEventType=typeof ROOM_EVENT_TYPES[number];
 
@@ -28,6 +29,8 @@ const payloadKeys:Record<RoomEventType,readonly string[]>={
   "task.transitioned":["fromState","toState","version"],
   "artifact.submitted":["taskId","mediaType","byteSize","version","status"],
   "artifact.reviewed":["status","version"],
+  "agent.run.claimed":["state","version","fenceGeneration","credentialEpoch","leaseExpiresAt","wakeupKind"],
+  "agent.run.rekeyed":["state","version","fenceGeneration","credentialEpoch","leaseExpiresAt"],
 };
 
 export type RoomEvent={
@@ -52,8 +55,8 @@ function safePayload(type:RoomEventType,input:Record<string,unknown>={}){
   for(const [key,value] of Object.entries(input)){
     if(!allowed.has(key))throw new Error("INVALID_EVENT_PAYLOAD");
     if(key==="postLinked"&&typeof value==="boolean")output[key]=value;
-    else if(["bodyLength","version","dependencyCount","requiredWeight","byteSize"].includes(key)&&typeof value==="number"&&Number.isSafeInteger(value)&&value>=0)output[key]=value;
-    else if(!["postLinked","bodyLength","version","dependencyCount","requiredWeight","byteSize"].includes(key)&&typeof value==="string")output[key]=cleanText(value,500);
+    else if(["bodyLength","version","dependencyCount","requiredWeight","byteSize","fenceGeneration","credentialEpoch"].includes(key)&&typeof value==="number"&&Number.isSafeInteger(value)&&value>=0)output[key]=value;
+    else if(!["postLinked","bodyLength","version","dependencyCount","requiredWeight","byteSize","fenceGeneration","credentialEpoch"].includes(key)&&typeof value==="string")output[key]=cleanText(value,500);
     else if(value===null)output[key]=null;
     else throw new Error("INVALID_EVENT_PAYLOAD");
   }
