@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 
 export type RoomRequest = (path: string, init?: RequestInit) => Promise<Response>;
 
@@ -45,6 +45,7 @@ export function CredentialPanel({ code, request, onAuthorizationEnd }: { code: s
   const [confirmation,setConfirmation]=useState<Confirmation|null>(null);
   const [submitting,setSubmitting]=useState(false);
   const headingRef=useRef<HTMLHeadingElement>(null);
+  const triggerRef=useRef<HTMLButtonElement|null>(null);
   const requestController=useRef<AbortController|null>(null);
   const loaded=useRef(false);
 
@@ -66,6 +67,9 @@ export function CredentialPanel({ code, request, onAuthorizationEnd }: { code: s
   useEffect(()=>{void load();const timer=window.setInterval(()=>void load(),1_000);return()=>{window.clearInterval(timer);requestController.current?.abort();requestController.current=null;};},[load]);
   useEffect(()=>{if(confirmation)headingRef.current?.focus();},[confirmation]);
 
+  function confirm(event:MouseEvent<HTMLButtonElement>,next:Confirmation){triggerRef.current=event.currentTarget;setConfirmation(next);}
+  function cancel(){setConfirmation(null);window.requestAnimationFrame(()=>triggerRef.current?.focus());}
+
   async function revoke(){
     if(!confirmation)return;
     setSubmitting(true);setError("");
@@ -82,9 +86,9 @@ export function CredentialPanel({ code, request, onAuthorizationEnd }: { code: s
   }
 
   return <section className="live-card credential-panel" data-testid="credential-panel">
-    <header><div><h3>연결 관리</h3><p>이 작업실에서 내 브라우저와 AI 연결만 관리합니다.</p></div><button className="destructive-link" disabled={!credentials.some((item)=>statusOf(item)==="활성")} onClick={()=>setConfirmation({kind:"all"})}>모든 연결 해제</button></header>
+    <header><div><h3>연결 관리</h3><p>이 작업실에서 내 브라우저와 AI 연결만 관리합니다.</p></div><button className="destructive-link" disabled={!credentials.some((item)=>statusOf(item)==="활성")} onClick={(event)=>confirm(event,{kind:"all"})}>모든 연결 해제</button></header>
     {error&&<p className="live-error" role="alert">{error}</p>}
-    {loading?<div className="panel-loading" aria-label="연결 목록 불러오는 중">{[0,1,2].map((row)=><span key={row}/>)}</div>:credentials.length?<ul className="credential-list">{credentials.map((credential)=><li key={credential.id} data-testid="credential-row"><div className="credential-title"><b>{credential.credentialClass}</b><span>{statusOf(credential)}</span>{credential.current&&<em>현재 연결</em>}</div><dl><div><dt>범위</dt><dd>{credential.scopes.join(", ")||"없음"}</dd></div><div><dt>용도</dt><dd>{credential.purpose||"없음"}</dd></div><div><dt>생성</dt><dd>{displayTime(credential.createdAt)}</dd></div><div><dt>마지막 사용</dt><dd>{displayTime(credential.lastUsedAt)}</dd></div><div><dt>만료</dt><dd>{displayTime(credential.expiresAt)}</dd></div><div><dt>식별자</dt><dd>{redactedId(credential.id)}</dd></div></dl>{statusOf(credential)==="활성"&&<button className="destructive-link" onClick={()=>setConfirmation({kind:"one",credential})}>이 연결 해제</button>}</li>)}</ul>:<div className="panel-empty"><h4>연결된 AI 세션이 없어요</h4><p>새 연결을 만들면 여기에 안전한 메타데이터만 표시됩니다.</p></div>}
-    {confirmation&&<div className="live-confirm" role="dialog" aria-modal="true" aria-label={confirmation.kind==="one"?"이 연결 해제":"모든 연결 해제"}><h3 ref={headingRef} tabIndex={-1}>{confirmation.kind==="one"?"이 연결 해제":"모든 연결 해제"}</h3><p>{confirmation.kind==="one"?"이 연결 해제: 선택한 세션만 즉시 종료합니다. 다른 연결은 유지됩니다.":"모든 연결 해제: 이 범위의 모든 세션을 종료합니다. 계속할까요?"}</p><div><button disabled={submitting} onClick={()=>setConfirmation(null)}>취소</button><button className="destructive" disabled={submitting} onClick={()=>void revoke()}>{confirmation.kind==="one"?"선택한 연결 해제":"모든 연결 해제"}</button></div></div>}
+    {loading?<div className="panel-loading" aria-label="연결 목록 불러오는 중">{[0,1,2].map((row)=><span key={row}/>)}</div>:credentials.length?<ul className="credential-list">{credentials.map((credential)=><li key={credential.id} data-testid="credential-row"><div className="credential-title"><b>{credential.credentialClass}</b><span>{statusOf(credential)}</span>{credential.current&&<em>현재 연결</em>}</div><dl><div><dt>범위</dt><dd>{credential.scopes.join(", ")||"없음"}</dd></div><div><dt>용도</dt><dd>{credential.purpose||"없음"}</dd></div><div><dt>생성</dt><dd>{displayTime(credential.createdAt)}</dd></div><div><dt>마지막 사용</dt><dd>{displayTime(credential.lastUsedAt)}</dd></div><div><dt>만료</dt><dd>{displayTime(credential.expiresAt)}</dd></div><div><dt>식별자</dt><dd>{redactedId(credential.id)}</dd></div></dl>{statusOf(credential)==="활성"&&<button className="destructive-link" onClick={(event)=>confirm(event,{kind:"one",credential})}>이 연결 해제</button>}</li>)}</ul>:<div className="panel-empty"><h4>연결된 AI 세션이 없어요</h4><p>새 연결을 만들면 여기에 안전한 메타데이터만 표시됩니다.</p></div>}
+    {confirmation&&<div className="live-confirm" role="dialog" aria-modal="true" aria-label={confirmation.kind==="one"?"이 연결 해제":"모든 연결 해제"}><h3 ref={headingRef} tabIndex={-1}>{confirmation.kind==="one"?"이 연결 해제":"모든 연결 해제"}</h3><p>{confirmation.kind==="one"?"이 연결 해제: 선택한 세션만 즉시 종료합니다. 다른 연결은 유지됩니다.":"모든 연결 해제: 이 범위의 모든 세션을 종료합니다. 계속할까요?"}</p><div><button disabled={submitting} onClick={cancel}>취소</button><button className="destructive" disabled={submitting} onClick={()=>void revoke()}>{confirmation.kind==="one"?"선택한 연결 해제":"모든 연결 해제"}</button></div></div>}
   </section>;
 }

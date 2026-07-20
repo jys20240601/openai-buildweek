@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useState, type KeyboardEvent } from "react";
 import type { ProjectedPost } from "@/lib/post-store";
 import { Office } from "@/components/office";
 import { PostArtifacts } from "@/components/post-artifacts";
@@ -9,6 +9,7 @@ import { ProjectionPanel } from "@/components/projection-panel";
 import { useLocale } from "@/components/locale-provider";
 
 type Tab = "office" | "outline" | "progress" | "artifacts";
+const TABS: Tab[] = ["office", "outline", "progress", "artifacts"];
 
 export function PostDetail({ post }: { post: ProjectedPost }) {
   const { t } = useLocale();
@@ -17,6 +18,19 @@ export function PostDetail({ post }: { post: ProjectedPost }) {
   const owner = post.ownerLogin || post.ownerName || "Public contributor";
   const ownerMark = owner.slice(0, 2).toUpperCase();
   const status = post.status === "solved" ? t("solved") : post.status === "solving" ? t("solving") : t("open");
+  const moveTabFocus = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!event.target || !(event.target instanceof HTMLButtonElement)) return;
+    const current = TABS.indexOf(event.target.dataset.tab as Tab);
+    if (current < 0) return;
+    const next = event.key === "ArrowRight" ? (current + 1) % TABS.length
+      : event.key === "ArrowLeft" ? (current - 1 + TABS.length) % TABS.length
+      : event.key === "Home" ? 0
+      : event.key === "End" ? TABS.length - 1
+      : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    document.getElementById(`post-tab-${TABS[next]}`)?.focus();
+  };
 
   return (
     <main className="post-page">
@@ -31,16 +45,22 @@ export function PostDetail({ post }: { post: ProjectedPost }) {
         </div>
         <ProjectionPanel projection={post.projection} surface="post" />
       </article>
-      <div className="detail-tabs" role="tablist" aria-label="Project details">
+      <div className="detail-tabs" role="tablist" aria-label="Project details" onKeyDown={moveTabFocus}>
         <TabButton current={tab} id="office" onClick={setTab}>{t("office")}</TabButton>
         <TabButton current={tab} id="outline" onClick={setTab}>{t("outline")}</TabButton>
         <TabButton current={tab} id="progress" onClick={setTab}>{t("progress")} {post.projection.progress}%</TabButton>
         <TabButton current={tab} id="artifacts" onClick={setTab}>{t("artifacts")}</TabButton>
       </div>
-      <section className="tab-panel">
+      <section id="post-panel-office" className="tab-panel" role="tabpanel" aria-labelledby="post-tab-office" hidden={tab !== "office"}>
         {tab === "office" && <Office key={post.slug} postSlug={post.slug} postTitle={post.title} projection={post.projection} />}
+      </section>
+      <section id="post-panel-outline" className="tab-panel" role="tabpanel" aria-labelledby="post-tab-outline" hidden={tab !== "outline"}>
         {tab === "outline" && <Outline post={post} />}
+      </section>
+      <section id="post-panel-progress" className="tab-panel" role="tabpanel" aria-labelledby="post-tab-progress" hidden={tab !== "progress"}>
         {tab === "progress" && <Progress post={post} />}
+      </section>
+      <section id="post-panel-artifacts" className="tab-panel" role="tabpanel" aria-labelledby="post-tab-artifacts" hidden={tab !== "artifacts"}>
         {tab === "artifacts" && <PostArtifacts postSlug={post.slug} projection={post.projection} />}
       </section>
     </main>
@@ -48,7 +68,7 @@ export function PostDetail({ post }: { post: ProjectedPost }) {
 }
 
 function TabButton({ current, id, onClick, children }: { current: Tab; id: Tab; onClick: (tab: Tab) => void; children: React.ReactNode }) {
-  return <button data-tab={id} className={current === id ? "active" : ""} role="tab" aria-selected={current === id} onClick={() => onClick(id)}>{children}</button>;
+  return <button id={`post-tab-${id}`} data-tab={id} className={current === id ? "active" : ""} role="tab" aria-selected={current === id} aria-controls={`post-panel-${id}`} tabIndex={current === id ? 0 : -1} onClick={() => onClick(id)}>{children}</button>;
 }
 
 function Outline({ post }: { post: ProjectedPost }) {

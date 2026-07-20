@@ -109,6 +109,8 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
   const callRef = useRef(call);
   const speechRef = useRef(speech);
   const onMoveRef = useRef(onMove);
+  const reducedMotionRef = useRef(false);
+  const [reducedMotion, setReducedMotion] = useState(false);
   const [playerPosition, setPlayerPosition] = useState<PresencePosition>({ x: .5, y: .5 });
 
   membersRef.current = members;
@@ -118,6 +120,14 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
   onMoveRef.current = onMove;
 
   useEffect(() => { bridgeRef.current?.syncMembers(members, controlledId, call, speech); }, [members, controlledId, call, speech]);
+
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const sync = () => { reducedMotionRef.current = media.matches; setReducedMotion(media.matches); };
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -177,6 +187,7 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
           mole.moving = moving;
           this.tweens.killTweensOf(mole.image);
           mole.image.setY(0);
+          if (reducedMotionRef.current) return;
           this.tweens.add({ targets: mole.image, y: moving ? -5 : -2, duration: moving ? 140 : 700, yoyo: true, repeat: -1, ease: "Linear" });
         }
 
@@ -290,7 +301,7 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
           else if (this.target) {
             direction.copy(this.target).subtract(new Phaser.Math.Vector2(mole.container.x, mole.container.y));
             if (direction.length() < 7) { this.target = undefined; this.targetSource = undefined; this.scheduleRoam(); direction.set(0, 0); } else direction.normalize();
-          } else if (mole.member.state === "idle" && this.time.now >= this.nextRoamAt) {
+          } else if (!reducedMotionRef.current && mole.member.state === "idle" && this.time.now >= this.nextRoamAt) {
             this.startIdleRoam(mole);
             direction.copy(this.target!).subtract(new Phaser.Math.Vector2(mole.container.x, mole.container.y)).normalize();
           }
@@ -321,7 +332,7 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
     return () => { cancelled = true; bridgeRef.current = null; game?.destroy(true); };
   }, []);
 
-  return <div className="pixel-office" ref={mountRef} tabIndex={0} aria-label="공용 AI 두더지 사무실" data-testid="pixel-office-game" data-controlled-id={controlledId} data-player-x={playerPosition.x.toFixed(4)} data-player-y={playerPosition.y.toFixed(4)} data-speech-id={speech?.id || ""}>
+  return <div className="pixel-office" ref={mountRef} tabIndex={0} aria-label="공용 AI 두더지 사무실" data-testid="pixel-office-game" data-controlled-id={controlledId} data-player-x={playerPosition.x.toFixed(4)} data-player-y={playerPosition.y.toFixed(4)} data-speech-id={speech?.id || ""} data-reduced-motion={String(reducedMotion)}>
     <output className="sr-only" data-testid="host-cat">내 두더지 위치 {playerPosition.x.toFixed(3)}, {playerPosition.y.toFixed(3)}</output>
     {speech && <output className="sr-only" data-testid="office-speech">{members.find((member) => member.id === speech.memberId)?.displayName}: {shortSpeech(speech.body)}</output>}
     {members.map((member) => <span className="sr-only" data-testid="live-office-cat" data-state={member.state} data-member-x={member.position?.x.toFixed(4)} data-member-y={member.position?.y.toFixed(4)} key={member.id}>{member.displayName} {STATE_LABEL[member.state]}</span>)}
