@@ -69,7 +69,7 @@ async function roomFixture(label: string): Promise<Fixture> {
   expect(ownerJoin).toBeOK();
   const ownerPayload = await ownerJoin.json();
   const approved = await host.post(`/api/rooms/${hostPayload.room.code}/requests/${ownerPayload.member.id}/review`, {
-    headers: headers(String(hostPayload.token)), data: { decision: "approved" },
+    headers: headers(String(hostPayload.token)), data: { decision: "approved", commandId: `approve-${ownerPayload.member.id}` },
   });
   expect(approved).toBeOK();
   return {
