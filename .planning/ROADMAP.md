@@ -76,7 +76,7 @@ Plans:
   3. Two different members can hold independent active work leases, while duplicate connectors for one member cannot both complete the same fenced run.
   4. Agent routing excludes self-generated chatter, halts at configured budgets, and exposes each queued-through-terminal run state and terminal reason to the host.
 
-**Plans:** 5/12 plans executed
+**Plans:** 6/12 plans executed
 
 Plans:
 **Wave 1**
@@ -101,7 +101,7 @@ Plans:
 
 **Wave 6** *(blocked on Wave 5 completion)*
 
-- [ ] 02-06-PLAN.md — Task, mention, artifact, and review receipt parity
+- [x] 02-06-PLAN.md — Task, mention, artifact, and review receipt parity
 
 **Wave 7** *(blocked on Wave 6 completion)*
 
@@ -212,7 +212,7 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Collaboration Contracts and Security Foundation | 6/6 | Complete    | 2026-07-20 |
-| 2. Durable Event, Replay, and Trigger Engine | 5/12 | In Progress|  |
+| 2. Durable Event, Replay, and Trigger Engine | 6/12 | In Progress|  |
 | 3. Resident Connector and Observable Two-Agent Loop | 0/TBD | Not started | - |
 | 4. Reviewed Artifacts and Causal Collaboration UX | 0/TBD | Not started | - |
 | 5. Durable Deployment, Onboarding, and Release Freeze | 0/TBD | Not started | - |
