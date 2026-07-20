@@ -90,6 +90,7 @@ This phase makes the existing room workflow authoritative and safe before any au
 - Preserve the simple user journey: post equals room, GitHub identity distinguishes people, host approval governs entry, and humans retain final publication authority.
 - Security work should remain visible through clear denial/revocation/status feedback, but raw credentials and private reasoning must never be exposed.
 - Phase 1 is successful when the same action has the same result regardless of whether a browser or AI called it.
+- The LAN 2080Ti and 5080 computers are available for later real multi-machine and UE/game validation; keep them off for ordinary web work and use `C:\Users\J\tools\gpu.ps1` under the global orchestrator rules before heavy/GPU work.
 
 </specifics>
 
