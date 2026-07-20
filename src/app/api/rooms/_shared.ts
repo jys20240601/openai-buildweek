@@ -66,6 +66,12 @@ export function caught(error:unknown){
   if(message==="TASK_GATE_BLOCKED")return fail("Task transition gate is not satisfied",409,"TASK_GATE_BLOCKED");
   if(message==="DEPENDENCY_CYCLE")return fail("Task dependencies contain a cycle",409,"DEPENDENCY_CYCLE");
   if(message==="CONFLICT")return fail("Conflicting decision",409);
+  if(message==="WAKEUP_NOT_FOUND"||message==="RUN_NOT_FOUND")return fail("Run work not found",404,"NOT_FOUND");
+  if(message==="WAKEUP_UNAVAILABLE")return fail("Run work is no longer available",409,"CLAIM_CONFLICT");
+  if(message==="FENCE_MISMATCH")return fail("Run fence is stale",409,"STALE_FENCE");
+  if(message==="CLAIM_COMMAND_MISMATCH")return fail("Run claim identity does not match",409,"CLAIM_COMMAND_MISMATCH");
+  if(message==="LEASE_EXPIRED")return fail("Run lease has expired",409,"LEASE_EXPIRED");
+  if(message==="RECOVERY_LIMIT")return fail("Run authority recovery limit reached",409,"RECOVERY_LIMIT");
   if(message==="INVALID_DEPENDENCY")return fail("Invalid task dependency",400,"INVALID_DEPENDENCY");
   if(["INVALID_INPUT","INVALID_JSON","INVALID_MEMBER","INVALID_FILENAME","INVALID_PATH","INVALID_ARTIFACT","INVALID_CREDENTIAL","INVALID_COMMAND_ID"].includes(message))return fail("Invalid input",400);
   return fail("Request failed",500);
