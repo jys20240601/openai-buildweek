@@ -241,6 +241,45 @@ test("selected browser and room-agent revocation leaves sibling sessions valid w
   }
 });
 
+test("artifact review commands preserve approve reject approve ledger order and replay receipts", async () => {
+  const fixture = await roomFixture("artifact-review");
+  const [host] = fixture.clients;
+  try {
+    const submitted = await host.post(`/api/rooms/${fixture.code}/artifacts`, {
+      headers: auth(fixture.hostToken),
+      data: { fileName: "review-ledger.md", mediaType: "text/markdown", encoding: "utf8", content: "review ledger", idempotencyKey: "artifact-review-ledger" },
+    });
+    expect(submitted.status()).toBe(201);
+    const artifactId = String((await submitted.json()).artifact.id);
+    const review = (decision: "approved"|"rejected", expectedVersion: number, commandId: string) => host.post(`/api/rooms/${fixture.code}/artifacts/${artifactId}/review`, {
+      headers: auth(fixture.hostToken), data: { decision, expectedVersion, commandId, note: `${decision}-${expectedVersion}` },
+    });
+
+    expect(await review("approved", 1, "first-approval").then((response) => response.json())).toMatchObject({ artifact: { status: "approved", version: 2, replayed: false } });
+    expect(await review("rejected", 2, "rejection").then((response) => response.json())).toMatchObject({ artifact: { status: "rejected", version: 3, replayed: false } });
+    const concurrent = await Promise.all([review("approved", 3, "final-approval"), review("approved", 3, "final-approval")]);
+    expect(concurrent.map((response) => response.status())).toEqual([200, 200]);
+    const receipts = await Promise.all(concurrent.map((response) => response.json()));
+    expect(receipts.map((receipt) => receipt.artifact.replayed).sort()).toEqual([false, true]);
+    expect(receipts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ artifact: expect.objectContaining({ status: "approved", version: 4 }) }),
+    ]));
+    expect(await review("rejected", 3, "final-approval").then((response) => response.status())).toBe(409);
+
+    const snapshot = await host.get(`/api/rooms/${fixture.code}`, { headers: auth(fixture.hostToken) }).then((response) => response.json());
+    expect(snapshot.room.artifacts.find((artifact: { id: string }) => artifact.id === artifactId)).toMatchObject({ status: "approved", version: 4 });
+    const audit = await host.get(`/api/rooms/${fixture.code}/audit?limit=100`, { headers: auth(fixture.hostToken) }).then((response) => response.json());
+    const reviews = (audit.events as Array<{ action: string; targetId: string; before: { version: number }; after: { reviewStatus: string; version: number }; sequence: number }>)
+      .filter((event) => event.action === "artifact.reviewed" && event.targetId === artifactId)
+      .sort((left, right) => left.sequence - right.sequence);
+    expect(reviews.map((event) => [event.before.version, event.after.reviewStatus, event.after.version])).toEqual([
+      [1, "approved", 2], [2, "rejected", 3], [3, "approved", 4],
+    ]);
+  } finally {
+    await Promise.all(fixture.clients.map((client) => client.dispose()));
+  }
+});
+
 test("append-only audit deduplicates replay and paginates tied timestamps stably", async ({}, testInfo) => {
   const database = new DatabaseSync(testInfo.outputPath("audit.sqlite"));
   try {

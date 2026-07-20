@@ -33,7 +33,7 @@ type Task = {
   terminalReason: string | null;
   allowedActions: TaskState[];
 };
-type Artifact = { id: string; memberId?: string; authorName?: string; taskId?: string; fileName: string; mediaType?: string; byteSize?: number; status?: string; approved?: boolean; reviewStatus?: string; reviewNote?: string };
+type Artifact = { id: string; memberId?: string; authorName?: string; taskId?: string; fileName: string; mediaType?: string; byteSize?: number; status?: string; approved?: boolean; reviewStatus?: string; reviewNote?: string; version: number };
 type JoinRequest = { id: string; displayName: string; agentLabel: string; createdAt?: string };
 type Room = { code: string; title: string; hostMemberId: string; me?: Member; members: Member[]; messages: Message[]; tasks: Task[]; artifacts: Artifact[]; joinRequests?: JoinRequest[]; projection?: CollaborationProjection };
 
@@ -438,7 +438,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
       await json(await request(`/api/rooms/${room.code}/artifacts/${artifact.id}/review`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decision, note: artifactReviewNotes[artifact.id]?.trim() || undefined }),
+        body: JSON.stringify({ decision, note: artifactReviewNotes[artifact.id]?.trim() || undefined, expectedVersion: artifact.version, commandId: clientId() }),
       }));
       await sync();
     } catch (cause) { setError(errorText(cause)); }

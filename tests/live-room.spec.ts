@@ -165,7 +165,7 @@ test("두 컴퓨터가 명령과 작업물을 중앙 방에서 공유한다", as
     expect(submitted.status()).toBe(201);
     const artifactId=String((await submitted.json()).artifact.id);
     const hostHeaders={Authorization:`Bearer ${hostSession.token}`};
-    expect(await host.request.post(`/api/rooms/${code}/artifacts/${artifactId}/review`,{headers:hostHeaders,data:{decision:"approved"}})).toBeOK();
+    expect(await host.request.post(`/api/rooms/${code}/artifacts/${artifactId}/review`,{headers:hostHeaders,data:{decision:"approved",expectedVersion:1,commandId:`approve-${artifactId}`}})).toBeOK();
     const downloaded=await host.request.get(`/api/rooms/${code}/artifacts/${artifactId}/download`,{headers:hostHeaders});
     expect(downloaded).toBeOK();
     expect(await downloaded.text()).toBe(artifactText);

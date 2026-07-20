@@ -414,7 +414,7 @@ test("resident AI can recommend artifacts but only the human host browser can ap
     const artifactId = String((roomPayload.room.artifacts as Array<{ id: string; fileName: string }>).find((artifact) => artifact.fileName === "human-gate.md")?.id);
     expect(await host.context().request.post(`/api/rooms/${code}/artifacts/${artifactId}/review`, {
       headers: authorization(roomAgentToken),
-      data: { decision: "approved", note: "AI가 직접 승인하면 안 됨" },
+      data: { decision: "approved", note: "AI가 직접 승인하면 안 됨", expectedVersion: 1, commandId: "forbidden-agent-review" },
     }).then((response) => response.status())).toBe(403);
 
     await row.getByLabel("human-gate.md 검토 메모").fill("사람 호스트가 근거를 확인함");

@@ -12,9 +12,9 @@ test("결과물 탭이 방 검토 상태와 승인 파일을 안전하게 공개
     const submit=async(fileName:string,content:string)=>{const response=await hostContext.request.post(`/api/rooms/${code}/artifacts`,{headers,data:{fileName,mediaType:"text/plain",encoding:"utf8",content,idempotencyKey:`${suffix}-${fileName}`}});expect(response.status()).toBe(201);return String((await response.json()).artifact.id);};
     await submit("pending.txt","검토 대기 결과");
     const approvedId=await submit("approved.txt","승인된 최종 결과");
-    expect(await hostContext.request.post(`/api/rooms/${code}/artifacts/${approvedId}/review`,{headers,data:{decision:"approved",note:"점수: 91/100. 검토 완료"}})).toBeOK();
+    expect(await hostContext.request.post(`/api/rooms/${code}/artifacts/${approvedId}/review`,{headers,data:{decision:"approved",note:"점수: 91/100. 검토 완료",expectedVersion:1,commandId:`approve-${suffix}`}})).toBeOK();
     const rejectedId=await submit("rejected.txt","반려된 결과");
-    expect(await hostContext.request.post(`/api/rooms/${code}/artifacts/${rejectedId}/review`,{headers,data:{decision:"rejected",note:"근거 보강 필요"}})).toBeOK();
+    expect(await hostContext.request.post(`/api/rooms/${code}/artifacts/${rejectedId}/review`,{headers,data:{decision:"rejected",note:"근거 보강 필요",expectedVersion:1,commandId:`reject-${suffix}`}})).toBeOK();
 
     const host=await hostContext.newPage();await host.goto(`/posts/${slug}`);await expect(host.getByText("저장소 안전 확인")).toHaveCount(0);
     await host.evaluate(({slug,session})=>localStorage.setItem(`opencollab:live-room:${slug}`,JSON.stringify(session)),{slug,session:{code,token,userId:String(user.id),name:hostName,agentLabel:"Codex"}});

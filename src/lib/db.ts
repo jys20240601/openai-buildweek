@@ -234,6 +234,25 @@ const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 6,
+    name: "versioned-artifact-review-commands",
+    up(database) {
+      addColumn(database, "artifacts", "version", "INTEGER NOT NULL DEFAULT 1");
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS artifact_review_commands(
+          artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+          actor_member_id TEXT NOT NULL REFERENCES members(id),
+          command_id TEXT NOT NULL,
+          fingerprint TEXT NOT NULL,
+          result_status TEXT NOT NULL,
+          result_version INTEGER NOT NULL,
+          review_note TEXT,
+          reviewed_at TEXT NOT NULL,
+          PRIMARY KEY(artifact_id,actor_member_id,command_id));
+      `);
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync) {

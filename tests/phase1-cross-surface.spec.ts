@@ -109,7 +109,7 @@ async function completeRequiredWork(fixture: Fixture) {
   expect(await transition("submitted", 2, `submit-${fixture.slug}`)).toBeOK();
   expect(await fixture.host.post(`/api/rooms/${fixture.code}/artifacts/${artifactId}/review`, {
     headers: headers(fixture.hostToken),
-    data: { decision: "approved", note: "public" },
+    data: { decision: "approved", note: "public", expectedVersion: 1, commandId: `approve-${artifactId}` },
   })).toBeOK();
   const approved = await fixture.host.patch(`/api/rooms/${fixture.code}/tasks/${taskId}`, {
     headers: headers(fixture.hostToken),
@@ -131,7 +131,7 @@ async function completeRequiredWork(fixture: Fixture) {
   const privateArtifactId = String((await privateArtifact.json()).artifact.id);
   expect(await fixture.host.post(`/api/rooms/${fixture.code}/artifacts/${privateArtifactId}/review`, {
     headers: headers(fixture.hostToken),
-    data: { decision: "rejected", note: "private" },
+    data: { decision: "rejected", note: "private", expectedVersion: 1, commandId: `reject-${privateArtifactId}` },
   })).toBeOK();
 
   const room = await fixture.host.get(`/api/rooms/${fixture.code}`, { headers: headers(fixture.hostToken) });

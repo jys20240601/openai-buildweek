@@ -11,6 +11,7 @@ type Value = string | number | bigint | Uint8Array | null;
 type Row = Record<string, Value>;
 export type RoomAuth = CollabPrincipal;
 export type ArtifactInput = { taskId?: string; fileName: string; mediaType: string; content: Buffer; idempotencyKey: string };
+export type ReviewArtifactInput = { decision: "approved"|"rejected"; expectedVersion: number; commandId: string; note?: string };
 export const TASK_STATES = ["queued", "in_progress", "submitted", "approved", "rejected", "cancelled"] as const;
 export type TaskState = typeof TASK_STATES[number];
 export type CreateTaskInput = {
@@ -184,6 +185,7 @@ const artifactView = (artifact: Row) => ({
   id: asString(artifact.id), taskId: asString(artifact.task_id) || null, memberId: asString(artifact.member_id),
   authorName: asString(artifact.author_name), fileName: asString(artifact.original_name), mediaType: asString(artifact.media_type),
   byteSize: Number(artifact.byte_size), sha256: asString(artifact.sha256), status: asString(artifact.status),
+  version: Number(artifact.version || 1),
   approved: artifact.status === "approved", reviewNote: asString(artifact.review_note) || null,
   createdAt: asString(artifact.created_at), reviewedAt: asString(artifact.reviewed_at) || null,
 });
@@ -643,7 +645,7 @@ export function submitArtifact(auth: RoomAuth, input: ArtifactInput) {
     if(duplicate&&duplicate.sha256===sha256&&duplicate.original_name===input.fileName&&asString(duplicate.task_id)===(input.taskId||""))return {artifact:artifactView(duplicate),replayed:true};
     throw error;
   }
-  return { artifact: artifactView({id,task_id:input.taskId||null,member_id:auth.memberId,author_name:auth.displayName,original_name:input.fileName,media_type:input.mediaType,byte_size:input.content.length,sha256,status:"pending_review",review_note:null,created_at:createdAt,reviewed_at:null}),replayed:false };
+  return { artifact: artifactView({id,task_id:input.taskId||null,member_id:auth.memberId,author_name:auth.displayName,original_name:input.fileName,media_type:input.mediaType,byte_size:input.content.length,sha256,status:"pending_review",version:1,review_note:null,created_at:createdAt,reviewed_at:null}),replayed:false };
 }
 
 export function getArtifactFile(auth: RoomAuth, artifactId: string) {
@@ -663,18 +665,35 @@ export function getPostArtifactFile(postSlug:string,artifactId:string,auth?:Room
   return {bytes:readFileSync(/*turbopackIgnore: true*/ path),fileName:asString(artifact.original_name),mediaType:asString(artifact.media_type),sha256:asString(artifact.sha256)};
 }
 
-export function reviewArtifact(auth: RoomAuth, artifactId: string, decision: "approved"|"rejected", note?: string) {
+export function reviewArtifact(auth: RoomAuth, artifactId: string, input: ReviewArtifactInput) {
   authorizeAction(auth,"artifact.review");
-  const artifact=db().prepare("SELECT * FROM artifacts WHERE id=? AND room_id=?").get(artifactId,auth.roomId) as Row|undefined;
-  if(!artifact) return undefined;
-  const reviewedAt=isoNow();
+  if(!["approved","rejected"].includes(input.decision)||!Number.isSafeInteger(input.expectedVersion)||input.expectedVersion<1)throw new Error("INVALID_INPUT");
+  const commandId=normalizedText(input.commandId,200),note=optionalNormalizedText(input.note,1000);
+  const fingerprint=JSON.stringify({decision:input.decision,expectedVersion:input.expectedVersion,note});
   db().exec("BEGIN IMMEDIATE");
   try {
-    db().prepare("UPDATE artifacts SET status=?,review_note=?,reviewed_by=?,reviewed_at=? WHERE id=?").run(decision,note||null,auth.memberId,reviewedAt,artifactId);
-    auditEvent(auth,{capability:"artifact.review",targetType:"artifact",targetId:artifactId,action:"artifact.reviewed",before:{reviewStatus:asString(artifact.status)},after:{reviewStatus:decision,approved:decision==="approved"},requestId:`artifact-review:${artifactId}:${decision}`,createdAt:reviewedAt});
+    const artifact=db().prepare("SELECT * FROM artifacts WHERE id=? AND room_id=?").get(artifactId,auth.roomId) as Row|undefined;
+    if(!artifact){db().exec("ROLLBACK");return undefined;}
+    const settled=db().prepare("SELECT * FROM artifact_review_commands WHERE artifact_id=? AND actor_member_id=? AND command_id=?")
+      .get(artifactId,auth.memberId,commandId) as Row|undefined;
+    if(settled){
+      if(asString(settled.fingerprint)!==fingerprint)throw new Error("IDEMPOTENCY_CONFLICT");
+      db().exec("COMMIT");
+      const status=asString(settled.result_status);
+      return {id:artifactId,status,approved:status==="approved",reviewNote:asString(settled.review_note)||null,reviewedAt:asString(settled.reviewed_at),version:Number(settled.result_version),replayed:true};
+    }
+    const currentVersion=Number(artifact.version||1);
+    if(currentVersion!==input.expectedVersion)throw new Error("STALE_VERSION");
+    const reviewedAt=isoNow(),resultVersion=currentVersion+1;
+    const changed=db().prepare("UPDATE artifacts SET status=?,version=version+1,review_note=?,reviewed_by=?,reviewed_at=? WHERE id=? AND room_id=? AND version=?")
+      .run(input.decision,note,auth.memberId,reviewedAt,artifactId,auth.roomId,input.expectedVersion);
+    if(Number(changed.changes)!==1)throw new Error("STALE_VERSION");
+    db().prepare(`INSERT INTO artifact_review_commands(artifact_id,actor_member_id,command_id,fingerprint,result_status,result_version,review_note,reviewed_at)
+      VALUES(?,?,?,?,?,?,?,?)`).run(artifactId,auth.memberId,commandId,fingerprint,input.decision,resultVersion,note,reviewedAt);
+    auditEvent(auth,{capability:"artifact.review",targetType:"artifact",targetId:artifactId,action:"artifact.reviewed",before:{reviewStatus:asString(artifact.status),version:currentVersion},after:{reviewStatus:input.decision,approved:input.decision==="approved",version:resultVersion},requestId:commandRequestId("artifact-review",commandId,artifactId,auth.memberId),createdAt:reviewedAt});
     db().exec("COMMIT");
+    return {id:artifactId,status:input.decision,approved:input.decision==="approved",reviewNote:note,reviewedAt,version:resultVersion,replayed:false};
   } catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
-  return {id:artifactId,status:decision,approved:decision==="approved",reviewNote:note||null,reviewedAt};
 }
 
 export function snapshot(auth: RoomAuth) {

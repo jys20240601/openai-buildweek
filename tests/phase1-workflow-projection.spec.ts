@@ -216,7 +216,7 @@ test("the exact actor, dependency, artifact, reason, terminal, and version gates
     expect(unreviewed.status()).toBe(409);
     expect((await unreviewed.json()).errorCode).toBe("TASK_GATE_BLOCKED");
     expect(await fixture.host.post(`/api/rooms/${fixture.code}/artifacts/${artifactId}/review`, {
-      headers: headers(fixture.hostToken), data: { decision: "approved", note: "artifact accepted" },
+      headers: headers(fixture.hostToken), data: { decision: "approved", note: "artifact accepted", expectedVersion: 1, commandId: `approve-${artifactId}` },
     })).toBeOK();
     const approved = await transition(fixture, fixture.host, fixture.hostToken, task.id, "approved", 3, "approve");
     expect(approved.status()).toBe(200);
@@ -251,7 +251,7 @@ test("dependency approval unlocks start and simultaneous expected-version comman
     const prerequisiteArtifact = await submitArtifact(fixture, prerequisite.id, "prerequisite-artifact");
     expect(await transition(fixture, fixture.owner, fixture.ownerToken, prerequisite.id, "submitted", 2, "prerequisite-submit")).toBeOK();
     expect(await fixture.host.post(`/api/rooms/${fixture.code}/artifacts/${prerequisiteArtifact}/review`, {
-      headers: headers(fixture.hostToken), data: { decision: "approved" },
+      headers: headers(fixture.hostToken), data: { decision: "approved", expectedVersion: 1, commandId: `approve-${prerequisiteArtifact}` },
     })).toBeOK();
     expect(await transition(fixture, fixture.host, fixture.hostToken, prerequisite.id, "approved", 3, "prerequisite-approve")).toBeOK();
     const unlocked = await transition(fixture, fixture.owner, fixture.ownerToken, dependent.id, "in_progress", 1, "unlocked-start");
