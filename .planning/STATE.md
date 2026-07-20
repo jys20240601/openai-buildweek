@@ -5,15 +5,15 @@ milestone_name: milestone
 current_phase: 2
 current_phase_name: Durable Event, Replay, and Trigger Engine
 status: executing
-stopped_at: Completed 02-08-PLAN.md
-last_updated: "2026-07-20T16:02:51.140Z"
+stopped_at: Completed 02-09-PLAN.md
+last_updated: "2026-07-20T16:34:09.696Z"
 last_activity: 2026-07-21
-last_activity_desc: Fenced run claims and lost-response authority rekey completed
+last_activity_desc: Ten-state fenced run lifecycle and REST/MCP parity completed
 progress:
   total_phases: 6
   completed_phases: 1
   total_plans: 18
-  completed_plans: 14
+  completed_plans: 15
 ---
 
 # Project State
@@ -28,11 +28,11 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 ## Current Position
 
 Phase: 2 — Durable Event, Replay, and Trigger Engine
-Plan: 8 of 12 complete
-Status: Executing — ready for Plan 09
-Last activity: 2026-07-21 — Fenced run claims and lost-response authority rekey completed
+Plan: 9 of 12 complete
+Status: Executing — ready for Plan 10
+Last activity: 2026-07-21 — Ten-state fenced run lifecycle and REST/MCP parity completed
 
-Progress: [████████░░] 78%
+Progress: [████████░░] 83%
 
 ## Performance Metrics
 
@@ -73,6 +73,7 @@ Progress: [████████░░] 78%
 | Phase 2 P6 | 18min | 3 tasks | 9 files |
 | Phase 2 P7 | 35min | 3 tasks | 9 files |
 | Phase 02 P08 | 16min | 3 tasks | 9 files |
+| Phase 02 P09 | 27min | 3 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -106,6 +107,8 @@ Recent decisions affecting current work:
 - [Phase 02]: Run claims atomically bind one wakeup to one fenced, hash-only authority while different members retain independent work leases.
 - [Phase 02]: Claim and rekey retries persist only secret-free receipts; a new recovery command rotates authority without creating another run.
 - [Phase 02]: Server time exclusively decides lease validity, and equality at `lease_expires_at` is expired.
+- [Phase 02]: Terminal run transitions revoke active authority and advance the fence while exact receipt replay remains available. — This preserves retry safety without allowing stale connectors to regain command authority.
+- [Phase 02]: REST completion and MCP done transitions share the same transition fingerprint and receipt identity. — Both transports must expose one idempotency contract.
 
 ### Pending Todos
 
@@ -129,6 +132,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-20T16:02:51.127Z
-Stopped at: Completed 02-08-PLAN.md
+Last session: 2026-07-20T16:34:09.684Z
+Stopped at: Completed 02-09-PLAN.md
 Resume file: None
