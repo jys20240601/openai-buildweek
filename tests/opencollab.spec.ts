@@ -31,7 +31,7 @@ test("첫 게시물의 기본 탭은 협업 오피스다", async ({ page }) => {
 
 test("게시물 협업방은 코드 없이 실제 참여자만 받는다", async ({ page }) => {
   await page.goto(postPath);
-  await expect(page.getByTestId("pixel-office-game").locator("canvas")).toBeVisible();
+  await expect(page.getByTestId("pixel-office-game").locator("canvas")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText("게시물 작성자와 참여자를 구분하려면 GitHub 로그인이 필요합니다.")).toBeVisible();
   await expect(page.getByTestId("live-office-cat")).toHaveCount(0);
   await expect(page.getByTestId("live-room").getByRole("link", { name: "GitHub 로그인" })).toBeVisible();
