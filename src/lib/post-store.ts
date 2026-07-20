@@ -1,35 +1,13 @@
 import { randomBytes,randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { dirname,resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { POST_CATEGORIES,POST_DIFFICULTIES,type Post,type PostCategory,type PostDifficulty } from "@/lib/data";
+import { database } from "@/lib/db";
 
 type Value=string|number|bigint|Uint8Array|null;type Row=Record<string,Value>;
 export type PostOwner={id:string;login:string;displayName:string};
 export type DraftInput={title:string;goal:string;currentResult:string;stuckPoint:string;neededHelp:string;doneWhen:string;license?:string;category?:PostCategory;difficulty?:PostDifficulty};
-let database:DatabaseSync|undefined;
 const str=(value:Value|undefined)=>value==null?"":String(value);
 
-function db(){
-  if(database)return database;
-  const path=resolve(/*turbopackIgnore: true*/process.env.OPENCOLLAB_DB_PATH||".data/opencollab.sqlite");mkdirSync(dirname(path),{recursive:true});database=new DatabaseSync(path);
-  database.exec(`PRAGMA foreign_keys=ON;PRAGMA journal_mode=WAL;PRAGMA busy_timeout=5000;
-    CREATE TABLE IF NOT EXISTS community_posts(
-      id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,owner_user_id TEXT NOT NULL,owner_login TEXT NOT NULL,owner_name TEXT NOT NULL,
-      title TEXT NOT NULL,summary TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'open',stars INTEGER NOT NULL DEFAULT 0,
-      roles_json TEXT NOT NULL,license TEXT NOT NULL,outline_json TEXT NOT NULL,created_at TEXT NOT NULL,
-      category TEXT NOT NULL DEFAULT '소프트웨어 개발',difficulty TEXT NOT NULL DEFAULT '어려움');
-    CREATE INDEX IF NOT EXISTS idx_community_posts_created ON community_posts(created_at DESC);
-    CREATE TABLE IF NOT EXISTS post_drafts(
-      id TEXT PRIMARY KEY,owner_user_id TEXT NOT NULL,title TEXT NOT NULL,goal TEXT NOT NULL,current_result TEXT NOT NULL,
-      stuck_point TEXT NOT NULL,needed_help TEXT NOT NULL,done_when TEXT NOT NULL,license TEXT NOT NULL,
-      created_at TEXT NOT NULL,expires_at TEXT NOT NULL);
-    CREATE INDEX IF NOT EXISTS idx_post_drafts_owner ON post_drafts(owner_user_id,created_at DESC);`);
-  const columns=new Set((database.prepare("PRAGMA table_info(community_posts)").all() as Row[]).map(row=>str(row.name)));
-  if(!columns.has("category"))database.exec("ALTER TABLE community_posts ADD COLUMN category TEXT NOT NULL DEFAULT '소프트웨어 개발'");
-  if(!columns.has("difficulty"))database.exec("ALTER TABLE community_posts ADD COLUMN difficulty TEXT NOT NULL DEFAULT '어려움'");
-  return database;
-}
+const db=database;
 
 const parse=<T>(value:Value|undefined,fallback:T):T=>{try{return JSON.parse(str(value)) as T;}catch{return fallback;}};
 function view(row:Row):Post{return{slug:str(row.slug),title:str(row.title),summary:str(row.summary),status:str(row.status) as Post["status"],stars:Number(row.stars),roles:parse(row.roles_json,["AI 협업"]),category:(POST_CATEGORIES.includes(str(row.category) as PostCategory)?str(row.category):"소프트웨어 개발") as PostCategory,difficulty:(POST_DIFFICULTIES.includes(str(row.difficulty) as PostDifficulty)?str(row.difficulty):"어려움") as PostDifficulty,license:str(row.license),outline:parse(row.outline_json,[]),ownerId:str(row.owner_user_id),ownerLogin:str(row.owner_login),ownerName:str(row.owner_name),createdAt:str(row.created_at)};}

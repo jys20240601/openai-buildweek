@@ -1,7 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { database } from "@/lib/db";
 
 type Value = string | number | bigint | Uint8Array | null;
 type Row = Record<string, Value>;
@@ -15,33 +13,11 @@ const SESSION_SECONDS = 7 * 24 * 60 * 60;
 const OAUTH_SECONDS = 10 * 60;
 const START_LIMIT = 10;
 
-let database: DatabaseSync | undefined;
 const tokenHash = (value: string) => createHash("sha256").update(value).digest("hex");
 const nowIso = () => new Date().toISOString();
 const asString = (value: Value | undefined) => value == null ? "" : String(value);
 
-function db() {
-  if (database) return database;
-  const path = resolve(/*turbopackIgnore: true*/ process.env.OPENCOLLAB_DB_PATH || ".data/opencollab.sqlite");
-  mkdirSync(dirname(path), { recursive: true });
-  database = new DatabaseSync(path);
-  database.exec(`
-    PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
-    CREATE TABLE IF NOT EXISTS users(
-      id TEXT PRIMARY KEY,github_id TEXT NOT NULL UNIQUE,login TEXT NOT NULL,display_name TEXT NOT NULL,
-      avatar_url TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS auth_sessions(
-      id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      token_hash TEXT NOT NULL UNIQUE,expires_at TEXT NOT NULL,created_at TEXT NOT NULL);
-    CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
-    CREATE INDEX IF NOT EXISTS idx_auth_sessions_expiry ON auth_sessions(expires_at);
-    CREATE TABLE IF NOT EXISTS user_agent_tokens(
-      id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      token_hash TEXT NOT NULL UNIQUE,expires_at TEXT NOT NULL,created_at TEXT NOT NULL,last_used_at TEXT);
-    CREATE INDEX IF NOT EXISTS idx_user_agent_tokens_user ON user_agent_tokens(user_id,created_at DESC);
-  `);
-  return database;
-}
+const db = database;
 
 function userView(row: Row): AuthUser {
   return {

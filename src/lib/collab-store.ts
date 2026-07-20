@@ -1,11 +1,12 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, resolve, sep } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { basename, resolve, sep } from "node:path";
+import { authorizeAction, type CollabPrincipal } from "@/lib/collab-policy";
+import { database } from "@/lib/db";
 
 type Value = string | number | bigint | Uint8Array | null;
 type Row = Record<string, Value>;
-export type RoomAuth = { memberId: string; roomId: string; code: string; displayName: string; role: "host" | "member" };
+export type RoomAuth = CollabPrincipal;
 export type ArtifactInput = { taskId?: string; fileName: string; mediaType: string; content: Buffer; idempotencyKey: string };
 export const AGENT_STATES = ["idle", "working", "researching", "meeting", "error", "done"] as const;
 export type AgentState = typeof AGENT_STATES[number];
@@ -20,7 +21,6 @@ export function decodeBase64Artifact(value: string) {
   return Buffer.from(padded, "base64");
 }
 
-let database: DatabaseSync | undefined;
 const isoNow = () => new Date().toISOString();
 const tokenHash = (value: string) => createHash("sha256").update(value).digest("hex");
 const newToken = () => `oc_${randomBytes(32).toString("base64url")}`;
@@ -28,62 +28,8 @@ const newAgentToken = () => `oca_${randomBytes(32).toString("base64url")}`;
 const newAgentLaunch = () => `ocl_${randomBytes(32).toString("base64url")}`;
 const asString = (value: Value | undefined) => value == null ? "" : String(value);
 
-function db() {
-  if (database) return database;
-  const path = resolve(/*turbopackIgnore: true*/ process.env.OPENCOLLAB_DB_PATH || ".data/opencollab.sqlite");
-  mkdirSync(dirname(path), { recursive: true });
-  // ponytail: DatabaseSync fits the <50-seat LAN MVP; switch to async Postgres before public scale.
-  database = new DatabaseSync(path);
-  database.exec(`
-    PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
-    CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY,code TEXT NOT NULL UNIQUE,title TEXT NOT NULL,post_slug TEXT,owner_user_id TEXT,created_at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS members(
-      id TEXT PRIMARY KEY,room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,user_id TEXT,display_name TEXT NOT NULL,
-      role TEXT NOT NULL CHECK(role IN('host','member')),token_hash TEXT NOT NULL UNIQUE,agent_label TEXT,
-      membership_status TEXT NOT NULL DEFAULT 'approved' CHECK(membership_status IN('pending','approved','rejected')),
-      last_seen_at TEXT NOT NULL,created_at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS tasks(
-      id TEXT PRIMARY KEY,room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-      assigned_member_id TEXT NOT NULL REFERENCES members(id),created_by TEXT NOT NULL REFERENCES members(id),
-      title TEXT NOT NULL,body TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'assigned'
-        CHECK(status IN('assigned','pending_review','approved','rejected')),created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS messages(
-      id TEXT PRIMARY KEY,room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-      member_id TEXT NOT NULL REFERENCES members(id),body TEXT NOT NULL,created_at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS artifacts(
-      id TEXT PRIMARY KEY,room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,task_id TEXT REFERENCES tasks(id),
-      member_id TEXT NOT NULL REFERENCES members(id),original_name TEXT NOT NULL,stored_name TEXT NOT NULL,
-      media_type TEXT NOT NULL,byte_size INTEGER NOT NULL,sha256 TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending_review'
-        CHECK(status IN('pending_review','approved','rejected')),idempotency_key TEXT NOT NULL,
-      review_note TEXT,reviewed_by TEXT REFERENCES members(id),reviewed_at TEXT,created_at TEXT NOT NULL,
-      UNIQUE(member_id,idempotency_key));
-    CREATE TABLE IF NOT EXISTS room_agent_tokens(
-      token_hash TEXT PRIMARY KEY,member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
-      expires_at TEXT NOT NULL,created_at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS room_agent_launches(
-      code_hash TEXT PRIMARY KEY,member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
-      expires_at TEXT NOT NULL,consumed_at TEXT,created_at TEXT NOT NULL);
-    CREATE INDEX IF NOT EXISTS idx_members_room ON members(room_id);
-    CREATE INDEX IF NOT EXISTS idx_tasks_room ON tasks(room_id);
-    CREATE INDEX IF NOT EXISTS idx_messages_room ON messages(room_id,created_at);
-    CREATE INDEX IF NOT EXISTS idx_artifacts_room ON artifacts(room_id,created_at);
-    CREATE INDEX IF NOT EXISTS idx_room_agent_tokens_member ON room_agent_tokens(member_id,expires_at);
-    CREATE INDEX IF NOT EXISTS idx_room_agent_launches_member ON room_agent_launches(member_id,expires_at);
-  `);
-  const roomColumns = new Set((database.prepare("PRAGMA table_info(rooms)").all() as Row[]).map((column) => asString(column.name)));
-  if (!roomColumns.has("post_slug")) database.exec("ALTER TABLE rooms ADD COLUMN post_slug TEXT");
-  if (!roomColumns.has("owner_user_id")) database.exec("ALTER TABLE rooms ADD COLUMN owner_user_id TEXT");
-  database.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_rooms_post_slug ON rooms(post_slug) WHERE post_slug IS NOT NULL");
-  const memberColumns = new Set((database.prepare("PRAGMA table_info(members)").all() as Row[]).map((column) => asString(column.name)));
-  if (!memberColumns.has("membership_status")) database.exec("ALTER TABLE members ADD COLUMN membership_status TEXT NOT NULL DEFAULT 'approved' CHECK(membership_status IN('pending','approved','rejected'))");
-  if (!memberColumns.has("user_id")) database.exec("ALTER TABLE members ADD COLUMN user_id TEXT");
-  database.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_members_room_user ON members(room_id,user_id) WHERE user_id IS NOT NULL");
-  if (!memberColumns.has("agent_state")) database.exec("ALTER TABLE members ADD COLUMN agent_state TEXT NOT NULL DEFAULT 'idle'");
-  if (!memberColumns.has("agent_detail")) database.exec("ALTER TABLE members ADD COLUMN agent_detail TEXT");
-  if (!memberColumns.has("position_x")) database.exec("ALTER TABLE members ADD COLUMN position_x REAL");
-  if (!memberColumns.has("position_y")) database.exec("ALTER TABLE members ADD COLUMN position_y REAL");
-  return database;
-}
+// ponytail: DatabaseSync fits the <50-seat LAN MVP; switch to async Postgres before public scale.
+const db = database;
 
 function roomCode() {
   for (let tries = 0; tries < 12; tries++) {
@@ -171,7 +117,7 @@ export function joinPostRoom(postSlug: string, title: string, user: { id:string;
         .run(member.id,room.id,user.id,user.displayName,role,tokenHash(token),agentLabel||null,status,createdAt,createdAt);
     }
     db().exec("COMMIT");
-    const auth = { memberId:asString(member.id),roomId:asString(room.id),code:asString(room.code),displayName:user.displayName,role };
+    const auth: RoomAuth = { memberId:asString(member.id),roomId:asString(room.id),code:asString(room.code),displayName:user.displayName,role,membershipStatus:"approved",credentialClass:"room-browser" };
     return { status, room: status === "approved" ? snapshot(auth) : { id:asString(room.id),code:asString(room.code),title:asString(room.title) }, member:{ id:asString(member.id),displayName:user.displayName,role,agentLabel:agentLabel || null }, token };
   } catch (error) { try { db().exec("ROLLBACK"); } catch {} throw error; }
 }
@@ -183,16 +129,23 @@ export function postMembershipStatus(postSlug: string, token: string) {
   if (!member) return undefined;
   const status = asString(member.membership_status);
   if (status !== "approved") return { status, requestId:asString(member.id) };
-  const auth: RoomAuth = { memberId:asString(member.id),roomId:asString(member.room_id),code:asString(member.code),displayName:asString(member.display_name),role:asString(member.role) as RoomAuth["role"] };
+  const auth: RoomAuth = { memberId:asString(member.id),roomId:asString(member.room_id),code:asString(member.code),displayName:asString(member.display_name),role:asString(member.role) as RoomAuth["role"],membershipStatus:"approved",credentialClass:"room-browser" };
   return { status, room:snapshot(auth) };
 }
 
 export function reviewMembership(auth: RoomAuth, memberId: string, decision: "approved"|"rejected") {
-  if (auth.role !== "host") throw new Error("FORBIDDEN");
-  const member = db().prepare("SELECT id FROM members WHERE id=? AND room_id=? AND role='member' AND membership_status='pending'").get(memberId,auth.roomId);
-  if (!member) return undefined;
-  db().prepare("UPDATE members SET membership_status=?,last_seen_at=? WHERE id=?").run(decision,isoNow(),memberId);
-  return { id:memberId,status:decision };
+  authorizeAction(auth,"membership.review");
+  db().exec("BEGIN IMMEDIATE");
+  try {
+    const member = db().prepare("SELECT id,membership_status FROM members WHERE id=? AND room_id=? AND role='member'").get(memberId,auth.roomId) as Row|undefined;
+    if (!member) { db().exec("ROLLBACK"); return undefined; }
+    const current=asString(member.membership_status);
+    if(current===decision){db().exec("COMMIT");return {id:memberId,status:decision,replayed:true};}
+    if(current!=="pending")throw new Error("CONFLICT");
+    db().prepare("UPDATE members SET membership_status=?,last_seen_at=? WHERE id=? AND membership_status='pending'").run(decision,isoNow(),memberId);
+    db().exec("COMMIT");
+    return { id:memberId,status:decision,replayed:false };
+  } catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
 export function authenticate(request: Request, expectedCode?: string): RoomAuth | undefined {
@@ -200,13 +153,14 @@ export function authenticate(request: Request, expectedCode?: string): RoomAuth 
   if (!header.startsWith("Bearer ")) return undefined;
   const token = header.slice(7).trim();
   if (!token || token.length > 200) return undefined;
+  let credentialClass:RoomAuth["credentialClass"]="room-browser";
   let member = db().prepare(`SELECT m.id AS member_id,m.room_id,m.display_name,m.role,r.code
     FROM members m JOIN rooms r ON r.id=m.room_id WHERE m.token_hash=? AND m.membership_status='approved'`).get(tokenHash(token)) as Row | undefined;
-  if(!member)member=db().prepare(`SELECT m.id AS member_id,m.room_id,m.display_name,m.role,r.code
+  if(!member){credentialClass="room-agent";member=db().prepare(`SELECT m.id AS member_id,m.room_id,m.display_name,m.role,r.code
     FROM room_agent_tokens a JOIN members m ON m.id=a.member_id JOIN rooms r ON r.id=m.room_id
-    WHERE a.token_hash=? AND a.expires_at>? AND m.membership_status='approved'`).get(tokenHash(token),isoNow()) as Row|undefined;
+    WHERE a.token_hash=? AND a.expires_at>? AND m.membership_status='approved'`).get(tokenHash(token),isoNow()) as Row|undefined;}
   if (!member || (expectedCode && member.code !== expectedCode)) return undefined;
-  return { memberId: asString(member.member_id),roomId: asString(member.room_id),code:asString(member.code),displayName:asString(member.display_name),role:asString(member.role) as RoomAuth["role"] };
+  return { memberId:asString(member.member_id),roomId:asString(member.room_id),code:asString(member.code),displayName:asString(member.display_name),role:asString(member.role) as RoomAuth["role"],membershipStatus:"approved",credentialClass };
 }
 
 export function issueRoomAgentToken(auth:RoomAuth){
@@ -266,8 +220,8 @@ export function listTasks(auth: RoomAuth) {
 }
 
 export function createTask(auth: RoomAuth, input: { assignedMemberId: string; title: string; body: string }) {
-  if (auth.role !== "host") throw new Error("FORBIDDEN");
-  if (!db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=?").get(input.assignedMemberId,auth.roomId)) throw new Error("INVALID_MEMBER");
+  authorizeAction(auth,"task.create");
+  if (!db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND membership_status='approved'").get(input.assignedMemberId,auth.roomId)) throw new Error("FORBIDDEN");
   const task = { id: randomUUID(), ...input, createdAt: isoNow(), status: "assigned" };
   db().prepare("INSERT INTO tasks(id,room_id,assigned_member_id,created_by,title,body,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)")
     .run(task.id,auth.roomId,task.assignedMemberId,auth.memberId,task.title,task.body,task.status,task.createdAt,task.createdAt);
@@ -392,6 +346,7 @@ export function reviewArtifact(auth: RoomAuth, artifactId: string, decision: "ap
 }
 
 export function snapshot(auth: RoomAuth) {
+  authorizeAction(auth,"room.read");
   const room=db().prepare("SELECT * FROM rooms WHERE id=?").get(auth.roomId) as Row;
   const host=db().prepare("SELECT id,display_name FROM members WHERE room_id=? AND role='host' AND membership_status='approved' LIMIT 1").get(auth.roomId) as Row;
   return {

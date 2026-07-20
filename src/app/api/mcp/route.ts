@@ -8,7 +8,7 @@ import { publicOrigin } from "@/lib/auth-store";
 import { createPostDraft,findCommunityPost,listCommunityPosts } from "@/lib/post-store";
 
 const result=(data:Record<string,unknown>)=>({content:[{type:"text" as const,text:JSON.stringify(data)}],structuredContent:data});
-const failure=(text:string)=>({content:[{type:"text" as const,text}],isError:true});
+const failure=(text:string,errorCode?:string)=>{const data=errorCode?{error:text,errorCode}:undefined;return{content:[{type:"text" as const,text:data?JSON.stringify(data):text}],structuredContent:data,isError:true};};
 const READ={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
 const WRITE={readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false};
 const encodingDamaged=(input:Record<string,unknown>)=>{const text=Object.values(input).filter(value=>typeof value==="string").join(" "),marks=(text.match(/\?/g)||[]).length;return marks>=6&&marks/text.length>.12;};
@@ -38,7 +38,7 @@ function createServer(context:McpRequestContext){
   server.registerTool("send_room_message",{description:"Send a message to the authenticated room.",inputSchema:z.object({body:z.string().trim().min(1).max(4000)}),annotations:WRITE},({body})=>auth?result({message:createMessage(auth,body)}):failure("Bearer token required"));
   server.registerTool("create_room_task",{description:"Host: assign a command/task to one room member.",inputSchema:z.object({assignedMemberId:z.string().uuid(),title:z.string().trim().min(1).max(160),body:z.string().trim().min(1).max(4000)}),annotations:WRITE},input=>{
     if(!auth)return failure("Bearer token required");
-    try{return result({task:createTask(auth,input)});}catch{return failure("Task creation rejected");}
+    try{return result({task:createTask(auth,input)});}catch(error){const code=error instanceof Error&&error.message==="FORBIDDEN"?"FORBIDDEN":"REQUEST_FAILED";return failure("Task creation rejected",code);}
   });
   server.registerTool("list_room_artifacts",{description:"List room artifact metadata visible to this member.",inputSchema:z.object({}),annotations:READ},()=>auth?result({artifacts:listArtifacts(auth).map(item=>({...item,downloadUrl:`/api/rooms/${auth.code}/artifacts/${item.id}/download`}))}):failure("Bearer token required"));
   server.registerTool("read_room_artifact",{description:"Read an authorized room artifact; text is UTF-8 and images are base64.",inputSchema:z.object({artifactId:z.string().uuid()}),annotations:READ},({artifactId})=>{
@@ -65,7 +65,7 @@ function createServer(context:McpRequestContext){
 
 const mcp=createMcpHandler(createServer);
 const handle=(request:Request)=>request.headers.has("authorization")&&!authenticate(request)&&!currentAgentUser(request)
-  ?Promise.resolve(Response.json({error:"Unauthorized"},{status:401,headers:{"WWW-Authenticate":"Bearer"}}))
+  ?Promise.resolve(Response.json({error:"Unauthorized",errorCode:"UNAUTHORIZED"},{status:401,headers:{"WWW-Authenticate":"Bearer"}}))
   :mcp.fetch(request);
 export const runtime="nodejs";
 export {handle as GET,handle as POST,handle as DELETE};

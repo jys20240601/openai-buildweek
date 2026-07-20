@@ -1,6 +1,8 @@
 import { authenticate,decodeBase64Artifact,MAX_ARTIFACT_BYTES,type RoomAuth } from "@/lib/collab-store";
+import { authorizeAction,type CollabAction } from "@/lib/collab-policy";
 
-export const fail=(error:string,status:number)=>Response.json({error},{status});
+const codeForStatus=(status:number)=>status===400?"INVALID_INPUT":status===401?"UNAUTHORIZED":status===403?"FORBIDDEN":status===404?"NOT_FOUND":status===409?"CONFLICT":status===413?"PAYLOAD_TOO_LARGE":"REQUEST_FAILED";
+export const fail=(error:string,status:number,errorCode=codeForStatus(status))=>Response.json({error,errorCode},{status});
 export async function body(request:Request,max=16*1024){
   const declared=Number(request.headers.get("content-length")||0);
   if(declared>max) throw new Error("PAYLOAD_TOO_LARGE");
@@ -17,11 +19,12 @@ export function text(input:Record<string,unknown>,key:string,max:number,required
   if(typeof value!=="string"||(required&&!value.trim())||value.length>max)throw new Error("INVALID_INPUT");
   return value.trim();
 }
-export function authorize(request:Request,code:string):RoomAuth|Response{
+export function authorize(request:Request,code:string,action:CollabAction="room.read"):RoomAuth|Response{
   const normalized=code.toUpperCase();
   if(!/^[A-Z0-9]{6}$/.test(normalized))return fail("Room not found",404);
   const auth=authenticate(request,normalized);
-  return auth||fail("Unauthorized",401);
+  if(!auth)return fail("Unauthorized",401);
+  try{return authorizeAction(auth,action);}catch{return fail("Forbidden",403);}
 }
 export function decodeContent(input:Record<string,unknown>){
   const encoding=text(input,"encoding",10);
@@ -42,6 +45,7 @@ export function caught(error:unknown){
   if(message==="PAYLOAD_TOO_LARGE")return fail("Payload too large",413);
   if(message==="FORBIDDEN"||message==="FORBIDDEN_TASK")return fail("Forbidden",403);
   if(message==="IDEMPOTENCY_CONFLICT")return fail("Idempotency key reused with different content",409);
+  if(message==="CONFLICT")return fail("Conflicting decision",409);
   if(["INVALID_INPUT","INVALID_JSON","INVALID_MEMBER","INVALID_FILENAME","INVALID_PATH","INVALID_ARTIFACT"].includes(message))return fail("Invalid input",400);
   return fail("Request failed",500);
 }

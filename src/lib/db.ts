@@ -1,0 +1,131 @@
+import { mkdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+type Value = string | number | bigint | Uint8Array | null;
+type Row = Record<string, Value>;
+type Migration = { version: number; name: string; up: (database: DatabaseSync) => void };
+
+let opened: { path: string; database: DatabaseSync } | undefined;
+
+function columns(database: DatabaseSync, table: string) {
+  return new Set((database.prepare(`PRAGMA table_info(${table})`).all() as Row[]).map((row) => String(row.name)));
+}
+
+function addColumn(database: DatabaseSync, table: string, name: string, definition: string) {
+  if (!columns(database, table).has(name)) database.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+}
+
+const migrations: Migration[] = [
+  {
+    version: 1,
+    name: "centralize-legacy-schema",
+    up(database) {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS users(
+          id TEXT PRIMARY KEY,github_id TEXT NOT NULL UNIQUE,login TEXT NOT NULL,display_name TEXT NOT NULL,
+          avatar_url TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS auth_sessions(
+          id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          token_hash TEXT NOT NULL UNIQUE,expires_at TEXT NOT NULL,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS user_agent_tokens(
+          id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          token_hash TEXT NOT NULL UNIQUE,expires_at TEXT NOT NULL,created_at TEXT NOT NULL,last_used_at TEXT);
+        CREATE TABLE IF NOT EXISTS community_posts(
+          id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,owner_user_id TEXT NOT NULL,owner_login TEXT NOT NULL,owner_name TEXT NOT NULL,
+          title TEXT NOT NULL,summary TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'open',stars INTEGER NOT NULL DEFAULT 0,
+          roles_json TEXT NOT NULL,license TEXT NOT NULL,outline_json TEXT NOT NULL,created_at TEXT NOT NULL,
+          category TEXT NOT NULL DEFAULT '소프트웨어 개발',difficulty TEXT NOT NULL DEFAULT '보통');
+        CREATE TABLE IF NOT EXISTS post_drafts(
+          id TEXT PRIMARY KEY,owner_user_id TEXT NOT NULL,title TEXT NOT NULL,goal TEXT NOT NULL,current_result TEXT NOT NULL,
+          stuck_point TEXT NOT NULL,needed_help TEXT NOT NULL,done_when TEXT NOT NULL,license TEXT NOT NULL,
+          created_at TEXT NOT NULL,expires_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS rooms(
+          id TEXT PRIMARY KEY,code TEXT NOT NULL UNIQUE,title TEXT NOT NULL,post_slug TEXT,owner_user_id TEXT,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS members(
+          id TEXT PRIMARY KEY,room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,user_id TEXT,display_name TEXT NOT NULL,
+          role TEXT NOT NULL CHECK(role IN('host','member')),token_hash TEXT NOT NULL UNIQUE,agent_label TEXT,
+          membership_status TEXT NOT NULL DEFAULT 'approved' CHECK(membership_status IN('pending','approved','rejected')),
+          last_seen_at TEXT NOT NULL,created_at TEXT NOT NULL,agent_state TEXT NOT NULL DEFAULT 'idle',agent_detail TEXT,
+          position_x REAL,position_y REAL);
+        CREATE TABLE IF NOT EXISTS tasks(
+          id TEXT PRIMARY KEY,room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+          assigned_member_id TEXT NOT NULL REFERENCES members(id),created_by TEXT NOT NULL REFERENCES members(id),
+          title TEXT NOT NULL,body TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'assigned'
+            CHECK(status IN('assigned','pending_review','approved','rejected')),created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS messages(
+          id TEXT PRIMARY KEY,room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+          member_id TEXT NOT NULL REFERENCES members(id),body TEXT NOT NULL,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS artifacts(
+          id TEXT PRIMARY KEY,room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,task_id TEXT REFERENCES tasks(id),
+          member_id TEXT NOT NULL REFERENCES members(id),original_name TEXT NOT NULL,stored_name TEXT NOT NULL,
+          media_type TEXT NOT NULL,byte_size INTEGER NOT NULL,sha256 TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending_review'
+            CHECK(status IN('pending_review','approved','rejected')),idempotency_key TEXT NOT NULL,
+          review_note TEXT,reviewed_by TEXT REFERENCES members(id),reviewed_at TEXT,created_at TEXT NOT NULL,
+          UNIQUE(member_id,idempotency_key));
+        CREATE TABLE IF NOT EXISTS room_agent_tokens(
+          token_hash TEXT PRIMARY KEY,member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+          expires_at TEXT NOT NULL,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS room_agent_launches(
+          code_hash TEXT PRIMARY KEY,member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+          expires_at TEXT NOT NULL,consumed_at TEXT,created_at TEXT NOT NULL);
+      `);
+      addColumn(database, "community_posts", "category", "TEXT NOT NULL DEFAULT '소프트웨어 개발'");
+      addColumn(database, "community_posts", "difficulty", "TEXT NOT NULL DEFAULT '보통'");
+      addColumn(database, "rooms", "post_slug", "TEXT");
+      addColumn(database, "rooms", "owner_user_id", "TEXT");
+      addColumn(database, "members", "user_id", "TEXT");
+      addColumn(database, "members", "membership_status", "TEXT NOT NULL DEFAULT 'approved' CHECK(membership_status IN('pending','approved','rejected'))");
+      addColumn(database, "members", "agent_state", "TEXT NOT NULL DEFAULT 'idle'");
+      addColumn(database, "members", "agent_detail", "TEXT");
+      addColumn(database, "members", "position_x", "REAL");
+      addColumn(database, "members", "position_y", "REAL");
+      database.exec(`
+        CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
+        CREATE INDEX IF NOT EXISTS idx_auth_sessions_expiry ON auth_sessions(expires_at);
+        CREATE INDEX IF NOT EXISTS idx_user_agent_tokens_user ON user_agent_tokens(user_id,created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_community_posts_created ON community_posts(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_post_drafts_owner ON post_drafts(owner_user_id,created_at DESC);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_rooms_post_slug ON rooms(post_slug) WHERE post_slug IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_members_room ON members(room_id);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_members_room_user ON members(room_id,user_id) WHERE user_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_tasks_room ON tasks(room_id);
+        CREATE INDEX IF NOT EXISTS idx_messages_room ON messages(room_id,created_at);
+        CREATE INDEX IF NOT EXISTS idx_artifacts_room ON artifacts(room_id,created_at);
+        CREATE INDEX IF NOT EXISTS idx_room_agent_tokens_member ON room_agent_tokens(member_id,expires_at);
+        CREATE INDEX IF NOT EXISTS idx_room_agent_launches_member ON room_agent_launches(member_id,expires_at);
+      `);
+    },
+  },
+];
+
+export function migrateDatabase(database: DatabaseSync) {
+  database.exec(`CREATE TABLE IF NOT EXISTS schema_migrations(
+    version INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at TEXT NOT NULL)`);
+  const applied = new Set((database.prepare("SELECT version FROM schema_migrations").all() as Row[]).map((row) => Number(row.version)));
+  for (const migration of migrations) {
+    if (applied.has(migration.version)) continue;
+    database.exec("BEGIN IMMEDIATE");
+    try {
+      migration.up(database);
+      database.prepare("INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)")
+        .run(migration.version, migration.name, new Date().toISOString());
+      database.exec("COMMIT");
+    } catch (error) {
+      try { database.exec("ROLLBACK"); } catch {}
+      throw error;
+    }
+  }
+}
+
+export function database() {
+  const path = resolve(/*turbopackIgnore: true*/ process.env.OPENCOLLAB_DB_PATH || ".data/opencollab.sqlite");
+  if (opened?.path === path) return opened.database;
+  if (opened) opened.database.close();
+  mkdirSync(dirname(path), { recursive: true });
+  const connection = new DatabaseSync(path);
+  connection.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000");
+  migrateDatabase(connection);
+  opened = { path, database: connection };
+  return connection;
+}
