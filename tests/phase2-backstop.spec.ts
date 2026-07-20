@@ -575,6 +575,25 @@ test("EVNT-06 T2-BCK-07 replaying a terminal command with the revoked run token 
   }finally{await room.api.dispose();}
 });
 
+test("EVNT-02 T2-BCK-08 rejecting an artifact from a removed member commits with no wakeup instead of failing",async()=>{
+  const room=await makeRoom("removedreview"),participant=await addMember(room,"removedauthor");
+  try{
+    const submitted=await participant.api.post(`/api/rooms/${room.code}/artifacts`,{headers:auth(participant.token),data:{fileName:"removed.md",mediaType:"text/markdown",encoding:"utf8",content:"proof",idempotencyKey:"removed-author-artifact"}});
+    expect(submitted.status()).toBe(201);
+    const artifactId=String((await submitted.json()).artifact.id);
+    expect(await room.api.delete(`/api/rooms/${room.code}/members/${participant.memberId}`,{headers:auth(room.token),data:{commandId:"removed-author-remove"}})).toBeOK();
+    const before=roomCounts(room.code);
+    const rejected=await room.api.post(`/api/rooms/${room.code}/artifacts/${artifactId}/review`,{headers:auth(room.token),data:{decision:"rejected",expectedVersion:1,commandId:"removed-author-reject"}});
+    expect(rejected).toBeOK();
+    expect((await rejected.json()).artifact).toMatchObject({status:"rejected",approved:false});
+    const after=roomCounts(room.code);
+    expect(after.wakeups).toBe(before.wakeups);
+    const connection=connect();
+    try{expect(connection.prepare("SELECT status FROM artifacts WHERE id=?").get(artifactId)).toMatchObject({status:"rejected"});}
+    finally{connection.close();}
+  }finally{await Promise.all([room.api.dispose(),participant.api.dispose()]);}
+});
+
 test("EVNT-02 T2-BCK-02 self chatter and injected target text never create a wakeup",async()=>{
   const room=await makeRoom("routing"),participant=await addMember(room,"routed");
   try{

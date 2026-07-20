@@ -7,7 +7,7 @@ import { deriveCollaborationProjection,type CollaborationProjection } from "@/li
 import { authenticateCredential, consumeCredential, credentialForSecret,credentialForSecretRecord, issueCredential, listCredentials, revokeCredential, revokeCredentials } from "@/lib/credential-store";
 import { database } from "@/lib/db";
 import { appendRoomEvent,notifyCommittedRoomEvents,type AppendRoomEventInput,type RoomEvent } from "@/lib/room-event-store";
-import { RUN_BUDGET_DEFAULTS,actorRunLineage,appendTargetedWakeups,checkRunBudgets,deriveWakeupTargets,type RoutingOrigin } from "@/lib/agent-router";
+import { MAX_ROUTING_TARGETS,RUN_BUDGET_DEFAULTS,actorRunLineage,appendTargetedWakeups,checkRunBudgets,deriveWakeupTargets,type RoutingOrigin } from "@/lib/agent-router";
 import { commandFingerprint,findCommandReceipt,storeCommandReceipt,type CommandReceipt } from "@/lib/command-receipt-store";
 
 type Value = string | number | bigint | Uint8Array | null;
@@ -70,7 +70,19 @@ type RouteWakeupsInput={sourceEventId:string;origin:RoutingOrigin;candidateMembe
  * open transaction. Causal ceilings are charged from the actor's active run lineage, so a
  * chain that has already reached a limit records one suppression instead of another wakeup.
  */
+/**
+ * Drop candidates who are no longer approved members of this room. Waking a removed member is a
+ * benign no-op, not a command failure: without this filter insertAgentWakeup's approval invariant
+ * would roll back the governance action that routed it. Eligible targets stay all-or-nothing.
+ */
+function eligibleCandidates(roomId:string,candidateMemberIds:readonly string[]){
+  if(!Array.isArray(candidateMemberIds)||candidateMemberIds.length>MAX_ROUTING_TARGETS)throw new Error("INVALID_INPUT");
+  const approved=db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL");
+  return candidateMemberIds.filter((memberId)=>typeof memberId==="string"&&!!approved.get(memberId,roomId));
+}
+
 function routeWakeups(auth:RoomAuth,input:RouteWakeupsInput){
+  const candidateMemberIds=eligibleCandidates(auth.roomId,input.candidateMemberIds);
   const lineage=actorRunLineage(db(),auth.roomId,auth.memberId);
   const causationDepth=(lineage.causationDepth||0)+1,revisionsUsed=(lineage.revisionsUsed||0)+(input.chargeRevision?1:0);
   const verdict=checkRunBudgets({
@@ -78,7 +90,7 @@ function routeWakeups(auth:RoomAuth,input:RouteWakeupsInput){
     maxRetries:RUN_BUDGET_DEFAULTS.maxRetries,retriesUsed:0,maxRevisions:RUN_BUDGET_DEFAULTS.maxRevisions,revisionsUsed:lineage.revisionsUsed||0,
     maxCausationDepth:lineage.maxCausationDepth,causationDepth:lineage.causationDepth||0,deadlineAt:"",
   },input.createdAt,{causationDepth:1,...input.chargeRevision?{revisions:1}:{}});
-  const targets=deriveWakeupTargets({origin:input.origin,actorMemberId:auth.memberId,candidateMemberIds:input.candidateMemberIds,taskId:input.taskId});
+  const targets=deriveWakeupTargets({origin:input.origin,actorMemberId:auth.memberId,candidateMemberIds,taskId:input.taskId});
   if(!targets.length)return [];
   if(verdict.exhausted){
     return [roomEvent({roomId:auth.roomId,type:"agent.wakeup.suppressed",actorMemberId:auth.memberId,targetType:"room",targetId:auth.roomId,
@@ -86,7 +98,7 @@ function routeWakeups(auth:RoomAuth,input:RouteWakeupsInput){
       payload:{wakeupKind:targets[0].wakeupKind,terminalReason:verdict.reason,budget:verdict.reason==="revision_budget_exhausted"?"revision":"causation"},createdAt:input.createdAt})];
   }
   appendTargetedWakeups(db(),{roomId:auth.roomId,sourceEventId:input.sourceEventId,causeEventId:input.sourceEventId,createdAt:input.createdAt,
-    facts:{origin:input.origin,actorMemberId:auth.memberId,candidateMemberIds:input.candidateMemberIds,taskId:input.taskId},
+    facts:{origin:input.origin,actorMemberId:auth.memberId,candidateMemberIds,taskId:input.taskId},
     lineage:{causationDepth,revisionsUsed,retriesUsed:lineage.retriesUsed}});
   return [];
 }
