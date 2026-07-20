@@ -217,9 +217,13 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
 
   const projectRoom = useCallback((next: Room) => {
     // Only a server-reported active run holding a valid lease may render working state; tasks and transient presence never imply it.
+    // Presence may supply the non-working states only; a presence-claimed "working" degrades to idle rather than to working.
     const members = (next.members ?? []).map((member): LiveMember => ({
       id: member.id, displayName: member.displayName, role: member.role, agentLabel: member.agentLabel || "AI", online: member.online !== false,
-      state: member.online !== false && activeRunMembers.current.has(member.id) ? "working" : "idle", detail: member.agentDetail, position: member.position,
+      state: member.online !== false && activeRunMembers.current.has(member.id)
+        ? "working"
+        : member.agentState && member.agentState !== "idle" && member.agentState !== "working" ? member.agentState : "idle",
+      detail: member.agentDetail, position: member.position,
     }));
     const me = next.me ?? (next.members ?? []).find((member) => member.displayName === session?.name);
     let call: CharacterCall | undefined;
