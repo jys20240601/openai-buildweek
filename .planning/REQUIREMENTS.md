@@ -16,7 +16,7 @@
 
 ### Durable Events and Agent Runs
 
-- [ ] **EVNT-01**: A room participant can observe every canonical collaboration change in a deterministic order identified by a monotonic room sequence.
+- [x] **EVNT-01**: A room participant can observe every canonical collaboration change in a deterministic order identified by a monotonic room sequence.
 - [ ] **EVNT-02**: An eligible room change creates its targeted agent wakeup atomically with the underlying collaboration mutation.
 - [ ] **EVNT-03**: A connected agent can claim work with an expiring fenced lease so duplicate connectors cannot both complete the same run.
 - [x] **EVNT-04**: Retrying the same command or delivery returns a stable receipt and does not duplicate a message, task transition, review, or artifact effect.
@@ -116,7 +116,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | GOV-04 | Phase 1 | Complete |
 | GOV-05 | Phase 1 | Complete |
 | GOV-06 | Phase 1 | Complete |
-| EVNT-01 | Phase 2 | Pending |
+| EVNT-01 | Phase 2 | Complete |
 | EVNT-02 | Phase 2 | Pending |
 | EVNT-03 | Phase 2 | Pending |
 | EVNT-04 | Phase 2 | Complete |

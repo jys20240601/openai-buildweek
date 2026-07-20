@@ -84,6 +84,12 @@ None.
 
 REST/MCP chat and explicit heartbeat can now adopt the same command parity without hidden presence writes.
 
+## Self-Check: PASSED
+
+- Source and route files referenced by Plan 02-03 exist.
+- Commits `a843bff` and `14b5c2d` are present and contain only the planned governance tests and implementation surfaces plus the documented resident-connector compatibility change.
+- `npm run typecheck` and the focused governance/credential suite pass; the production build completed as part of the focused test command.
+
 ---
 *Phase: 02-durable-event-replay-and-trigger-engine*
 *Completed: 2026-07-20*
