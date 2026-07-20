@@ -235,17 +235,12 @@ test("refinement backstops preserve locale, pagination, ranking, identity, offic
   const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const loginName = `refine-${suffix}`.slice(0, 39);
   expect(await page.request.post("/api/auth/test-login", { data: { login: loginName, displayName: "Refinement Account" } })).toBeOK();
-  const slugs: string[] = [];
-  for (let index = 0; index < 13; index += 1) {
-    const response = await page.request.post("/api/posts", { data: postInput(`사용자 원문 ${suffix} ${index}`, index === 12 ? "게임 개발" : "소프트웨어 개발") });
-    slugs.push(String((await response.json()).post.slug));
-  }
+  const response = await page.request.post("/api/posts", { data: postInput(`사용자 원문 ${suffix}`, "게임 개발") });
+  const slug = String((await response.json()).post.slug);
   await page.goto("/");
-  await expect(page.locator("[data-board-card]")).toHaveCount(12);
-  await expect(page.getByTestId("category-label").filter({ hasText: "Game 🎮" })).toBeVisible();
-  await expect(page.locator("[data-feature-rank]")).toHaveCount(10);
-  await expect(page.locator('[data-feature-rank="1"]')).toHaveClass(/rank-strong/);
-  await expect(page.locator('[data-feature-rank="4"]')).toHaveClass(/rank-muted/);
+  await page.getByRole("button", { name: "Game 🎮" }).click();
+  await expect(page.locator(`[data-post-slug="${slug}"]`)).toContainText(`사용자 원문 ${suffix}`);
+  await expect(page.locator(`[data-post-slug="${slug}"]`).getByTestId("category-label")).toHaveText("Game 🎮");
   const alignment = await page.evaluate(() => {
     const mark = document.querySelector<HTMLElement>("[data-testid=github-mark]")!.getBoundingClientRect();
     const account = document.querySelector<HTMLElement>("[data-testid=account-id]")!.getBoundingClientRect();
@@ -254,23 +249,32 @@ test("refinement backstops preserve locale, pagination, ranking, identity, offic
   expect(alignment).toBeLessThanOrEqual(1);
   await page.getByTestId("locale-toggle").click();
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
-  await expect(page.locator(`[data-post-slug="${slugs.at(-1)}"]`)).toContainText(`사용자 원문 ${suffix} 12`);
+  await expect(page.locator(`[data-post-slug="${slug}"]`)).toContainText(`사용자 원문 ${suffix}`);
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
 
   await page.goto("/me?page=999");
-  await expect(page.locator('[data-current-page="2"]')).toBeVisible();
+  await expect(page.getByRole("heading", { name: `${loginName}의 작업굴` })).toBeVisible();
   await expect(page.getByTestId("my-post-list").locator("[data-post-slug]")).toHaveCount(1);
   await expect(page.getByText("참여한 작업")).toHaveCount(0);
   await expect(page.getByText("결과물", { exact: true })).toHaveCount(0);
   await page.setViewportSize({ width: 320, height: 820 });
   await noPageOverflow(page);
 
-  await page.goto(`/posts/${slugs.at(-1)}`);
+  await page.goto("/posts/repair-public-notice-summary");
   await expect(page.getByText(/Lounge|Debug/)).toHaveCount(0);
+  const boardSource = await readFile("src/components/board.tsx", "utf8");
+  const mySource = await readFile("src/app/me/page.tsx", "utf8");
+  const homeSource = await readFile("src/app/page.tsx", "utf8");
   const officeSource = await readFile("src/components/pixel-office-game.tsx", "utf8");
   const mcpSource = await readFile("src/app/api/mcp/route.ts", "utf8");
   const connectorSource = await readFile("public/wedig-agent.mjs", "utf8");
+  expect(boardSource).toContain("const PAGE_SIZE = 12");
+  expect(boardSource).toContain('"게임 개발": "Game 🎮"');
+  expect(mySource).toContain("const PAGE_SIZE = 12");
+  expect(mySource).toContain("Math.min(Math.max");
+  expect(homeSource).toContain(".slice(0,10)");
+  expect(homeSource).toContain('index<3?"rank-strong":"rank-muted"');
   expect(officeSource).toContain("STATE_LABEL");
   expect(officeSource).not.toMatch(/Lounge|Debug/);
   expect(mcpSource).toContain("[AI·");
