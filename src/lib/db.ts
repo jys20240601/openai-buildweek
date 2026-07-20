@@ -97,6 +97,17 @@ const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 2,
+    name: "governed-membership-and-task-commands",
+    up(database) {
+      addColumn(database, "members", "removed_at", "TEXT");
+      addColumn(database, "tasks", "idempotency_key", "TEXT");
+      addColumn(database, "tasks", "version", "INTEGER NOT NULL DEFAULT 1");
+      database.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_command_replay
+        ON tasks(room_id,created_by,idempotency_key) WHERE idempotency_key IS NOT NULL`);
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync) {

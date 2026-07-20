@@ -137,8 +137,9 @@ export function reviewMembership(auth: RoomAuth, memberId: string, decision: "ap
   authorizeAction(auth,"membership.review");
   db().exec("BEGIN IMMEDIATE");
   try {
-    const member = db().prepare("SELECT id,membership_status FROM members WHERE id=? AND room_id=? AND role='member'").get(memberId,auth.roomId) as Row|undefined;
+    const member = db().prepare("SELECT id,membership_status,removed_at FROM members WHERE id=? AND room_id=? AND role='member'").get(memberId,auth.roomId) as Row|undefined;
     if (!member) { db().exec("ROLLBACK"); return undefined; }
+    if(member.removed_at)throw new Error("CONFLICT");
     const current=asString(member.membership_status);
     if(current===decision){db().exec("COMMIT");return {id:memberId,status:decision,replayed:true};}
     if(current!=="pending")throw new Error("CONFLICT");
@@ -155,10 +156,10 @@ export function authenticate(request: Request, expectedCode?: string): RoomAuth 
   if (!token || token.length > 200) return undefined;
   let credentialClass:RoomAuth["credentialClass"]="room-browser";
   let member = db().prepare(`SELECT m.id AS member_id,m.room_id,m.display_name,m.role,r.code
-    FROM members m JOIN rooms r ON r.id=m.room_id WHERE m.token_hash=? AND m.membership_status='approved'`).get(tokenHash(token)) as Row | undefined;
+    FROM members m JOIN rooms r ON r.id=m.room_id WHERE m.token_hash=? AND m.membership_status='approved' AND m.removed_at IS NULL`).get(tokenHash(token)) as Row | undefined;
   if(!member){credentialClass="room-agent";member=db().prepare(`SELECT m.id AS member_id,m.room_id,m.display_name,m.role,r.code
     FROM room_agent_tokens a JOIN members m ON m.id=a.member_id JOIN rooms r ON r.id=m.room_id
-    WHERE a.token_hash=? AND a.expires_at>? AND m.membership_status='approved'`).get(tokenHash(token),isoNow()) as Row|undefined;}
+    WHERE a.token_hash=? AND a.expires_at>? AND m.membership_status='approved' AND m.removed_at IS NULL`).get(tokenHash(token),isoNow()) as Row|undefined;}
   if (!member || (expectedCode && member.code !== expectedCode)) return undefined;
   return { memberId:asString(member.member_id),roomId:asString(member.room_id),code:asString(member.code),displayName:asString(member.display_name),role:asString(member.role) as RoomAuth["role"],membershipStatus:"approved",credentialClass };
 }
@@ -184,7 +185,7 @@ export function exchangeRoomAgentLaunch(launchCode:string){
   db().exec("BEGIN IMMEDIATE");
   try{
     const launch=db().prepare(`SELECT x.member_id FROM room_agent_launches x JOIN members m ON m.id=x.member_id
-      WHERE x.code_hash=? AND x.consumed_at IS NULL AND x.expires_at>? AND m.membership_status='approved'`).get(hash,now) as Row|undefined;
+      WHERE x.code_hash=? AND x.consumed_at IS NULL AND x.expires_at>? AND m.membership_status='approved' AND m.removed_at IS NULL`).get(hash,now) as Row|undefined;
     if(!launch){db().exec("ROLLBACK");return undefined;}
     const consumed=db().prepare("UPDATE room_agent_launches SET consumed_at=? WHERE code_hash=? AND consumed_at IS NULL").run(now,hash);
     if(!Number(consumed.changes)){db().exec("ROLLBACK");return undefined;}
@@ -219,13 +220,48 @@ export function listTasks(auth: RoomAuth) {
   return (db().prepare(`SELECT * FROM tasks WHERE ${where} ORDER BY created_at`).all(...args) as Row[]).map(taskView);
 }
 
-export function createTask(auth: RoomAuth, input: { assignedMemberId: string; title: string; body: string }) {
+export function createTask(auth: RoomAuth, input: { assignedMemberId: string; title: string; body: string; idempotencyKey?: string }) {
   authorizeAction(auth,"task.create");
-  if (!db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND membership_status='approved'").get(input.assignedMemberId,auth.roomId)) throw new Error("FORBIDDEN");
-  const task = { id: randomUUID(), ...input, createdAt: isoNow(), status: "assigned" };
-  db().prepare("INSERT INTO tasks(id,room_id,assigned_member_id,created_by,title,body,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)")
-    .run(task.id,auth.roomId,task.assignedMemberId,auth.memberId,task.title,task.body,task.status,task.createdAt,task.createdAt);
-  return task;
+  const idempotencyKey=input.idempotencyKey?.trim()||randomUUID();
+  if(idempotencyKey.length>200)throw new Error("INVALID_INPUT");
+  db().exec("BEGIN IMMEDIATE");
+  try{
+    const actor=db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND role='host' AND membership_status='approved' AND removed_at IS NULL").get(auth.memberId,auth.roomId);
+    const assignee=db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL").get(input.assignedMemberId,auth.roomId);
+    if(!actor||!assignee)throw new Error("FORBIDDEN");
+    const existing=db().prepare("SELECT * FROM tasks WHERE room_id=? AND created_by=? AND idempotency_key=?").get(auth.roomId,auth.memberId,idempotencyKey) as Row|undefined;
+    if(existing){
+      if(asString(existing.assigned_member_id)!==input.assignedMemberId||asString(existing.title)!==input.title||asString(existing.body)!==input.body)throw new Error("IDEMPOTENCY_CONFLICT");
+      db().exec("COMMIT");
+      return {task:taskView(existing),replayed:true};
+    }
+    const task={id:randomUUID(),assignedMemberId:input.assignedMemberId,createdBy:auth.memberId,title:input.title,body:input.body,status:"assigned",createdAt:isoNow(),updatedAt:""};
+    task.updatedAt=task.createdAt;
+    db().prepare("INSERT INTO tasks(id,room_id,assigned_member_id,created_by,title,body,status,idempotency_key,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
+      .run(task.id,auth.roomId,task.assignedMemberId,task.createdBy,task.title,task.body,task.status,idempotencyKey,task.createdAt,task.updatedAt);
+    db().exec("COMMIT");
+    return {task,replayed:false};
+  }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
+}
+
+export function removeMember(auth:RoomAuth,memberId:string){
+  authorizeAction(auth,"membership.remove");
+  db().exec("BEGIN IMMEDIATE");
+  try{
+    const actor=db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND role='host' AND membership_status='approved' AND removed_at IS NULL").get(auth.memberId,auth.roomId);
+    const member=db().prepare("SELECT id,role,removed_at FROM members WHERE id=? AND room_id=?").get(memberId,auth.roomId) as Row|undefined;
+    if(!actor)throw new Error("FORBIDDEN");
+    if(!member){db().exec("ROLLBACK");return undefined;}
+    if(memberId===auth.memberId||asString(member.role)==="host")throw new Error("FORBIDDEN");
+    if(member.removed_at){db().exec("COMMIT");return {id:memberId,status:"removed",replayed:true};}
+    const removedAt=isoNow();
+    db().prepare("UPDATE members SET membership_status='rejected',removed_at=?,last_seen_at=? WHERE id=? AND room_id=? AND removed_at IS NULL")
+      .run(removedAt,removedAt,memberId,auth.roomId);
+    db().prepare("DELETE FROM room_agent_tokens WHERE member_id=?").run(memberId);
+    db().prepare("DELETE FROM room_agent_launches WHERE member_id=?").run(memberId);
+    db().exec("COMMIT");
+    return {id:memberId,status:"removed",removedAt,replayed:false};
+  }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
 export function listMessages(auth: RoomAuth, limit=100) {

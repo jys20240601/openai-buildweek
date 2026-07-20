@@ -189,3 +189,27 @@ test("REST MCP parity ignores Unicode authority claims", async () => {
     await dispose(clients);
   }
 });
+
+test("assignment idempotency replay is stable", async () => {
+  const { clients, room } = await createRoomFixture("idempotency");
+  const [host] = clients;
+  try {
+    const approved = await host.post(`/api/rooms/${room.code}/requests/${room.memberId}/review`, {
+      headers: { Authorization: `Bearer ${room.hostToken}` },
+      data: { decision: "approved" },
+    });
+    expect(approved).toBeOK();
+    const taskPath = `/api/rooms/${room.code}/tasks`;
+    const data = { assignedMemberId: room.memberId, title: "Replay-safe assignment", body: "Create once", idempotencyKey: "stable-assignment" };
+    const created = await host.post(taskPath, { headers: { Authorization: `Bearer ${room.hostToken}` }, data });
+    const replayed = await host.post(taskPath, { headers: { Authorization: `Bearer ${room.hostToken}` }, data });
+    expect(created.status()).toBe(201);
+    expect(replayed.status()).toBe(200);
+    const first = await created.json();
+    const replay = await replayed.json();
+    expect(replay.replayed).toBe(true);
+    expect(replay.task.id).toBe(first.task.id);
+  } finally {
+    await dispose(clients);
+  }
+});
