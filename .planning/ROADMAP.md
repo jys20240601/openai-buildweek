@@ -76,7 +76,41 @@ Plans:
   3. Two different members can hold independent active work leases, while duplicate connectors for one member cannot both complete the same fenced run.
   4. Agent routing excludes self-generated chatter, halts at configured budgets, and exposes each queued-through-terminal run state and terminal reason to the host.
 
-**Plans:** TBD
+**Plans:** 6 plans
+
+Plans:
+**Wave 1**
+
+- [ ] 02-01-PLAN.md — Atomic ordered room events and stable command receipts
+
+**Wave 2** *(blocked on Wave 1 completion)*
+
+- [ ] 02-02-PLAN.md — Cursor replay, acknowledgement, repair, and durable SSE
+
+**Wave 3** *(blocked on Wave 2 completion)*
+
+- [ ] 02-03-PLAN.md — Ten-state agent runs with short-lived fenced leases
+
+**Wave 4** *(blocked on Wave 3 completion)*
+
+- [ ] 02-04-PLAN.md — Typed targeted wakeups and causal budget enforcement
+
+**Wave 5** *(blocked on Wave 4 completion)*
+
+- [ ] 02-05-PLAN.md — Localized replay status and truthful host run UI
+
+**Wave 6** *(blocked on Wave 5 completion)*
+
+- [ ] 02-06-PLAN.md — Restart, concurrency, parity, responsive, and CI backstops
+
+Cross-cutting constraints:
+
+- Accepted domain effects, ordered events, targeted wakeups, and receipts commit atomically.
+- Retries are actor-scoped and fingerprint-stable; changed payloads conflict.
+- Server policy owns authority, targeting, leases, fences, and budgets; content remains untrusted.
+- Event/run/UI projections are bounded, allowlisted, and secret/private-reasoning free.
+- Phase 2 exposes connector contracts but does not launch Codex; final connector behavior remains Phase 3.
+
 **UI hint**: yes
 
 ### Phase 3: Resident Connector and Observable Two-Agent Loop
