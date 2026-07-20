@@ -14,6 +14,7 @@ process.on("SIGINT", () => { active = false; });
 process.on("SIGTERM", () => { active = false; });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let token = "";
+let credentialId = "";
 let refreshAt = 0;
 
 async function json(path, init = {}, bearer = token) {
@@ -26,21 +27,23 @@ async function json(path, init = {}, bearer = token) {
 async function exchange() {
   const result = await json("/api/agent-launch/exchange", { method: "POST", body: JSON.stringify({ launchCode, commandId: crypto.randomUUID() }) }, "");
   token = result.token;
+  credentialId = result.credentialId;
   refreshAt = Date.parse(result.expiresAt) - 5 * 60_000;
 }
 
 async function refresh() {
   const previous = token;
-  const result = await json(`/api/rooms/${code}/agent-token`, { method: "POST", body: "{}" }, previous);
+  const result = await json(`/api/rooms/${code}/agent-token`, { method: "POST", body: JSON.stringify({ commandId: crypto.randomUUID(), replaceCredentialId: credentialId }) }, previous);
   token = result.token;
+  credentialId = result.credentialId;
   refreshAt = Date.parse(result.expiresAt) - 5 * 60_000;
-  await fetch(new URL(`/api/rooms/${code}/agent-token`, base), { method: "DELETE", headers: { Authorization: `Bearer ${previous}` } }).catch(() => {});
 }
 
 async function revoke() {
   if (!token) return;
-  await fetch(new URL(`/api/rooms/${code}/agent-token`, base), { method: "DELETE", headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+  await fetch(new URL(`/api/rooms/${code}/agent-token`, base), { method: "DELETE", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ commandId: crypto.randomUUID() }) }).catch(() => {});
   token = "";
+  credentialId = "";
 }
 
 async function room() {
@@ -48,7 +51,7 @@ async function room() {
 }
 
 async function heartbeat(state, detail) {
-  await json(`/api/rooms/${code}/heartbeat`, { method: "POST", body: JSON.stringify({ agentLabel: "Codex", state, detail }) });
+  await json(`/api/rooms/${code}/heartbeat`, { method: "POST", body: JSON.stringify({ agentLabel: "Codex", state, detail, commandId: crypto.randomUUID() }) });
 }
 
 function signature(value) {

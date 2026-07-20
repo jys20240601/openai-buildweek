@@ -461,6 +461,15 @@ export function roomCredentials(auth:RoomAuth,request?:Request){
   return listCredentials({roomId:auth.roomId,memberId:auth.memberId}).map((credential)=>({...credential,current:credential.id===current?.id}));
 }
 
+export function replayRoomCredentialRevocation(request:Request,code:string,credentialId:string,all:boolean,commandId:string){
+  const header=request.headers.get("authorization")||"",secret=header.startsWith("Bearer ")?header.slice(7).trim():"",credential=credentialForSecretRecord(secret,db());
+  if(credential?.credentialClass!=="browser"||!credential.roomId||!credential.memberId)return 0;
+  const room=db().prepare("SELECT code FROM rooms WHERE id=?").get(credential.roomId) as Row|undefined;if(asString(room?.code)!==code.toUpperCase())return 0;
+  const normalizedCommand=normalizedText(commandId,400),fingerprint=commandFingerprint({credentialId:all?null:credentialId,all});
+  const receipt=findCommandReceipt(db(),{scopeType:"room",scopeId:credential.roomId,actorScope:`member:${credential.memberId}:credential:${credential.id}`,capability:"credential.revoke",commandId:normalizedCommand},fingerprint);
+  return receipt?Number(receipt.result.revoked||0):0;
+}
+
 export function revokeRoomCredential(auth:RoomAuth,credentialId:string,all=false,commandId:string=`credential-revoke:${all?"all":credentialId}`){
   authorizeAction(auth,"credential.manage");
   const normalizedCommand=normalizedText(commandId,400),fingerprint=commandFingerprint({credentialId:all?null:credentialId,all}),key=receiptKey(auth,"credential.revoke",normalizedCommand);
