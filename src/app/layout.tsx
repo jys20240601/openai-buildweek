@@ -25,12 +25,10 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
           <div className="header-account"><AuthNav /></div>
         </header>
         <div className="side-cats left" aria-hidden="true">
-          <img src="/assets/agents/wedig-office-moles-v1/yellow-helmet.png" alt="" />
-          <img src="/assets/agents/wedig-office-moles-v1/green-scarf.png" alt="" />
+          <img src="/assets/mole-side-v1.png" alt="" />
         </div>
         <div className="side-cats right" aria-hidden="true">
-          <img src="/assets/agents/wedig-office-moles-v1/orange-lamp.png" alt="" />
-          <img src="/assets/agents/wedig-office-moles-v1/headphones.png" alt="" />
+          <img src="/assets/mole-side-v1.png" alt="" />
         </div>
         {children}
       </body>

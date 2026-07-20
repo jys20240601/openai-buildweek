@@ -5,7 +5,8 @@ const postPath = "/posts/repair-public-notice-summary";
 test("승인된 데스크톱 게시판 프레임과 상세 탭을 표시한다", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto("/");
-  await expect(page.locator(".side-cats img")).toHaveCount(4);
+  await expect(page.locator(".side-cats img")).toHaveCount(2);
+  await expect(page.locator(".side-cats img").first()).toHaveAttribute("src", "/assets/mole-side-v1.png");
   await expect(page.locator(".side-cats").first()).toBeVisible();
   await expect(page.locator(".home-layout")).toBeVisible();
   await expect(page.locator(".home-sidebar")).toBeVisible();

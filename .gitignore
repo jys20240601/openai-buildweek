@@ -30,6 +30,7 @@ scripts/*
 
 # Keep only the runtime artwork used by the submitted app
 public/assets/*
+!public/assets/mole-side-v1.png
 !public/assets/agents/
 !public/assets/office/
 public/assets/agents/*
