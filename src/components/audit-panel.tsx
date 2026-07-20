@@ -28,6 +28,7 @@ export function AuditPanel({ code, request, onAuthorizationEnd }: { code:string;
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState("");
   const requestController=useRef<AbortController|null>(null);
+  const oldestCursor=useRef<string|null|undefined>(undefined);
 
   const load=useCallback(async(next?:string)=>{
     if(requestController.current)return;
@@ -40,7 +41,11 @@ export function AuditPanel({ code, request, onAuthorizationEnd }: { code:string;
       if(response.status===401||response.status===403){onAuthorizationEnd("감사 기록을 볼 권한이 없습니다.");return;}
       if(!response.ok)throw new Error("행동 기록을 불러오지 못했습니다.");
       const payload=await response.json() as {events?:AuditEvent[];nextCursor?:string|null};
-      setEvents((current)=>next?[...current,...(payload.events||[])]:payload.events||[]);setCursor(payload.nextCursor||null);
+      setEvents((current)=>{
+        const merged=next?[...current,...(payload.events||[])]:[...(payload.events||[]),...current];
+        return [...new Map(merged.map((event)=>[event.id,event])).values()].sort((left,right)=>right.sequence-left.sequence);
+      });
+      if(next||oldestCursor.current===undefined){oldestCursor.current=payload.nextCursor||null;setCursor(oldestCursor.current);}
     }catch(cause){if((cause as {name?:string}).name!=="AbortError")setError(cause instanceof Error?cause.message:"행동 기록을 불러오지 못했습니다.");}
     finally{if(requestController.current===controller){requestController.current=null;setLoading(false);}}
   },[code,onAuthorizationEnd,request]);

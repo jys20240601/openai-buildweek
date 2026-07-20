@@ -152,6 +152,34 @@ test("state taxonomy keeps empty, partial, loading, error, and focus feedback fa
   await expect(page.getByRole("button", { name: "다시 시도" })).toHaveCount(1);
 });
 
+test("audit polling preserves loaded history and deduplicates the refreshed head", async ({ page }) => {
+  const fixture = await hostRoom(page, "audit-window");
+  await routeState(page, fixture, {});
+  await page.unroute(`**/api/rooms/${fixture.session.code}/audit?**`);
+  let headReads = 0;
+  await page.route(`**/api/rooms/${fixture.session.code}/audit?**`, async (route) => {
+    const cursor = new URL(route.request().url()).searchParams.get("cursor");
+    if (cursor) {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ events: [auditEvent(0)], nextCursor: null }) });
+      return;
+    }
+    headReads += 1;
+    const events = headReads === 1 ? [auditEvent(2), auditEvent(1)] : [auditEvent(3), auditEvent(2)];
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ events, nextCursor: "2" }) });
+  });
+  await page.clock.install();
+  await page.goto(`/posts/${fixture.slug}`);
+  const panel = page.getByTestId("audit-panel");
+  await expect(panel.getByTestId("audit-row")).toHaveCount(2);
+  await panel.getByRole("button", { name: "이전 기록 더 보기" }).click();
+  await expect(panel.getByTestId("audit-row")).toHaveCount(3);
+  await page.clock.fastForward(1_100);
+  await expect.poll(() => headReads).toBeGreaterThan(1);
+  await expect(panel.getByTestId("audit-row")).toHaveCount(4);
+  await expect(panel.getByText("task.transitioned")).toHaveCount(4);
+  await expect(panel.getByRole("button", { name: "이전 기록 더 보기" })).toHaveCount(0);
+});
+
 test("keyboard tabs, semantic progress, reduced motion, and fullscreen state stay reachable", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1180, height: 820 });
