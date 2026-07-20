@@ -146,6 +146,13 @@ function roomCounts(code:string){
       r.event_sequence sequence FROM rooms r WHERE r.code=?`).get(code) as Record<string,number>;
   }finally{connection.close();}
 }
+function runEventPayload(runId:string,type:string){
+  const connection=connect();
+  try{
+    const row=connection.prepare("SELECT payload_json FROM room_events WHERE target_id=? AND event_type=? ORDER BY sequence DESC LIMIT 1").get(runId,type) as {payload_json:string}|undefined;
+    return row?JSON.parse(row.payload_json) as Record<string,unknown>:undefined;
+  }finally{connection.close();}
+}
 function budgetEvents(runId:string){
   const connection=connect();
   try{return Number((connection.prepare("SELECT COUNT(*) count FROM room_events WHERE target_id=? AND event_type='agent.run.budget_exhausted'").get(runId) as {count:number}).count);}
@@ -515,6 +522,38 @@ test("EVNT-05 T2-BCK-05 a real host retry charges the source run so a replayed v
     expect(after.runs).toBe(settled.runs);
     expect(after.wakeups).toBe(settled.wakeups);
     expect(Number(runRow(runId).retries_used)).toBe(1);
+  }finally{await room.api.dispose();}
+});
+
+test("EVNT-05 T2-BCK-06 a retry gets a fresh wall clock and a no-op budget stop reports the run's real version",async()=>{
+  const room=await makeRoom("retryclock");
+  try{
+    const agent=await issueAgent(room.api,room.code,room.token,"retry-clock-agent");
+    const claimed=await claimRun(room.api,room.code,room.memberId,agent.token,"retry-clock");
+    const runId=claimed.body.run.id,runPath=`/api/rooms/${room.code}/runs/${runId}`;
+    const released=await room.api.patch(runPath,{headers:auth(claimed.body.token),data:{action:"release",expectedVersion:1,expectedFence:1,commandId:"retry-clock-release"}});
+    expect(released).toBeOK();const releasedRun=(await released.json()).run;
+    patchRun(runId,{deadline_at:"2000-01-01T00:00:00.000Z"});
+    const retried=await room.api.patch(runPath,{headers:auth(room.token),data:{action:"retry",expectedVersion:Number(releasedRun.version),expectedFence:Number(releasedRun.fenceGeneration),commandId:"retry-clock-attempt"}});
+    expect(retried.status()).toBe(201);
+    expect(budgetEvents(runId)).toBe(0);
+    const retryRunId=String((await retried.json()).run.id);
+    expect(String(runRow(retryRunId).deadline_at)>new Date().toISOString()).toBe(true);
+
+    const stopped=await issueAgent(room.api,room.code,room.token,"retry-clock-stopped-agent");
+    const stoppedClaim=await claimRun(room.api,room.code,room.memberId,stopped.token,"retry-clock-stopped");
+    const stoppedId=stoppedClaim.body.run.id,stoppedPath=`/api/rooms/${room.code}/runs/${stoppedId}`;
+    const stoppedRelease=await room.api.patch(stoppedPath,{headers:auth(stoppedClaim.body.token),data:{action:"release",expectedVersion:1,expectedFence:1,commandId:"retry-clock-stopped-release"}});
+    expect(stoppedRelease).toBeOK();const stoppedRun=(await stoppedRelease.json()).run;
+    patchRun(stoppedId,{retries_used:RUN_BUDGET_DEFAULTS.maxRetries});
+    const exhausted=await room.api.patch(stoppedPath,{headers:auth(room.token),data:{action:"retry",expectedVersion:Number(stoppedRun.version),expectedFence:Number(stoppedRun.fenceGeneration),commandId:"retry-clock-stopped-attempt"}});
+    expect(exhausted.status()).toBe(409);
+    expect(await exhausted.json()).toMatchObject({errorCode:"BUDGET_EXHAUSTED"});
+    const row=runRow(stoppedId);
+    expect(runEventPayload(stoppedId,"agent.run.budget_exhausted")).toMatchObject({
+      fromState:"offline",toState:"offline",terminalReason:"retry_budget_exhausted",
+      version:Number(row.version),fenceGeneration:Number(row.fence_generation),
+    });
   }finally{await room.api.dispose();}
 });
 

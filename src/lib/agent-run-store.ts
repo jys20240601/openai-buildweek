@@ -182,8 +182,10 @@ function budgetTerminal(connection:DatabaseSync,row:Row,reason:BudgetTerminalRea
   const runId=text(row.id),fromState=stateOf(row);
   const settled=connection.prepare("SELECT 1 FROM room_events WHERE room_id=? AND target_id=? AND event_type='agent.run.budget_exhausted'").get(text(row.room_id),runId);
   if(settled)return undefined;
-  const nextVersion=Number(row.version)+1,nextFence=Number(row.fence_generation)+1,activeId=text(row.active_credential_id);
-  if(BUDGET_STATES.has(fromState)){
+  // A terminal source row is not updated here, so the event must report the counters that actually exist.
+  const changesRow=BUDGET_STATES.has(fromState),activeId=text(row.active_credential_id);
+  const nextVersion=Number(row.version)+(changesRow?1:0),nextFence=Number(row.fence_generation)+(changesRow?1:0);
+  if(changesRow){
     const changed=connection.prepare(`UPDATE agent_runs SET state='failed',version=?,fence_generation=?,active_credential_id=NULL,terminal_reason=?,
       updated_at=?,failed_at=COALESCE(failed_at,?) WHERE id=? AND state=? AND version=? AND fence_generation=?`)
       .run(nextVersion,nextFence,reason,now,now,runId,fromState,Number(row.version),Number(row.fence_generation));
@@ -192,7 +194,7 @@ function budgetTerminal(connection:DatabaseSync,row:Row,reason:BudgetTerminalRea
   }
   return appendRoomEvent(connection,{roomId:text(row.room_id),type:"agent.run.budget_exhausted",actorMemberId:text(row.member_id),targetType:"agent-run",
     targetId:runId,targetMemberId:text(row.member_id),causeEventId:text(row.source_event_id),correlationId:`run:${runId}`,
-    payload:{fromState,toState:BUDGET_STATES.has(fromState)?"failed":fromState,version:nextVersion,fenceGeneration:nextFence,terminalReason:reason,budget:reason.replace(/_budget_exhausted|_exceeded/,"")},createdAt:now});
+    payload:{fromState,toState:changesRow?"failed":fromState,version:nextVersion,fenceGeneration:nextFence,terminalReason:reason,budget:reason.replace(/_budget_exhausted|_exceeded/,"")},createdAt:now});
 }
 
 function enforceBudgets(connection:DatabaseSync,row:Row,charge:BudgetCharge,now:string){
@@ -306,7 +308,8 @@ export function commandAgentRun(auth:AgentRunCommandAuth,runIdInput:string,input
 
     if(action==="retry"){
       if(!RETRYABLE_STATES.has(fromState))throw new Error("INVALID_TRANSITION");
-      enforceBudgets(connection,row,{retries:1},now);
+      // The retry gets its own fresh deadline below, so the dead source wall clock must not be charged to it.
+      enforceBudgets(connection,{...row,deadline_at:null},{retries:1},now);
       // Charge the retry to the source run so a replayed expectedVersion/expectedFence pair cannot spawn an unbounded chain.
       const charged=connection.prepare("UPDATE agent_runs SET retries_used=retries_used+1,version=?,updated_at=? WHERE id=? AND state=? AND version=? AND fence_generation=?")
         .run(expectedVersion+1,now,runId,fromState,expectedVersion,expectedFence);
