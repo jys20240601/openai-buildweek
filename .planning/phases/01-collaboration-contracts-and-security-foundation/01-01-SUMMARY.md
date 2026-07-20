@@ -75,7 +75,7 @@ coverage:
         status: pass
     human_judgment: false
 
-duration: 18min
+duration: 24min
 completed: 2026-07-20
 status: complete
 ---
@@ -86,9 +86,9 @@ status: complete
 
 ## Performance
 
-- **Duration:** 18 min
+- **Duration:** 24 min
 - **Started:** 2026-07-20T06:38:09Z
-- **Completed:** 2026-07-20T06:56:00Z
+- **Completed:** 2026-07-20T07:05:29Z
 - **Tasks:** 3
 - **Files modified:** 13
 
@@ -107,6 +107,8 @@ Each task was committed atomically:
 3. **Task 3: Close removal, assignment, replay, and concurrency boundaries** - `b7aa946` (feat)
 
 TDD evidence hardening: `9cacac1` (test)
+Post-completion parallel-suite regression fix: `2585887` (fix)
+Initial plan metadata: `671ca07` (docs)
 
 ## Files Created/Modified
 
@@ -161,9 +163,18 @@ TDD evidence hardening: `9cacac1` (test)
 - **Verification:** Full typecheck and all five governance tests pass.
 - **Committed in:** `9cacac1`
 
+**4. [Rule 1 - Regression] Isolated migration evidence from the managed Playwright server database**
+
+- **Found during:** Post-completion full-suite gate
+- **Issue:** The migration test hardcoded the focused wrapper's database path and bearer session, so a normal four-worker Playwright run used a different PID-scoped server database and failed with a 401 and an unreadable fixture path.
+- **Fix:** Parameterized legacy fixture creation, seeded a Playwright-owned per-test database, and invoked the real migrator twice without coupling migration evidence to the shared web server.
+- **Files modified:** `scripts/phase1-db-fixtures.cjs`, `tests/phase1-governance.spec.ts`
+- **Verification:** `npm run test:phase1-governance` passes 5/5 and `npm test` passes 19/19 with 4 workers.
+- **Committed in:** `2585887`
+
 ---
 
-**Total deviations:** 3 auto-fixed (2 missing critical, 1 blocking)
+**Total deviations:** 4 auto-fixed (1 regression, 2 missing critical, 1 blocking)
 **Impact on plan:** Each fix was required to exercise or expose the planned governance contract; no feature scope or dependency footprint expanded.
 
 ## Issues Encountered
@@ -181,9 +192,9 @@ None - no external service configuration required.
 
 ## Self-Check: PASSED
 
-- Confirmed all four task commits exist in git history.
+- Confirmed all task, evidence-hardening, regression-fix, and initial metadata commits exist in git history.
 - Confirmed the central database, shared policy, fixture, and governance test files exist.
-- Confirmed `npm run typecheck` and all five focused governance tests pass.
+- Confirmed `npm run test:phase1-governance` passes 5/5 and `npm test` passes 19/19 with four workers.
 
 ---
 *Phase: 01-collaboration-contracts-and-security-foundation*
