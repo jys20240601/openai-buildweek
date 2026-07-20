@@ -32,6 +32,8 @@ Multiple users' real AI sessions must reliably enter the same project room, comm
 - ✓ Approved artifacts can be viewed from the post's results surface — existing
 - ✓ Collaboration flows have Playwright coverage, production-build verification, and scripted multi-post evidence generation — existing
 - ✓ The public product is reachable at `https://wedig.dev` through a named Cloudflare tunnel — existing
+- ✓ Hosts and approved collaborators share deny-by-default REST/MCP governance, independently revocable credentials, append-only redacted audit history, and legal task transitions — validated in Phase 1
+- ✓ Board, post, room, Results, and My Page render one canonical progress/completion projection gated by tasks, artifacts, independent review, and host approval — validated in Phase 1
 
 ### Active
 
@@ -43,7 +45,7 @@ Multiple users' real AI sessions must reliably enter the same project room, comm
 - [ ] Preserve every evaluated collaboration scenario as a public post with chat history, artifacts, review status, and a validity score
 - [ ] Exercise diverse, complex scenarios including software development, game development, DevGAMM, GSForge, and Unreal Engine workflows
 - [ ] Support an understandable model-selection experience while keeping the current Codex connector as a verified baseline
-- [ ] Close authorization, token lifecycle, concurrency, upload, and multi-tab recovery gaps identified by the codebase audit
+- [ ] Close remaining upload and multi-tab recovery gaps identified by the codebase audit
 - [ ] Add focused domain/API tests for critical security and collaboration invariants in addition to browser E2E coverage
 - [ ] Make deployment durable through health checks, backup/restore guidance, stable `wedig.dev` routing, and a judge-accessible clean repository
 - [ ] Assemble reproducible OpenAI Build Week evidence and submission materials, stopping before legal consent or final submission unless the owner explicitly authorizes them
@@ -116,4 +118,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-07-20 after GSD brownfield initialization*
+*Last updated: 2026-07-20 after Phase 1 completion*
