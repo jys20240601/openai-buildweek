@@ -278,6 +278,8 @@ test("dependency approval unlocks start and simultaneous expected-version comman
 });
 
 test("every listed cancellation, change-request, rejection, and resubmission transition is reachable", async () => {
+  // This integration path persists four complete task lifecycles; cold four-worker dev compilation can exceed the 30s default.
+  test.setTimeout(60_000);
   const fixture = await roomFixture("transition-table");
   try {
     const queued = (await (await createTask(fixture, "cancel-queued")).json()).task as TaskView;

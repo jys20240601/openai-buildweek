@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { RoomRequest } from "@/components/credential-panel";
 
 type AuditEvent = {
@@ -27,21 +27,25 @@ export function AuditPanel({ code, request, onAuthorizationEnd }: { code:string;
   const [cursor,setCursor]=useState<string|null>(null);
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState("");
+  const requestController=useRef<AbortController|null>(null);
 
   const load=useCallback(async(next?:string)=>{
+    if(requestController.current)return;
+    const controller=new AbortController();requestController.current=controller;
     setLoading(true);setError("");
     try{
       const query=new URLSearchParams({limit:"20"});if(next)query.set("cursor",next);
-      const response=await request(`/api/rooms/${code}/audit?${query}`,{cache:"no-store"});
+      const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(5_000)]);
+      const response=await request(`/api/rooms/${code}/audit?${query}`,{cache:"no-store",signal});
       if(response.status===401||response.status===403){onAuthorizationEnd("감사 기록을 볼 권한이 없습니다.");return;}
       if(!response.ok)throw new Error("행동 기록을 불러오지 못했습니다.");
       const payload=await response.json() as {events?:AuditEvent[];nextCursor?:string|null};
       setEvents((current)=>next?[...current,...(payload.events||[])]:payload.events||[]);setCursor(payload.nextCursor||null);
-    }catch(cause){setError(cause instanceof Error?cause.message:"행동 기록을 불러오지 못했습니다.");}
-    finally{setLoading(false);}
+    }catch(cause){if((cause as {name?:string}).name!=="AbortError")setError(cause instanceof Error?cause.message:"행동 기록을 불러오지 못했습니다.");}
+    finally{if(requestController.current===controller){requestController.current=null;setLoading(false);}}
   },[code,onAuthorizationEnd,request]);
 
-  useEffect(()=>{void load();const timer=window.setInterval(()=>void load(),1_000);return()=>window.clearInterval(timer);},[load]);
+  useEffect(()=>{void load();const timer=window.setInterval(()=>void load(),1_000);return()=>{window.clearInterval(timer);requestController.current?.abort();requestController.current=null;};},[load]);
 
   return <section className="live-card audit-panel" data-testid="audit-panel"><header><div><h3>행동 기록</h3><p>호스트에게만 보이는 최신순 보안 기록입니다.</p></div><span>{events.length}</span></header>{error&&<p className="live-error" role="alert">{error}</p>}{loading&&!events.length?<div className="panel-loading" aria-label="행동 기록 불러오는 중">{[0,1,2].map((row)=><span key={row}/>)}</div>:events.length?<ol className="audit-list">{events.map((event)=><li key={event.id} data-testid="audit-row"><div><b>{event.action}</b><em>{event.outcome}</em><time dateTime={event.createdAt}>{time(event.createdAt)}</time></div><dl><div><dt>actor</dt><dd>{short(event.actorMemberId)}</dd></div><div><dt>credential</dt><dd>{event.credentialClass}</dd></div><div><dt>target</dt><dd>{event.targetType}:{short(event.targetId)}</dd></div><div><dt>request</dt><dd>{short(event.requestId)}</dd></div></dl>{(event.before||event.after)&&<details><summary>버전 변화</summary><pre>{JSON.stringify({before:event.before,after:event.after},null,2)}</pre></details>}</li>)}</ol>:<div className="panel-empty"><h4>아직 기록할 중요한 행동이 없어요</h4><p>멤버, 작업, 연결, 검토 상태가 바뀌면 여기에 기록됩니다.</p></div>}{cursor&&<button className="load-more" disabled={loading} onClick={()=>void load(cursor)}>이전 기록 더 보기</button>}</section>;
 }

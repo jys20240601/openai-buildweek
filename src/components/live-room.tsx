@@ -118,6 +118,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const [selectedModels,setSelectedModels] = useState(["Codex"]);
   const syncing = useRef(false);
   const roomRef = useRef<Room | null>(null);
+  const authorizedRoom = useRef(false);
   const presenceQueue = useRef<PresencePosition | undefined>(undefined);
   const presenceSending = useRef(false);
   const presenceTimer = useRef<number | undefined>(undefined);
@@ -173,7 +174,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     onRoomChange({ connected: true, members, meId: me?.id, code: next.code, title: next.title, isHost: me?.role === "host" || me?.id === next.hostMemberId, call, speech });
   }, [onRoomChange, session?.name]);
 
-  const applyRoom = useCallback((next: Room) => { roomRef.current = next; setRoom(next); setDenied(""); setInitialRoomLoading(false); projectRoom(next); }, [projectRoom]);
+  const applyRoom = useCallback((next: Room) => { authorizedRoom.current = true; roomRef.current = next; setRoom(next); setDenied(""); setInitialRoomLoading(false); projectRoom(next); }, [projectRoom]);
   const clearProtected = useCallback((message: string) => {
     roomRef.current = null;
     presenceQueue.current = undefined;
@@ -233,7 +234,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     try {
       const response=await request(`/api/rooms/${encodeURIComponent(session.code)}`,{signal:AbortSignal.timeout(5_000)});
       if(response.status===401){
-        if(!roomRef.current&&await restoreSession())return;
+        if(!authorizedRoom.current&&!roomRef.current&&await restoreSession())return;
         clearProtected("이 연결의 권한이 만료되었거나 해제되었습니다.");
         return;
       }

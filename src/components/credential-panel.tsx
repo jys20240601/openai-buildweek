@@ -45,20 +45,25 @@ export function CredentialPanel({ code, request, onAuthorizationEnd }: { code: s
   const [confirmation,setConfirmation]=useState<Confirmation|null>(null);
   const [submitting,setSubmitting]=useState(false);
   const headingRef=useRef<HTMLHeadingElement>(null);
+  const requestController=useRef<AbortController|null>(null);
+  const loaded=useRef(false);
 
   const load=useCallback(async()=>{
-    setLoading(true);setError("");
+    if(requestController.current)return;
+    const controller=new AbortController();requestController.current=controller;
+    if(!loaded.current)setLoading(true);setError("");
     try{
-      const response=await request(`/api/rooms/${code}/credentials`,{cache:"no-store"});
+      const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(5_000)]);
+      const response=await request(`/api/rooms/${code}/credentials`,{cache:"no-store",signal});
       if(response.status===401||response.status===403){onAuthorizationEnd("이 연결의 권한이 만료되었거나 해제되었습니다.");return;}
       if(!response.ok)throw new Error("연결 목록을 불러오지 못했습니다.");
       const payload=await response.json() as {credentials?:Credential[]};
-      setCredentials(Array.isArray(payload.credentials)?payload.credentials:[]);
-    }catch(cause){setError(cause instanceof Error?cause.message:"연결 목록을 불러오지 못했습니다.");}
-    finally{setLoading(false);}
+      setCredentials(Array.isArray(payload.credentials)?payload.credentials:[]);loaded.current=true;
+    }catch(cause){if((cause as {name?:string}).name!=="AbortError")setError(cause instanceof Error?cause.message:"연결 목록을 불러오지 못했습니다.");}
+    finally{if(requestController.current===controller){requestController.current=null;setLoading(false);}}
   },[code,onAuthorizationEnd,request]);
 
-  useEffect(()=>{void load();const timer=window.setInterval(()=>void load(),1_000);return()=>window.clearInterval(timer);},[load]);
+  useEffect(()=>{void load();const timer=window.setInterval(()=>void load(),1_000);return()=>{window.clearInterval(timer);requestController.current?.abort();requestController.current=null;};},[load]);
   useEffect(()=>{if(confirmation)headingRef.current?.focus();},[confirmation]);
 
   async function revoke(){
