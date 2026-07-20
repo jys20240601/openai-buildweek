@@ -1,8 +1,8 @@
 ---
 phase: 01-collaboration-contracts-and-security-foundation
-reviewed: 2026-07-20T11:07:20Z
+reviewed: 2026-07-20T12:21:35Z
 depth: standard
-files_reviewed: 47
+files_reviewed: 49
 files_reviewed_list:
   - package.json
   - playwright.config.ts
@@ -51,103 +51,60 @@ files_reviewed_list:
   - tests/phase1-live-room-ui.spec.ts
   - tests/phase1-ui-states.spec.ts
   - tests/phase1-workflow-projection.spec.ts
+  - src/app/api/rooms/[code]/artifacts/[artifactId]/review/route.ts
+  - src/app/api/rooms/[code]/mention-assignments/route.ts
 findings:
-  critical: 4
-  warning: 6
+  critical: 0
+  warning: 3
   info: 0
-  total: 10
+  total: 3
 status: issues_found
 ---
 
 # Phase 01 Code Review
 
-**Reviewed:** 2026-07-20T11:07:20Z  
-**Depth:** standard  
-**Files Reviewed:** 47  
-**Status:** issues_found
+Reviewed: 2026-07-20T12:21:35Z
+Depth: standard
+Files reviewed: 49
+Status: issues found
+Review mode: gsd-code-reviewer generic-agent workaround
 
 ## Summary
 
-The phase establishes useful server-owned task and projection primitives, but it is not safe to ship as the collaboration/security foundation yet. Agent credentials can administer human credentials and finalize artifact approval, the browser cannot complete one advertised legal task transition, and repeated artifact review changes can commit without a corresponding causal audit event. Several UI paths also diverge from their canonical server state or from the locked accessibility contract.
+The iteration-two fixes close all four prior critical findings and five of the six prior warnings. The former cross-surface projection warning is only conditionally fixed: synchronization works while the Office tab is mounted, but stops on the other tabs. Two additional robustness gaps remain in newly exposed artifact submission and credential-denial paths.
+
+The supplied verification result (`npm test`, 53/53 passing) is acknowledged, but the passing suite does not exercise the three paths below.
 
 ## Narrative Findings (AI reviewer)
 
-## Critical Issues
-
-### CR-01 [BLOCKER]: Agent-scoped credentials can revoke human and sibling credentials
-
-**Files:** `src/app/api/mcp/route.ts:46-59`, `src/lib/auth-store.ts:78-106`, `src/lib/collab-store.ts:350-368`  
-**Issue:** `currentAgentUser` authenticates an `account-agent` credential with only `draft.write`, but the resulting MCP server registers `list_account_credentials` and `revoke_account_credential`. Likewise, every room principal, including a `room-agent`, receives `list_room_credentials` and `revoke_room_credential`. The backing revoke functions scope only by user/member ownership, not by the caller's credential class or a management scope, so an AI token can enumerate and revoke browser sessions, sibling agents, launches, or every credential with `all:true`. This breaks the required separation between account, browser, and room-agent capabilities and gives a compromised agent a direct human-session denial-of-service primitive.
-
-**Fix:** Reserve credential enumeration and sibling/revoke-all operations for an interactive browser principal carrying a dedicated `credential.manage` scope. Do not register those MCP tools for account-agent or room-agent principals. If an agent needs disconnect support, expose only a self-revoke operation bound to the currently presented credential ID. Add negative tests proving account-agent and room-agent tokens cannot list or revoke browser/sibling credentials.
-
-### CR-02 [BLOCKER]: Resident AI can cross the human artifact-approval boundary
-
-**Files:** `src/app/api/mcp/route.ts:84-87`, `src/lib/collab-policy.ts:25-29`, `src/lib/collab-store.ts:596-602`, `src/components/live-room.tsx:481-499`, `public/wedig-agent.mjs:63-64`  
-**Issue:** `review_room_artifact` is registered for every authenticated room credential. Authorization checks only the member's host role, so a host-owned `room-agent` can set an artifact to `approved`; the resident prompt explicitly tells it to do so. Approved artifacts are immediately returned by the public artifact query. Meanwhile, the active Live Room renders neither the already-implemented artifact submission handler nor human review controls. The only judge-visible automated path therefore lets AI perform the approval that makes an artifact public, contrary to the project's mandatory human approval boundary.
-
-**Fix:** Enforce `auth.credentialClass === "browser"` (and a dedicated human-review capability) in the domain review command, not only in UI or MCP registration. Replace the agent tool with a non-authoritative review recommendation/proposal if AI review is desired. Render browser-only artifact submission/review controls in the Live Room, and add a test showing a host room-agent is denied while the host browser can approve and expose the artifact.
-
-### CR-03 [BLOCKER]: The UI advertises a legal change-request transition that always fails
-
-**Files:** `src/components/live-room.tsx:351-357`, `src/lib/collab-store.ts:160-163`, `src/lib/collab-store.ts:511-514`  
-**Issue:** For a submitted task, the server returns `in_progress` in `allowedActions`, but the transition contract requires a non-empty change-request note. `transitionRoomTask` supplies a reason only for `cancelled` and `rejected`, so clicking the rendered “request changes” action always reaches `INVALID_INPUT`. This makes one of the eight canonical workflow edges unreachable from the primary UI. The same UI also substitutes a fixed generic sentence for terminal decisions instead of collecting the actual reason shown later on the task card.
-
-**Fix:** Before `submitted -> in_progress`, collect a required change-request note and include it in the PATCH. Collect an explicit reason for reject/cancel as well. Keep the action pending only for the affected task and add UI-level tests that exercise change request, resubmission, rejection, and cancellation through the rendered controls rather than direct API calls.
-
-### CR-04 [BLOCKER]: Artifact state can change without a corresponding append-only audit event
-
-**Files:** `src/lib/collab-store.ts:665-675`, `src/lib/audit-store.ts:53-68`  
-**Issue:** `reviewArtifact` updates the artifact on every call, but its audit request ID is deterministic from only artifact ID and decision. `appendAuditEvent` uses `INSERT OR IGNORE` and treats any matching `(room, action, outcome, requestId)` as replay without comparing payloads or preventing the mutation. An `approved -> rejected -> approved` sequence therefore commits the final approval while the second approval produces no new audit sequence; the newest ledger event still says rejected. Repeating the same decision also changes `reviewed_at` despite the MCP tool claiming idempotency.
-
-**Fix:** Give artifact reviews an expected version and caller-supplied command ID, settle the command before mutating, and return the prior receipt for an exact replay. Every distinct accepted review transition must append a unique causal event in the same transaction. At minimum, reject incompatible reuse after comparing a stored fingerprint; do not derive idempotency identity solely from the desired decision. Add approve/reject/approve and concurrent replay tests that compare artifact state with ledger order.
-
 ## Warnings
 
-### WR-01 [WARNING]: Audit pagination disappears on the next polling tick
+### WR-01 [WARNING]: Live projection synchronization stops outside the Office tab
 
-**File:** `src/components/audit-panel.tsx:32-48`  
-**Issue:** Loading with a cursor appends older events, but the one-second interval immediately calls `load()` without a cursor, replacing the entire array with the newest page and replacing the older cursor. A host can click “load more,” but those rows disappear within one second, making historical audit inspection effectively unusable.
+**Files:** `src/components/post-detail.tsx:55`, `src/components/office.tsx:19`, `tests/phase1-cross-surface.spec.ts:249`
 
-**Fix:** Keep the loaded historical window and merge a refreshed head page by event ID/sequence, or separate head polling from cursor pagination. Preserve the oldest `nextCursor` until the user explicitly resets the history view. Add a test that advances fake time after loading page two and asserts both pages remain visible and deduplicated.
+**Issue:** `PostDetail` conditionally mounts `Office` only while the Office tab is selected (`src/components/post-detail.tsx:55-65`). `Office` is the sole owner of the room snapshot callback that updates the parent projection (`src/components/office.tsx:19-23`). Switching to Progress or Artifacts therefore unmounts the live room polling/SSE path. A peer or resident agent can mutate the room while those tabs are visible, leaving the post header and selected projection stale until the user returns to Office. The cross-surface test mutates the room while Office is still mounted and only then switches tabs (`tests/phase1-cross-surface.spec.ts:249-264`), so it does not cover this recurrence of the prior projection finding.
 
-### WR-02 [WARNING]: Post and room projections diverge after a live mutation
+**Fix:** Keep a lightweight room-projection subscription in a tab-independent parent/hook, or keep the synchronization owner mounted independently of the visible tab. Add a test that switches away from Office, performs a peer/API mutation, and verifies the header and active tab update without reopening Office.
 
-**Files:** `src/components/post-detail.tsx:14-64`, `src/components/office.tsx:11-30`  
-**Issue:** `PostDetail` renders the server-loaded `post.projection` in the post header, progress tab, and artifact tab. `Office` updates only its own local projection when Live Room polling observes task/artifact changes. After a transition, the simultaneously visible post panel remains stale until a full navigation/reload while the office shows the new value, violating the single canonical cross-surface presentation.
+### WR-02 [WARNING]: Ambiguous artifact submission retries create duplicate artifacts
 
-**Fix:** Hoist the live projection into `PostDetail` and update it from `LiveRoom`, or trigger a server-component refresh after accepted mutations. Pass the current value to every projection consumer. Add a test that opens the page first, performs a room mutation, and then compares post, office, progress, and artifact projection payloads without reloading.
+**Files:** `src/components/live-room.tsx:384`, `src/lib/collab-store.ts:674`
 
-### WR-03 [WARNING]: Cancelled tasks keep their owner visually “working” forever
+**Issue:** Every `submitArtifact` attempt creates a fresh `idempotencyKey` with `clientId()` (`src/components/live-room.tsx:384-400`). If the server commits but the response is lost, the catch path leaves the selected inputs available for retry; the next click uses a new key. The store deduplicates only the same member/key pair (`src/lib/collab-store.ts:674-690`), so the retry creates a second pending artifact instead of recovering the first submission. This is now judge-visible because the fixed UI renders artifact submission, but no lost-response artifact test covers it.
 
-**File:** `src/components/live-room.tsx:158-163`  
-**Issue:** The fallback work-state projection excludes `approved` and `rejected` tasks but omits the canonical terminal state `cancelled`. When an otherwise idle member owns a cancelled task, every snapshot maps that member back to `working`, producing a false server-observed presence state.
+**Fix:** Retain a stable artifact operation key for the normalized task/file/text submission until success or an input change, and reconcile an ambiguous failure with a snapshot before allowing a new operation. Add a lost-response retry test that proves only one artifact is stored.
 
-**Fix:** Derive activity from an explicit active-state set (for example `queued`, `in_progress`, and `submitted`, according to the intended display semantics) or reuse the canonical terminal-state definition. Add cancellation coverage that asserts the member is no longer shown as working.
+### WR-03 [WARNING]: Room-agent credential REST denials surface as internal errors
 
-### WR-04 [WARNING]: A mention-driven call moves the player while an editable field has focus
+**Files:** `src/app/api/rooms/[code]/credentials/route.ts:8`, `src/lib/collab-store.ts:354`, `src/lib/collab-policy.ts:28`, `tests/phase1-credentials-audit.spec.ts:207`
 
-**File:** `src/components/pixel-office-game.tsx:288-304`  
-**Issue:** The editable-focus guard returns only when `targetSource !== "call"`. If a call target exists, the mole continues auto-moving while chat/input/select/contenteditable focus is active. This contradicts the locked interaction rule that all movement pauses during editable focus and resumes after blur, and can shift the game while the user is composing text.
+**Issue:** Both credential route methods call default room authorization and then invoke domain methods that require `credential.manage` (`src/app/api/rooms/[code]/credentials/route.ts:8-21`). A room-agent bearer therefore passes the default read check, then `roomCredentials` or `revokeRoomCredential` throws at the policy boundary (`src/lib/collab-store.ts:354-373`; `src/lib/collab-policy.ts:28-31`). Neither method catches that failure, so a valid denial escapes as an unhandled 500 rather than the stable 403 response and shared authorization-denied audit path. The current negative coverage checks only that credential tools are absent from MCP (`tests/phase1-credentials-audit.spec.ts:207-208`), not direct REST access. Credential mutation remains blocked, so this is an error-handling and observability warning rather than a security blocker.
 
-**Fix:** Pause movement unconditionally while `typing()` is true, retaining the call target so it can resume after blur. Add a test that seeds a call, focuses chat, verifies position stays fixed, then blurs and verifies movement resumes.
-
-### WR-05 [WARNING]: Reduced-motion changes do not stop Phaser movement or existing tweens
-
-**File:** `src/components/pixel-office-game.tsx:124-130`, `src/components/pixel-office-game.tsx:183-191`, `src/components/pixel-office-game.tsx:288-306`  
-**Issue:** The media-query listener updates a ref and label only. It does not kill tweens already running, and `animate` returns early when the moving flag is unchanged, so a tween started before the preference change continues indefinitely. Pointer/call/keyboard target movement also continues in reduced-motion mode; only idle roaming is disabled. The UI contract requires both decorative and functional stepped animation to stop.
-
-**Fix:** Route preference changes into the scene, kill/reset every mole tween immediately, and either snap functional targets to their final state or suppress animated traversal while reduced motion is active. Cover both initial `reduce` and a runtime media-query toggle.
-
-### WR-06 [WARNING]: Mention assignment can leave partial work and duplicate it on retry
-
-**File:** `src/components/live-room.tsx:396-412`  
-**Issue:** A mention command first persists chat and then creates target tasks in parallel without command IDs. If one task request fails, the chat and any successful tasks remain committed while the UI reports only a generic failure. Retrying the unchanged draft creates another chat message and duplicate tasks because the server generates fresh idempotency identities.
-
-**Fix:** Give the overall command a stable client operation ID and each target a deterministic derived command ID. Prefer a server-side bulk command that commits the chat/task set atomically; otherwise use settled results, refresh immediately, and report exactly which assignments succeeded so retry targets only failures. Add a partial-failure/retry test.
+**Fix:** Authorize both route methods with `authorize(request, code, "credential.manage")`, or translate domain failures through the shared `caught` helper. Add direct room-agent GET and DELETE tests that expect 403 and verify no credential state changes.
 
 ---
 
-_Reviewed: 2026-07-20T11:07:20Z_  
-_Reviewer: the agent (gsd-code-reviewer)_  
+_Reviewed: 2026-07-20T12:21:35Z_
+_Reviewer: the agent (gsd-code-reviewer; generic-agent workaround)_
 _Depth: standard_
