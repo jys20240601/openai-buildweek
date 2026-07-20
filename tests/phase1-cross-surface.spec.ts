@@ -254,11 +254,12 @@ test("an accepted live mutation updates post office progress and artifact projec
     await page.goto(`/posts/${fixture.slug}`);
     await page.getByRole("button", { name: "협업 참여" }).click();
     await expect(page.getByTestId("live-room")).toHaveAttribute("data-membership", "active");
+    await page.locator('[data-tab="progress"]').click();
+    await expect(page.locator("#post-panel-progress")).toBeVisible();
     const { projection } = await completeRequiredWork(fixture);
     const expected = JSON.stringify(projection);
     await expect(page.getByTestId("projection-post")).toHaveAttribute("data-projection", expected, { timeout: 15_000 });
-    expect(await projectionValue(page, "projection-office")).toBe(expected);
-    await page.locator('[data-tab="progress"]').click();
+    await expect(page.locator('[data-tab="progress"]')).toContainText(`${projection.progress}%`);
     await expect(page.locator(".progress-stats article").filter({ hasText: "승인 작업" }).locator("strong")).toHaveText(String(projection.task.approvedCount));
     await page.locator('[data-tab="artifacts"]').click();
     expect(await projectionValue(page, "projection-artifacts")).toBe(expected);

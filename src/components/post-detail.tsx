@@ -53,7 +53,7 @@ export function PostDetail({ post }: { post: ProjectedPost }) {
         <TabButton current={tab} id="artifacts" onClick={setTab}>{t("artifacts")}</TabButton>
       </div>
       <section id="post-panel-office" className="tab-panel" role="tabpanel" aria-labelledby="post-tab-office" hidden={tab !== "office"}>
-        {tab === "office" && <Office key={post.slug} postSlug={post.slug} postTitle={post.title} projection={projection} onProjectionChange={setProjection} />}
+        <Office key={post.slug} postSlug={post.slug} postTitle={post.title} projection={projection} onProjectionChange={setProjection} />
       </section>
       <section id="post-panel-outline" className="tab-panel" role="tabpanel" aria-labelledby="post-tab-outline" hidden={tab !== "outline"}>
         {tab === "outline" && <Outline post={post} />}
