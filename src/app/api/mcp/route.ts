@@ -8,10 +8,12 @@ import { publicOrigin } from "@/lib/auth-store";
 import { createPostDraft,findCommunityPost,listCommunityPosts } from "@/lib/post-store";
 import { listAuditEvents } from "@/lib/audit-store";
 import { readRoomEventRange } from "@/lib/room-event-store";
+import { RUN_STATES,authenticateAgentRunRequest,claimAgentRun,commandAgentRun,listAgentRuns,rekeyAgentRunAuthority } from "@/lib/agent-run-store";
 
 const result=(data:Record<string,unknown>)=>({content:[{type:"text" as const,text:JSON.stringify(data)}],structuredContent:data});
 const failure=(text:string,errorCode?:string)=>{const data=errorCode?{error:text,errorCode}:undefined;return{content:[{type:"text" as const,text:data?JSON.stringify(data):text}],structuredContent:data,isError:true};};
 const commandFailure=(error:unknown,text:string)=>{const message=error instanceof Error?error.message:"";const code=message==="FORBIDDEN"?"FORBIDDEN":message==="IDEMPOTENCY_CONFLICT"?"CONFLICT":["STALE_VERSION","INVALID_TRANSITION","DEPENDENCY_BLOCKED","TASK_GATE_BLOCKED","DEPENDENCY_CYCLE","INVALID_DEPENDENCY","INVALID_INPUT"].includes(message)?message:"REQUEST_FAILED";return failure(text,code);};
+const runCommandFailure=(error:unknown,text:string)=>{const message=error instanceof Error?error.message:"",code=message==="IDEMPOTENCY_CONFLICT"?"CONFLICT":message==="FENCE_MISMATCH"?"STALE_FENCE":["WAKEUP_NOT_FOUND","RUN_NOT_FOUND"].includes(message)?"NOT_FOUND":message==="WAKEUP_UNAVAILABLE"?"CLAIM_CONFLICT":["UNAUTHORIZED","FORBIDDEN","STALE_VERSION","INVALID_TRANSITION","LEASE_EXPIRED","CLAIM_COMMAND_MISMATCH","RECOVERY_LIMIT","INVALID_INPUT"].includes(message)?message:"REQUEST_FAILED";return failure(text,code);};
 const READ={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
 const WRITE={readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false};
 const encodingDamaged=(input:Record<string,unknown>)=>{const text=Object.values(input).filter(value=>typeof value==="string").join(" "),marks=(text.match(/\?/g)||[]).length;return marks>=6&&marks/text.length>.12;};
@@ -30,7 +32,7 @@ function validAiChat(body:string){
 function createServer(context:McpRequestContext){
   const server=new McpServer({name:"opencollab",version:"2.0.0"});
   const request=context.requestInfo?context.requestInfo as unknown as Request:undefined;
-  const auth=request?authenticate(request):undefined,account=request?currentAgentUser(request):null;
+  const auth=request?authenticate(request):undefined,runAuth=request?authenticateAgentRunRequest(request):undefined,account=request?currentAgentUser(request):null;
 
   server.registerTool("search_posts",{description:"Search public WeDig posts.",inputSchema:z.object({query:z.string().trim().max(200).default("")}),annotations:READ},({query})=>{
     const needle=query.toLowerCase(),matches=[...listCommunityPosts(),...posts].filter(post=>!needle||[post.title,post.summary,post.status,...post.roles].some(value=>value.toLowerCase().includes(needle)));
@@ -45,6 +47,26 @@ function createServer(context:McpRequestContext){
   if(account)server.registerTool("create_post_draft",{description:"Create a private WeDig post draft from the authenticated user's current AI session. Exclude secrets, personal data, and unrelated conversation.",inputSchema:z.object({title:z.string().trim().min(1).max(160),goal:z.string().trim().min(1).max(6000),currentResult:z.string().trim().min(1).max(6000),stuckPoint:z.string().trim().min(1).max(6000),neededHelp:z.string().trim().min(1).max(6000),doneWhen:z.string().trim().min(1).max(6000),license:z.enum(["CC-BY-4.0","MIT","Apache-2.0"]).default("CC-BY-4.0")}),annotations:WRITE},input=>{if(encodingDamaged(input))return failure("Encoding damaged: preserve Korean as UTF-8; use ASCII-only Node source with JSON \\uXXXX escapes and retry with a fresh token.");const draft=createPostDraft(account.id,input);return result({status:"private_human_review",...draft,previewUrl:new URL(draft.previewUrl,publicOrigin(request!)).toString()});});
   if(auth){
   server.registerTool("list_room_events",{description:"List committed room events after an integer cursor.",inputSchema:z.object({after:z.number().int().min(0).default(0),limit:z.number().int().min(1).max(200).default(100)}),annotations:READ},({after,limit})=>result(readRoomEventRange(auth.roomId,{after,limit},()=>snapshot(auth))));
+  server.registerTool("list_agent_runs",{description:"List bounded agent-run projections visible to this room member.",inputSchema:z.object({limit:z.number().int().min(1).max(100).default(100)}),annotations:READ},({limit})=>{
+    try{return result({runs:listAgentRuns(auth,limit)});}catch(error){return runCommandFailure(error,"Run list rejected");}
+  });
+  if(auth.credentialClass==="room-agent"){
+    server.registerTool("claim_agent_run",{description:"Claim one queued wakeup with optimistic version and fence checks.",inputSchema:z.object({wakeupId:z.string().uuid(),expectedVersion:z.number().int().min(0),expectedFence:z.number().int().min(0),commandId:z.string().trim().min(1).max(400)}),annotations:{...WRITE,idempotentHint:true}},input=>{
+      try{return result(claimAgentRun(auth,input));}catch(error){return runCommandFailure(error,"Run claim rejected");}
+    });
+    server.registerTool("recover_agent_run_authority",{description:"Recover a claimed run credential once using the original claim command.",inputSchema:z.object({runId:z.string().uuid(),claimCommandId:z.string().trim().min(1).max(400),expectedVersion:z.number().int().min(0),expectedFence:z.number().int().min(0),commandId:z.string().trim().min(1).max(400)}),annotations:{...WRITE,idempotentHint:true}},({runId,...input})=>{
+      try{return result(rekeyAgentRunAuthority(auth,runId,input));}catch(error){return runCommandFailure(error,"Run authority recovery rejected");}
+    });
+  }
+  if(auth.credentialClass==="browser"&&auth.role==="host"){
+    const hostRunSchema=z.object({runId:z.string().uuid(),expectedVersion:z.number().int().min(0),expectedFence:z.number().int().min(0),commandId:z.string().trim().min(1).max(400)});
+    server.registerTool("cancel_agent_run",{description:"Host: cancel one active or queued agent run.",inputSchema:hostRunSchema,annotations:{...WRITE,destructiveHint:true,idempotentHint:true}},({runId,...input})=>{
+      try{return result(commandAgentRun(auth,runId,{action:"cancel",...input}));}catch(error){return runCommandFailure(error,"Run cancellation rejected");}
+    });
+    server.registerTool("retry_agent_run",{description:"Host: create a fresh queued retry from a retryable terminal run.",inputSchema:hostRunSchema,annotations:{...WRITE,idempotentHint:true}},({runId,...input})=>{
+      try{return result(commandAgentRun(auth,runId,{action:"retry",...input}));}catch(error){return runCommandFailure(error,"Run retry rejected");}
+    });
+  }
   if(auth.role==="host")server.registerTool("list_room_audit",{description:"Host: list redacted append-only room audit events newest first.",inputSchema:z.object({limit:z.number().int().min(1).max(100).default(50),cursor:z.string().regex(/^\d+$/).optional()}),annotations:READ},({limit,cursor})=>result(listAuditEvents(auth.roomId,{limit,cursor})));
   if(auth.credentialClass==="browser"){
     server.registerTool("list_room_credentials",{description:"List this room member's redacted browser and resident-agent credential metadata.",inputSchema:z.object({}),annotations:READ},()=>result({credentials:roomCredentials(auth,request)}));
@@ -80,11 +102,19 @@ function createServer(context:McpRequestContext){
     try{const presence=heartbeat(auth,input,commandId);if(!presence.replayed)publishRoomEvent(auth.roomId,{type:"presence",...presence});return result({presence});}catch(error){return commandFailure(error,"Heartbeat rejected");}
   });
   }
+  if(runAuth){
+    server.registerTool("heartbeat_agent_run",{description:"Renew this run's lease with matching version and fence authority.",inputSchema:z.object({runId:z.string().uuid(),expectedVersion:z.number().int().min(0),expectedFence:z.number().int().min(0),commandId:z.string().trim().min(1).max(400)}),annotations:{...WRITE,idempotentHint:true}},({runId,...input})=>{
+      try{return result(commandAgentRun(runAuth,runId,{action:"renew",...input}));}catch(error){return runCommandFailure(error,"Run heartbeat rejected");}
+    });
+    server.registerTool("transition_agent_run",{description:"Transition this run through the fenced lifecycle; offline releases connector authority.",inputSchema:z.object({runId:z.string().uuid(),toState:z.enum(RUN_STATES),expectedVersion:z.number().int().min(0),expectedFence:z.number().int().min(0),commandId:z.string().trim().min(1).max(400),reason:z.string().trim().min(1).max(200).optional()}),annotations:{...WRITE,idempotentHint:true}},({runId,toState,...input})=>{
+      try{return result(commandAgentRun(runAuth,runId,{action:toState==="offline"?"release":"transition",toState,...input}));}catch(error){return runCommandFailure(error,"Run transition rejected");}
+    });
+  }
   return server;
 }
 
 const mcp=createMcpHandler(createServer);
-const handle=(request:Request)=>request.headers.has("authorization")&&!authenticate(request)&&!currentAgentUser(request)
+const handle=(request:Request)=>request.headers.has("authorization")&&!authenticate(request)&&!authenticateAgentRunRequest(request)&&!currentAgentUser(request)
   ?Promise.resolve(Response.json({error:"Unauthorized",errorCode:"UNAUTHORIZED"},{status:401,headers:{"WWW-Authenticate":"Bearer"}}))
   :mcp.fetch(request);
 export const runtime="nodejs";

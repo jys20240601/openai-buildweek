@@ -198,8 +198,8 @@ test("selected browser and room-agent revocation leaves sibling sessions valid w
     const fixture = await roomFixture("room-revoke");
     const [host] = fixture.clients;
     try {
-      const one = await host.post(`/api/rooms/${fixture.code}/agent-token`, { headers: auth(fixture.hostToken) });
-      const two = await host.post(`/api/rooms/${fixture.code}/agent-token`, { headers: auth(fixture.hostToken) });
+      const one = await host.post(`/api/rooms/${fixture.code}/agent-token`, { headers: auth(fixture.hostToken),data:{commandId:"issue-room-agent-one"} });
+      const two = await host.post(`/api/rooms/${fixture.code}/agent-token`, { headers: auth(fixture.hostToken),data:{commandId:"issue-room-agent-two"} });
       expect(one.status()).toBe(201);
       expect(two.status()).toBe(201);
       const firstAgent = String((await one.json()).token);
@@ -246,8 +246,8 @@ test("room-agent credential REST access returns audited 403 responses without mu
   const [host] = fixture.clients;
   try {
     const issued = await Promise.all([
-      host.post(`/api/rooms/${fixture.code}/agent-token`, { headers: auth(fixture.hostToken) }),
-      host.post(`/api/rooms/${fixture.code}/agent-token`, { headers: auth(fixture.hostToken) }),
+      host.post(`/api/rooms/${fixture.code}/agent-token`, { headers: auth(fixture.hostToken),data:{commandId:"issue-denied-agent-one"} }),
+      host.post(`/api/rooms/${fixture.code}/agent-token`, { headers: auth(fixture.hostToken),data:{commandId:"issue-denied-agent-two"} }),
     ]);
     expect(issued.map((response) => response.status())).toEqual([201, 201]);
     const agents = await Promise.all(issued.map((response) => response.json() as Promise<{ token: string; credentialId: string }>));
@@ -259,7 +259,7 @@ test("room-agent credential REST access returns audited 403 responses without mu
     expect(await deniedGet.json()).toEqual({ error: "Forbidden", errorCode: "FORBIDDEN" });
     const deniedDelete = await host.delete(`/api/rooms/${fixture.code}/credentials`, {
       headers: { ...auth(agents[0].token), "x-request-id": `${requestId}-delete` },
-      data: { credentialId: agents[1].credentialId },
+      data: { credentialId: agents[1].credentialId,commandId:`${requestId}-delete-command` },
     });
     expect(deniedDelete.status()).toBe(403);
     expect(await deniedDelete.json()).toEqual({ error: "Forbidden", errorCode: "FORBIDDEN" });
@@ -350,7 +350,7 @@ test("mention assignment bulk commands roll back mixed targets and replay withou
     expect(created.status()).toBe(201);
     expect(await created.json()).toMatchObject({ replayed: false, tasks: [{ title: "원자 작업" }] });
     const replay = await request([valid]);
-    expect(replay.status()).toBe(201);
+    expect(replay.status()).toBe(200);
     expect(await replay.json()).toMatchObject({ replayed: true, tasks: [{ title: "원자 작업" }] });
     const final = await host.get(`/api/rooms/${fixture.code}`, { headers: auth(fixture.hostToken) }).then((response) => response.json());
     expect(final.room.messages.filter((message: { body: string }) => message.body === body)).toHaveLength(1);
@@ -407,7 +407,7 @@ test("host-only room audit is redacted, causally ordered, and replay-safe across
   const [host, member] = fixture.clients;
   try {
     const review = await host.post(`/api/rooms/${fixture.code}/requests/${fixture.memberId}/review`, {
-      headers: auth(fixture.hostToken), data: { decision: "approved" },
+      headers: auth(fixture.hostToken), data: { decision: "approved",commandId:"approve-audit-member" },
     });
     expect(review).toBeOK();
     const task = {
@@ -416,7 +416,7 @@ test("host-only room audit is redacted, causally ordered, and replay-safe across
       body: "secret-token-canary prompt-body-canary reasoning-canary",
       idempotencyKey: "audit-task-replay",
     };
-    const runControl=await member.post(`/api/rooms/${fixture.code}/heartbeat`,{headers:auth(fixture.memberToken),data:{state:"working",detail:"reasoning-canary"}});
+    const runControl=await member.post(`/api/rooms/${fixture.code}/heartbeat`,{headers:auth(fixture.memberToken),data:{state:"working",detail:"reasoning-canary",commandId:"audit-heartbeat"}});
     expect(runControl).toBeOK();
     const created = await host.post(`/api/rooms/${fixture.code}/tasks`, { headers: auth(fixture.hostToken), data: task });
     const replay = await host.post(`/api/rooms/${fixture.code}/tasks`, { headers: auth(fixture.hostToken), data: task });

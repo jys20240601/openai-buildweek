@@ -4,7 +4,7 @@ import { authorizeAction,type CollabPrincipal } from "@/lib/collab-policy";
 import { commandFingerprint,findCommandReceipt,storeCommandReceipt,type CommandReceipt } from "@/lib/command-receipt-store";
 import { credentialById,credentialForSecretRecord,issueCredential,revokeCredential } from "@/lib/credential-store";
 import { database } from "@/lib/db";
-import { appendRoomEvent,notifyCommittedRoomEvents,type RoomEvent,type RoomEventType } from "@/lib/room-event-store";
+import { appendRoomEvent,notifyCommittedRoomEvents,type RoomEvent } from "@/lib/room-event-store";
 
 type Value=string|number|bigint|Uint8Array|null;
 type Row=Record<string,Value>;
@@ -256,12 +256,13 @@ export function authenticateAgentRunRequest(request:Request,expectedCode?:string
 }
 
 export function commandAgentRun(auth:AgentRunCommandAuth,runIdInput:string,input:AgentRunCommandInput,connection:DatabaseSync=database()){
-  const runId=identifier(runIdInput),commandId=command(input.commandId),expectedVersion=integer(input.expectedVersion),expectedFence=integer(input.expectedFence),action=input.action,toState=input.toState,reason=input.reason?.normalize("NFC").trim();
-  if(!["renew","transition","complete","release","cancel","retry"].includes(action)||toState!==undefined&&!RUN_STATES.includes(toState)||reason&&[...reason].length>200)throw new Error("INVALID_INPUT");
-  const targetState=action==="complete"?"done":toState,capability=`agent.run.${action==="complete"?"transition":action}`,fingerprint=commandFingerprint({runId,action,toState:targetState||null,expectedVersion,expectedFence,reason:reason||null}),receiptKey=key(auth,capability,commandId),now=new Date().toISOString();
+  const runId=identifier(runIdInput),commandId=command(input.commandId),expectedVersion=integer(input.expectedVersion),expectedFence=integer(input.expectedFence),requestedAction=input.action,action=requestedAction==="complete"?"transition":requestedAction,toState=input.toState,reason=input.reason?.normalize("NFC").trim();
+  if(!["renew","transition","complete","release","cancel","retry"].includes(requestedAction)||toState!==undefined&&!RUN_STATES.includes(toState)||reason&&[...reason].length>200)throw new Error("INVALID_INPUT");
+  const targetState=requestedAction==="complete"?"done":toState,capability=`agent.run.${action}`,fingerprint=commandFingerprint({runId,action,toState:targetState||null,expectedVersion,expectedFence,reason:reason||null}),receiptKey=key(auth,capability,commandId),now=new Date().toISOString();
   connection.exec("BEGIN IMMEDIATE");
   try{
     const replay=findCommandReceipt(connection,receiptKey,fingerprint);if(replay){connection.exec("COMMIT");return mutationReplayResult(replay);}
+    if(auth.credentialClass==="run"&&auth.revokedAt)throw new Error("UNAUTHORIZED");
     const row=connection.prepare("SELECT * FROM agent_runs WHERE id=? AND room_id=?").get(runId,auth.roomId) as Row|undefined;if(!row)throw new Error("RUN_NOT_FOUND");
     assertMember(auth,connection);
     if(action==="cancel"||action==="retry")assertHost(auth,now,connection);
