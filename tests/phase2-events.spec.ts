@@ -33,7 +33,7 @@ test("EVNT-01 migration is idempotent and empty cursor is zero",async({},testInf
   expect(prepared.status,prepared.stderr).toBe(0);const database=new DatabaseSync(databasePath);
   try{
     migrateDatabase(database);migrateDatabase(database);
-    expect(database.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({count:8});
+    expect(database.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({count:9});
     expect(database.prepare("SELECT event_sequence FROM rooms WHERE id='legacy-room'").get()).toMatchObject({event_sequence:0});
     expect(database.prepare("SELECT COUNT(*) count FROM room_events").get()).toMatchObject({count:0});
     expect(database.prepare("SELECT COUNT(*) count FROM command_receipts").get()).toMatchObject({count:0});
@@ -81,6 +81,33 @@ test("EVNT-01 events serialize parallel mutations and REST MCP envelopes agree",
     const response=await mcp(room.api,room.token,"list_room_events",{after:0,limit:200});expect(response).toBeOK();
     const raw=await response.text(),data=raw.split(/\r?\n/).find(line=>line.startsWith("data: "));expect(data).toBeTruthy();
     const rpc=JSON.parse(data!.slice(6));expect(rpc.result.structuredContent).toEqual(after);
+  }finally{await room.api.dispose();}
+});
+
+test("EVNT-01 replay cursor repair restart and SSE expose one durable sequence",async()=>{
+  const room=await fixture("cursor-repair");
+  try{
+    for(const [index,body] of ["replay one","replay two"].entries())expect(await room.api.post(`/api/rooms/${room.code}/messages`,{headers:auth(room.token),data:{body,commandId:`replay-${index}`}})).toBeOK();
+    const replay=await range(room.api,room.code,room.token,0);expect(replay.kind).toBe("events");expect(replay.events.map((event:{sequence:number})=>event.sequence)).toEqual(Array.from({length:replay.latestSequence},(_,index)=>index+1));
+    const missing=await room.api.get(`/api/rooms/${room.code}/event-range`,{headers:auth(room.token)});expect(missing).toBeOK();const repair=await missing.json();expect(repair).toMatchObject({kind:"repair",reason:"missing",cursor:replay.latestSequence});expect(repair.snapshot.latestSequence).toBe(repair.cursor);
+    const ahead=await room.api.get(`/api/rooms/${room.code}/event-range?after=${replay.latestSequence+10}`,{headers:auth(room.token)});expect(ahead).toBeOK();expect(await ahead.json()).toMatchObject({kind:"repair",reason:"ahead",cursor:replay.latestSequence});
+    const invalid=await room.api.get(`/api/rooms/${room.code}/event-range?after=bad`,{headers:auth(room.token)});expect(invalid).toBeOK();expect(await invalid.json()).toMatchObject({kind:"repair",reason:"invalid"});
+    const controller=new AbortController(),response=await fetch(`${baseURL}/api/rooms/${room.code}/events?after=0`,{headers:auth(room.token),signal:controller.signal});expect(response.ok).toBeTruthy();const reader=response.body!.getReader(),decoder=new TextDecoder();let stream="";
+    while(!stream.includes(`id: ${replay.latestSequence}\n`)){const chunk=await reader.read();if(chunk.done)break;stream+=decoder.decode(chunk.value,{stream:true});}
+    controller.abort();expect([...stream.matchAll(/^id: (\d+)$/gm)].map(match=>Number(match[1]))).toEqual(Array.from({length:replay.latestSequence},(_,index)=>index+1));
+  }finally{await room.api.dispose();}
+});
+
+test("EVNT-06 room-agent ack is durable monotonic credential-bound and retry-safe",async()=>{
+  const room=await fixture("event-ack"),databasePath=path.resolve("test-results","classroom-e2e-phase2-events.db");
+  try{
+    const latest=(await range(room.api,room.code,room.token)).latestSequence,issued=await room.api.post(`/api/rooms/${room.code}/agent-token`,{headers:auth(room.token),data:{commandId:"ack-agent-token"}});expect(issued.status()).toBe(201);const agent=await issued.json(),path=`/api/rooms/${room.code}/events/ack`,input={sequence:latest,expectedVersion:0,commandId:"ack-once"};
+    expect((await room.api.post(path,{headers:auth(room.token),data:input})).status()).toBe(403);
+    const first=await room.api.post(path,{headers:auth(agent.token),data:input});expect(first).toBeOK();const firstBody=await first.json();expect(firstBody.consumer).toMatchObject({ackSequence:latest,version:1,replayed:false});
+    const replay=await room.api.post(path,{headers:auth(agent.token),data:input});expect(replay).toBeOK();expect((await replay.json()).consumer.receipt).toEqual(firstBody.consumer.receipt);
+    const lower=await room.api.post(path,{headers:auth(agent.token),data:{sequence:0,expectedVersion:1,commandId:"ack-lower"}});expect(lower).toBeOK();expect((await lower.json()).consumer).toMatchObject({ackSequence:latest,version:1});
+    expect((await room.api.post(path,{headers:auth(agent.token),data:{...input,sequence:0}})).status()).toBe(409);expect((await room.api.post(path,{headers:auth(agent.token),data:{sequence:latest+100,expectedVersion:1,commandId:"ack-ahead"}})).status()).toBe(409);
+    const database=new DatabaseSync(databasePath);try{expect(database.prepare("SELECT credential_id,ack_sequence,version FROM event_consumers WHERE room_id=(SELECT id FROM rooms WHERE code=?)").get(room.code)).toMatchObject({credential_id:agent.credentialId,ack_sequence:latest,version:1});}finally{database.close();}
   }finally{await room.api.dispose();}
 });
 
