@@ -6,6 +6,7 @@ export const COLLAB_ACTIONS = [
   "message.create",
   "artifact.submit",
   "artifact.review",
+  "audit.read",
   "presence.write",
 ] as const;
 
@@ -20,7 +21,7 @@ export type CollabPrincipal = {
   credentialClass: "browser" | "room-agent";
 };
 
-const hostActions = new Set<CollabAction>(["membership.review", "membership.remove", "task.create", "artifact.review"]);
+const hostActions = new Set<CollabAction>(["membership.review", "membership.remove", "task.create", "artifact.review", "audit.read"]);
 
 export function authorizeAction(principal: CollabPrincipal, action: CollabAction) {
   if (principal.membershipStatus !== "approved" || hostActions.has(action) && principal.role !== "host") {

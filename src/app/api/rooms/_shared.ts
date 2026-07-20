@@ -1,5 +1,7 @@
 import { authenticate,decodeBase64Artifact,MAX_ARTIFACT_BYTES,type RoomAuth } from "@/lib/collab-store";
 import { authorizeAction,type CollabAction } from "@/lib/collab-policy";
+import { recordAuditEvent } from "@/lib/audit-store";
+import { randomUUID } from "node:crypto";
 
 const codeForStatus=(status:number)=>status===400?"INVALID_INPUT":status===401?"UNAUTHORIZED":status===403?"FORBIDDEN":status===404?"NOT_FOUND":status===409?"CONFLICT":status===413?"PAYLOAD_TOO_LARGE":"REQUEST_FAILED";
 export const fail=(error:string,status:number,errorCode=codeForStatus(status))=>Response.json({error,errorCode},{status});
@@ -24,7 +26,10 @@ export function authorize(request:Request,code:string,action:CollabAction="room.
   if(!/^[A-Z0-9]{6}$/.test(normalized))return fail("Room not found",404);
   const auth=authenticate(request,normalized);
   if(!auth)return fail("Unauthorized",401);
-  try{return authorizeAction(auth,action);}catch{return fail("Forbidden",403);}
+  try{return authorizeAction(auth,action);}catch{
+    try{recordAuditEvent({roomId:auth.roomId,actorMemberId:auth.memberId,credentialClass:auth.credentialClass,capability:action,targetType:"room",targetId:auth.roomId,action:"authorization.denied",outcome:"denied",requestId:(request.headers.get("x-request-id")||randomUUID()).slice(0,200)});}catch{}
+    return fail("Forbidden",403);
+  }
 }
 export function decodeContent(input:Record<string,unknown>){
   const encoding=text(input,"encoding",10);

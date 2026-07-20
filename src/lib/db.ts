@@ -165,6 +165,36 @@ const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 4,
+    name: "append-only-room-audit",
+    up(database) {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS audit_events(
+          sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+          id TEXT NOT NULL UNIQUE,
+          room_id TEXT NOT NULL,
+          actor_member_id TEXT NOT NULL,
+          actor_user_id TEXT,
+          credential_class TEXT NOT NULL,
+          capability TEXT NOT NULL,
+          target_type TEXT NOT NULL,
+          target_id TEXT NOT NULL,
+          action TEXT NOT NULL,
+          before_json TEXT,
+          after_json TEXT,
+          outcome TEXT NOT NULL,
+          request_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          UNIQUE(room_id,action,outcome,request_id));
+        CREATE INDEX IF NOT EXISTS idx_audit_room_sequence ON audit_events(room_id,sequence DESC);
+        CREATE TRIGGER IF NOT EXISTS audit_events_no_update BEFORE UPDATE ON audit_events
+          BEGIN SELECT RAISE(ABORT,'AUDIT_APPEND_ONLY'); END;
+        CREATE TRIGGER IF NOT EXISTS audit_events_no_delete BEFORE DELETE ON audit_events
+          BEGIN SELECT RAISE(ABORT,'AUDIT_APPEND_ONLY'); END;
+      `);
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync) {

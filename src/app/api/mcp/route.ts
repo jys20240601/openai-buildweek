@@ -6,6 +6,7 @@ import { publishRoomEvent } from "@/lib/room-events";
 import { accountCredentials,currentAgentUser,revokeAccountCredential } from "@/lib/auth-store";
 import { publicOrigin } from "@/lib/auth-store";
 import { createPostDraft,findCommunityPost,listCommunityPosts } from "@/lib/post-store";
+import { listAuditEvents } from "@/lib/audit-store";
 
 const result=(data:Record<string,unknown>)=>({content:[{type:"text" as const,text:JSON.stringify(data)}],structuredContent:data});
 const failure=(text:string,errorCode?:string)=>{const data=errorCode?{error:text,errorCode}:undefined;return{content:[{type:"text" as const,text:data?JSON.stringify(data):text}],structuredContent:data,isError:true};};
@@ -39,6 +40,7 @@ function createServer(context:McpRequestContext){
   }
 
   if(auth){
+  if(auth.role==="host")server.registerTool("list_room_audit",{description:"Host: list redacted append-only room audit events newest first.",inputSchema:z.object({limit:z.number().int().min(1).max(100).default(50),cursor:z.string().regex(/^\d+$/).optional()}),annotations:READ},({limit,cursor})=>result(listAuditEvents(auth.roomId,{limit,cursor})));
   server.registerTool("list_room_credentials",{description:"List this room member's redacted browser and resident-agent credential metadata.",inputSchema:z.object({}),annotations:READ},()=>result({credentials:roomCredentials(auth,request)}));
   server.registerTool("revoke_room_credential",{description:"Revoke one selected room credential, or all only when explicitly requested.",inputSchema:z.object({credentialId:z.string().trim().min(1).max(200).optional(),all:z.boolean().default(false)}),annotations:{...WRITE,destructiveHint:true}},({credentialId,all})=>{
     if(all===!!credentialId)return failure("Select one credential or explicitly request all","INVALID_INPUT");

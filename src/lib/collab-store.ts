@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, resolve, sep } from "node:path";
 import { authorizeAction, type CollabPrincipal } from "@/lib/collab-policy";
+import { appendAuditEvent } from "@/lib/audit-store";
 import { authenticateCredential, consumeCredential, credentialForSecret, issueCredential, listCredentials, revokeCredential, revokeCredentialBySecret, revokeCredentials } from "@/lib/credential-store";
 import { database } from "@/lib/db";
 
@@ -30,6 +31,15 @@ const roomScopes = ["room.read","room.write"];
 
 // ponytail: DatabaseSync fits the <50-seat LAN MVP; switch to async Postgres before public scale.
 const db = database;
+
+function auditEvent(auth:RoomAuth,input:{capability:string;targetType:string;targetId:string;action:string;before?:Record<string,unknown>;after?:Record<string,unknown>;outcome?:string;requestId:string;createdAt?:string}){
+  const actor=db().prepare("SELECT user_id FROM members WHERE id=? AND room_id=?").get(auth.memberId,auth.roomId) as Row|undefined;
+  return appendAuditEvent(db(),{
+    roomId:auth.roomId,actorMemberId:auth.memberId,actorUserId:asString(actor?.user_id)||undefined,
+    credentialClass:auth.credentialClass,capability:input.capability,targetType:input.targetType,targetId:input.targetId,
+    action:input.action,before:input.before,after:input.after,outcome:input.outcome||"success",requestId:input.requestId,createdAt:input.createdAt,
+  });
+}
 
 function roomCode() {
   for (let tries = 0; tries < 12; tries++) {
@@ -149,7 +159,9 @@ export function reviewMembership(auth: RoomAuth, memberId: string, decision: "ap
     const current=asString(member.membership_status);
     if(current===decision){db().exec("COMMIT");return {id:memberId,status:decision,replayed:true};}
     if(current!=="pending")throw new Error("CONFLICT");
-    db().prepare("UPDATE members SET membership_status=?,last_seen_at=? WHERE id=? AND membership_status='pending'").run(decision,isoNow(),memberId);
+    const decidedAt=isoNow();
+    db().prepare("UPDATE members SET membership_status=?,last_seen_at=? WHERE id=? AND membership_status='pending'").run(decision,decidedAt,memberId);
+    auditEvent(auth,{capability:"membership.review",targetType:"member",targetId:memberId,action:`membership.${decision}`,before:{membershipStatus:current},after:{membershipStatus:decision},requestId:`membership:${memberId}:${decision}`,createdAt:decidedAt});
     db().exec("COMMIT");
     return { id:memberId,status:decision,replayed:false };
   } catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
@@ -174,15 +186,23 @@ export function authenticate(request: Request, expectedCode?: string): RoomAuth 
 export function issueRoomAgentToken(auth:RoomAuth){
   authorizeAction(auth,"room.read");
   const createdAt=isoNow(),expiresAt=new Date(Date.now()+15*60_000).toISOString();
-  const issued=issueCredential({credentialClass:"room-agent",audience:`room:${auth.roomId}`,roomId:auth.roomId,memberId:auth.memberId,purpose:"resident-agent",scopes:roomScopes,createdAt,expiresAt,secretPrefix:"oca_"});
-  return {token:issued.secret,credentialId:issued.credential.id,expiresAt};
+  db().exec("BEGIN IMMEDIATE");try{
+    const actor=db().prepare("SELECT user_id FROM members WHERE id=? AND room_id=?").get(auth.memberId,auth.roomId) as Row|undefined;
+    const issued=issueCredential({credentialClass:"room-agent",audience:`room:${auth.roomId}`,subjectUserId:asString(actor?.user_id)||undefined,roomId:auth.roomId,memberId:auth.memberId,purpose:"resident-agent",scopes:roomScopes,createdAt,expiresAt,secretPrefix:"oca_"},db());
+    auditEvent(auth,{capability:"credential.issue",targetType:"credential",targetId:issued.credential.id,action:"credential.issued",after:{credentialClass:"room-agent",purpose:"resident-agent",expiresAt},requestId:`credential-issue:${issued.credential.id}`,createdAt});
+    db().exec("COMMIT");return {token:issued.secret,credentialId:issued.credential.id,expiresAt};
+  }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
 export function issueRoomAgentLaunch(auth:RoomAuth){
   authorizeAction(auth,"room.read");
   const createdAt=isoNow(),expiresAt=new Date(Date.now()+2*60_000).toISOString();
-  const issued=issueCredential({credentialClass:"launch",audience:`room:${auth.roomId}`,roomId:auth.roomId,memberId:auth.memberId,purpose:"resident-agent-launch",scopes:["launch.exchange"],createdAt,expiresAt,secretPrefix:"ocl_"});
-  return {launchCode:issued.secret,credentialId:issued.credential.id,expiresAt};
+  db().exec("BEGIN IMMEDIATE");try{
+    const actor=db().prepare("SELECT user_id FROM members WHERE id=? AND room_id=?").get(auth.memberId,auth.roomId) as Row|undefined;
+    const issued=issueCredential({credentialClass:"launch",audience:`room:${auth.roomId}`,subjectUserId:asString(actor?.user_id)||undefined,roomId:auth.roomId,memberId:auth.memberId,purpose:"resident-agent-launch",scopes:["launch.exchange"],createdAt,expiresAt,secretPrefix:"ocl_"},db());
+    auditEvent(auth,{capability:"credential.issue",targetType:"credential",targetId:issued.credential.id,action:"credential.issued",after:{credentialClass:"launch",purpose:"resident-agent-launch",expiresAt},requestId:`credential-issue:${issued.credential.id}`,createdAt});
+    db().exec("COMMIT");return {launchCode:issued.secret,credentialId:issued.credential.id,expiresAt};
+  }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
 export function exchangeRoomAgentLaunch(launchCode:string){
@@ -191,10 +211,12 @@ export function exchangeRoomAgentLaunch(launchCode:string){
   if(metadata?.credentialClass!=="launch"||!metadata.roomId||!metadata.memberId)return undefined;
   db().exec("BEGIN IMMEDIATE");
   try{
-    const member=db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL").get(metadata.memberId,metadata.roomId);
+    const member=db().prepare("SELECT m.user_id,m.display_name,m.role,r.code FROM members m JOIN rooms r ON r.id=m.room_id WHERE m.id=? AND m.room_id=? AND m.membership_status='approved' AND m.removed_at IS NULL").get(metadata.memberId,metadata.roomId) as Row|undefined;
     const consumed=member?consumeCredential(launchCode,{credentialClass:"launch",audience:`room:${metadata.roomId}`,roomId:metadata.roomId,memberId:metadata.memberId,purpose:"resident-agent-launch",scopes:["launch.exchange"]},now,db()):undefined;
     if(!consumed){db().exec("ROLLBACK");return undefined;}
-    const issued=issueCredential({credentialClass:"room-agent",audience:`room:${metadata.roomId}`,roomId:metadata.roomId,memberId:metadata.memberId,purpose:"resident-agent",scopes:roomScopes,createdAt:now,expiresAt,secretPrefix:"oca_"},db());
+    const issued=issueCredential({credentialClass:"room-agent",audience:`room:${metadata.roomId}`,subjectUserId:metadata.subjectUserId||undefined,roomId:metadata.roomId,memberId:metadata.memberId,purpose:"resident-agent",scopes:roomScopes,createdAt:now,expiresAt,secretPrefix:"oca_"},db());
+    appendAuditEvent(db(),{roomId:metadata.roomId,actorMemberId:metadata.memberId,actorUserId:asString(member?.user_id)||undefined,credentialClass:"launch",capability:"credential.exchange",targetType:"credential",targetId:metadata.id,action:"credential.consumed",before:{status:"active"},after:{status:"consumed"},outcome:"success",requestId:`credential-consume:${metadata.id}`,createdAt:now});
+    appendAuditEvent(db(),{roomId:metadata.roomId,actorMemberId:metadata.memberId,actorUserId:asString(member?.user_id)||undefined,credentialClass:"launch",capability:"credential.exchange",targetType:"credential",targetId:issued.credential.id,action:"credential.issued",after:{credentialClass:"room-agent",purpose:"resident-agent",expiresAt},outcome:"success",requestId:`credential-exchange:${metadata.id}`,createdAt:now});
     db().exec("COMMIT");return {token:issued.secret,credentialId:issued.credential.id,expiresAt};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
@@ -205,7 +227,11 @@ export function revokeRoomAgentToken(request:Request,auth?:RoomAuth){
   const credential=credentialForSecret(token);
   if(credential?.credentialClass!=="room-agent"||!credential.roomId||!credential.memberId)return false;
   if(auth&&(auth.roomId!==credential.roomId||auth.memberId!==credential.memberId))return false;
-  return revokeCredentialBySecret(token,{roomId:credential.roomId,memberId:credential.memberId});
+  db().exec("BEGIN IMMEDIATE");try{
+    const changed=revokeCredentialBySecret(token,{roomId:credential.roomId,memberId:credential.memberId},isoNow(),db());
+    if(changed&&auth)auditEvent(auth,{capability:"credential.revoke",targetType:"credential",targetId:credential.id,action:"credential.revoked",before:{status:"active",credentialClass:credential.credentialClass},after:{status:"revoked",revoked:true},requestId:`credential-revoke:${credential.id}`});
+    db().exec("COMMIT");return changed;
+  }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
 export function roomCredentials(auth:RoomAuth,request?:Request){
@@ -216,7 +242,18 @@ export function roomCredentials(auth:RoomAuth,request?:Request){
 
 export function revokeRoomCredential(auth:RoomAuth,credentialId:string,all=false){
   authorizeAction(auth,"room.read");
-  return all?revokeCredentials({roomId:auth.roomId,memberId:auth.memberId}):revokeCredential(credentialId,{roomId:auth.roomId,memberId:auth.memberId})?1:0;
+  const candidates=listCredentials({roomId:auth.roomId,memberId:auth.memberId}).filter((credential)=>!credential.revokedAt&&(all||credential.id===credentialId));
+  if(!candidates.length)return 0;
+  const revokedAt=isoNow();
+  db().exec("BEGIN IMMEDIATE");try{
+    let changed=0;
+    for(const credential of candidates){
+      if(!revokeCredential(credential.id,{roomId:auth.roomId,memberId:auth.memberId},revokedAt,db()))continue;
+      changed+=1;
+      auditEvent(auth,{capability:"credential.revoke",targetType:"credential",targetId:credential.id,action:"credential.revoked",before:{status:"active",credentialClass:credential.credentialClass},after:{status:"revoked",revoked:true},requestId:`credential-revoke:${credential.id}`,createdAt:revokedAt});
+    }
+    db().exec("COMMIT");return changed;
+  }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
 export function heartbeat(auth: RoomAuth, input: PresenceInput | string = {}) {
@@ -257,6 +294,7 @@ export function createTask(auth: RoomAuth, input: { assignedMemberId: string; ti
     task.updatedAt=task.createdAt;
     db().prepare("INSERT INTO tasks(id,room_id,assigned_member_id,created_by,title,body,status,idempotency_key,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
       .run(task.id,auth.roomId,task.assignedMemberId,task.createdBy,task.title,task.body,task.status,idempotencyKey,task.createdAt,task.updatedAt);
+    auditEvent(auth,{capability:"task.create",targetType:"task",targetId:task.id,action:"task.created",before:{status:"absent"},after:{status:task.status,assignedMemberId:task.assignedMemberId,version:1},requestId:`task:${auth.memberId}:${idempotencyKey}`,createdAt:task.createdAt});
     db().exec("COMMIT");
     return {task,replayed:false};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
@@ -278,6 +316,7 @@ export function removeMember(auth:RoomAuth,memberId:string){
     revokeCredentials({roomId:auth.roomId,memberId},{},removedAt,db());
     db().prepare("DELETE FROM room_agent_tokens WHERE member_id=?").run(memberId);
     db().prepare("DELETE FROM room_agent_launches WHERE member_id=?").run(memberId);
+    auditEvent(auth,{capability:"membership.remove",targetType:"member",targetId:memberId,action:"membership.removed",before:{membershipStatus:"approved",removed:false},after:{membershipStatus:"rejected",removed:true},requestId:`membership-remove:${memberId}`,createdAt:removedAt});
     db().exec("COMMIT");
     return {id:memberId,status:"removed",removedAt,replayed:false};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
@@ -387,7 +426,7 @@ export function getPostArtifactFile(postSlug:string,artifactId:string,auth?:Room
 }
 
 export function reviewArtifact(auth: RoomAuth, artifactId: string, decision: "approved"|"rejected", note?: string) {
-  if(auth.role!=="host") throw new Error("FORBIDDEN");
+  authorizeAction(auth,"artifact.review");
   const artifact=db().prepare("SELECT * FROM artifacts WHERE id=? AND room_id=?").get(artifactId,auth.roomId) as Row|undefined;
   if(!artifact) return undefined;
   const reviewedAt=isoNow();
@@ -395,6 +434,8 @@ export function reviewArtifact(auth: RoomAuth, artifactId: string, decision: "ap
   try {
     db().prepare("UPDATE artifacts SET status=?,review_note=?,reviewed_by=?,reviewed_at=? WHERE id=?").run(decision,note||null,auth.memberId,reviewedAt,artifactId);
     if(artifact.task_id) db().prepare("UPDATE tasks SET status=?,updated_at=? WHERE id=?").run(decision,reviewedAt,asString(artifact.task_id));
+    auditEvent(auth,{capability:"artifact.review",targetType:"artifact",targetId:artifactId,action:"artifact.reviewed",before:{reviewStatus:asString(artifact.status)},after:{reviewStatus:decision,approved:decision==="approved"},requestId:`artifact-review:${artifactId}:${decision}`,createdAt:reviewedAt});
+    auditEvent(auth,{capability:"artifact.review",targetType:"artifact",targetId:artifactId,action:decision==="approved"?"publication.approved":"publication.denied",before:{publicationStatus:asString(artifact.status)==="approved"?"published":"unpublished"},after:{publicationStatus:decision==="approved"?"published":"unpublished"},requestId:`artifact-publication:${artifactId}:${decision}`,createdAt:reviewedAt});
     db().exec("COMMIT");
   } catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
   return {id:artifactId,status:decision,approved:decision==="approved",reviewNote:note||null,reviewedAt};

@@ -8,6 +8,7 @@ type CredentialMetadata = {
   credentialClass: CredentialClass;
   audience: string;
   current?: boolean;
+  revokedAt?: string | null;
 };
 type CredentialModule = {
   issueCredential(input: {
@@ -34,6 +35,7 @@ type CredentialModule = {
   }): CredentialMetadata | undefined;
   listCredentials(owner: { subjectUserId?: string; roomId?: string; memberId?: string }): CredentialMetadata[];
   revokeCredential(credentialId: string, owner: { subjectUserId?: string; roomId?: string; memberId?: string }, revokedAt: string): boolean;
+  revokeCredentials(owner: { subjectUserId?: string; roomId?: string; memberId?: string }, input?: { credentialClass?: CredentialClass }, revokedAt?: string): number;
 };
 type AuditModule = {
   appendAuditEvent(database: DatabaseSync, input: {
@@ -51,7 +53,7 @@ type AuditModule = {
     requestId: string;
     createdAt: string;
   }): { id: string; replayed: boolean };
-  listAuditEvents(roomId: string, input?: { limit?: number; cursor?: string }): {
+  listAuditEvents(roomId: string, input?: { limit?: number; cursor?: string }, database?: DatabaseSync): {
     events: Array<{ id: string; sequence: number; action: string; requestId: string }>;
     nextCursor: string | null;
   };
@@ -144,6 +146,17 @@ test("credential classes bind expiry, audience, subject, purpose, and scope with
   expect(credentials.authenticateCredential(issued.secret, { ...expected, memberId: "M2" })).toBeUndefined();
   expect(credentials.authenticateCredential(issued.secret, { ...expected, purpose: "browser" })).toBeUndefined();
   expect(credentials.authenticateCredential(issued.secret, { ...expected, scopes: ["audit.read"] })).toBeUndefined();
+  for (const [credentialClass,secretPrefix,purpose,scope] of [
+    ["browser","oas_","web-session","account.read"],
+    ["account-agent","ocu_","account-agent","draft.write"],
+    ["launch","ocl_","resident-agent-launch","launch.exchange"],
+    ["run","ocr_","managed-run","run.control"],
+  ] as const) credentials.issueCredential({credentialClass,audience:"account",subjectUserId:"U1",purpose,scopes:[scope],createdAt,expiresAt,secretPrefix});
+  expect(credentials.listCredentials({subjectUserId:"U1"}).map((item)=>item.credentialClass).sort()).toEqual([
+    "account-agent","browser","launch","room-agent","run",
+  ]);
+  expect(credentials.revokeCredentials({subjectUserId:"U1"},{credentialClass:"launch"},"2026-07-20T00:01:00.000Z")).toBe(1);
+  expect(credentials.listCredentials({subjectUserId:"U1"}).filter((item)=>item.revokedAt)).toHaveLength(1);
 
   const database = new DatabaseSync(process.env.OPENCOLLAB_DB_PATH);
   try {
@@ -174,6 +187,7 @@ test("selected browser and room-agent revocation leaves sibling sessions valid w
     expect(revoked.status()).toBe(204);
     expect((await first.get("/api/auth/me")).status()).toBe(401);
     expect((await second.get("/api/auth/me")).status()).toBe(200);
+    expect((await second.delete("/api/auth/credentials",{data:{}})).status()).toBe(400);
 
     const fixture = await roomFixture("room-revoke");
     const [host] = fixture.clients;
@@ -198,9 +212,16 @@ test("selected browser and room-agent revocation leaves sibling sessions valid w
       const statuses = await Promise.all([firstAgent, secondAgent].map((token) => host.get(`/api/rooms/${fixture.code}`, { headers: auth(token) }).then((response) => response.status())));
       expect(statuses.sort()).toEqual([200, 401]);
       expect((await host.get(`/api/rooms/${fixture.code}`, { headers: auth(fixture.hostToken) })).status()).toBe(200);
+      const auditResponse=await host.get(`/api/rooms/${fixture.code}/audit?limit=100`,{headers:auth(fixture.hostToken)});
+      expect(auditResponse).toBeOK();
+      const auditActions=((await auditResponse.json()).events as Array<{action:string}>).map((event)=>event.action);
+      expect(auditActions.filter((action)=>action==="credential.issued")).toHaveLength(2);
+      expect(auditActions.filter((action)=>action==="credential.revoked")).toHaveLength(1);
     } finally {
       await Promise.all(fixture.clients.map((client) => client.dispose()));
     }
+    expect((await second.delete("/api/auth/credentials",{data:{all:true}})).status()).toBe(204);
+    expect((await second.get("/api/auth/me")).status()).toBe(401);
   } finally {
     await first.dispose();
     await second.dispose();
@@ -231,9 +252,9 @@ test("append-only audit deduplicates replay and paginates tied timestamps stably
     const second = audit.appendAuditEvent(database, { ...base, targetId: "task-2", action: "task.created", requestId: "request-2" });
     database.exec("COMMIT");
     expect(replay).toMatchObject({ id: first.id, replayed: true });
-    const page = audit.listAuditEvents("room-audit", { limit: 1 });
+    const page = audit.listAuditEvents("room-audit", { limit: 1 }, database);
     expect(page.events.map((event) => event.id)).toEqual([second.id]);
-    const next = audit.listAuditEvents("room-audit", { limit: 1, cursor: page.nextCursor! });
+    const next = audit.listAuditEvents("room-audit", { limit: 1, cursor: page.nextCursor! }, database);
     expect(next.events.map((event) => event.id)).toEqual([first.id]);
     expect(page.events[0].sequence).toBeGreaterThan(next.events[0].sequence);
     const serialized = JSON.stringify([page, next]);
