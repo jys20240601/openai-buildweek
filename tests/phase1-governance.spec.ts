@@ -97,7 +97,7 @@ test("migration preserves representative legacy rows and is idempotent", async (
     expect(database.prepare("SELECT id FROM rooms WHERE id='legacy-room'").get()).toBeTruthy();
     expect(database.prepare("SELECT id FROM members WHERE id='legacy-member'").get()).toBeTruthy();
     expect(database.prepare("SELECT id FROM artifacts WHERE id='legacy-artifact'").get()).toBeTruthy();
-    expect(database.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({ count: 7 });
+    expect(database.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({ count: 8 });
     expect(database.prepare("SELECT id FROM credentials WHERE legacy_source='auth_sessions' AND legacy_id='legacy-session'").get()).toBeTruthy();
     expect(database.prepare("SELECT id FROM credentials WHERE legacy_source='members' AND legacy_id='legacy-member'").get()).toBeTruthy();
     expect(database.prepare("SELECT token_hash FROM members WHERE id='legacy-member'").get()).toMatchObject({ token_hash: createHash("sha256").update(roomToken).digest("hex") });

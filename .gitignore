@@ -26,6 +26,7 @@ scripts/*
 !scripts/inspect-site.cjs
 !scripts/mcp-call.mjs
 !scripts/mcp-smoke.mjs
+!scripts/phase2-db-fixtures.cjs
 !scripts/start-wedig-production.ps1
 !scripts/summarize-buildweek-loops.mjs
 
