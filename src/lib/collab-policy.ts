@@ -17,7 +17,7 @@ export type CollabPrincipal = {
   displayName: string;
   role: "host" | "member";
   membershipStatus: "approved";
-  credentialClass: "room-browser" | "room-agent";
+  credentialClass: "browser" | "room-agent";
 };
 
 const hostActions = new Set<CollabAction>(["membership.review", "membership.remove", "task.create", "artifact.review"]);

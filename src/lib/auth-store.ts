@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { authenticateCredential, credentialForSecret, issueCredential, listCredentials, revokeCredential, revokeCredentialBySecret, revokeCredentials } from "@/lib/credential-store";
 import { database } from "@/lib/db";
 
 type Value = string | number | bigint | Uint8Array | null;
@@ -13,7 +14,6 @@ const SESSION_SECONDS = 7 * 24 * 60 * 60;
 const OAUTH_SECONDS = 10 * 60;
 const START_LIMIT = 10;
 
-const tokenHash = (value: string) => createHash("sha256").update(value).digest("hex");
 const nowIso = () => new Date().toISOString();
 const asString = (value: Value | undefined) => value == null ? "" : String(value);
 
@@ -32,7 +32,6 @@ export function upsertGithubUserAndCreateSession(profile: GithubProfileInput) {
   if (avatar.protocol !== "https:" || profile.avatarUrl.length > 2048) throw new Error("INVALID_GITHUB_PROFILE");
   const githubId = String(profile.id), login = profile.login, displayName = profile.name?.trim().slice(0, 100) || login;
   const createdAt = nowIso(), expiresAt = new Date(Date.now() + SESSION_SECONDS * 1000).toISOString();
-  const token = `oas_${randomBytes(32).toString("base64url")}`;
   db().exec("BEGIN IMMEDIATE");
   try {
     db().prepare(`INSERT INTO users(id,github_id,login,display_name,avatar_url,created_at,updated_at) VALUES(?,?,?,?,?,?,?)
@@ -40,11 +39,9 @@ export function upsertGithubUserAndCreateSession(profile: GithubProfileInput) {
       avatar_url=excluded.avatar_url,updated_at=excluded.updated_at`)
       .run(randomUUID(),githubId,login,displayName,profile.avatarUrl,createdAt,createdAt);
     const row = db().prepare("SELECT * FROM users WHERE github_id=?").get(githubId) as Row;
-    db().prepare("DELETE FROM auth_sessions WHERE expires_at<=?").run(createdAt);
-    db().prepare("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at,created_at) VALUES(?,?,?,?,?)")
-      .run(randomUUID(),asString(row.id),tokenHash(token),expiresAt,createdAt);
+    const issued = issueCredential({ credentialClass:"browser",audience:"account",subjectUserId:asString(row.id),purpose:"web-session",scopes:["account.read"],createdAt,expiresAt,secretPrefix:"oas_" },db());
     db().exec("COMMIT");
-    return { user: userView(row), token, expiresAt };
+    return { user: userView(row), token:issued.secret, expiresAt };
   } catch (error) { try { db().exec("ROLLBACK"); } catch {} throw error; }
 }
 
@@ -59,41 +56,54 @@ function cookieValue(request: Request, name: string) {
 export function currentUser(request: Request): AuthUser | null {
   const token = cookieValue(request, SESSION_COOKIE);
   if (!/^oas_[A-Za-z0-9_-]{43}$/.test(token)) return null;
-  const row = db().prepare(`SELECT u.* FROM auth_sessions s JOIN users u ON u.id=s.user_id
-    WHERE s.token_hash=? AND s.expires_at>?`).get(tokenHash(token),nowIso()) as Row | undefined;
+  const credential=credentialForSecret(token);
+  if(!credential?.subjectUserId)return null;
+  const authenticated=authenticateCredential(token,{credentialClass:"browser",audience:"account",subjectUserId:credential.subjectUserId,purpose:"web-session",scopes:["account.read"]});
+  const row = authenticated ? db().prepare("SELECT * FROM users WHERE id=?").get(authenticated.subjectUserId) as Row|undefined : undefined;
   return row ? userView(row) : null;
 }
 
 export function deleteCurrentSession(request: Request) {
   const token = cookieValue(request, SESSION_COOKIE);
-  if (/^oas_[A-Za-z0-9_-]{43}$/.test(token)) db().prepare("DELETE FROM auth_sessions WHERE token_hash=?").run(tokenHash(token));
+  const credential=/^oas_[A-Za-z0-9_-]{43}$/.test(token)?credentialForSecret(token):undefined;
+  if(credential?.subjectUserId)revokeCredentialBySecret(token,{subjectUserId:credential.subjectUserId});
 }
 
 export function issueAgentToken(userId:string){
-  const token=`ocu_${randomBytes(32).toString("base64url")}`,createdAt=nowIso(),expiresAt=new Date(Date.now()+30*24*60*60*1000).toISOString();
-  db().exec("BEGIN IMMEDIATE");try{
-    db().prepare("INSERT INTO user_agent_tokens(id,user_id,token_hash,expires_at,created_at) VALUES(?,?,?,?,?)").run(randomUUID(),userId,tokenHash(token),expiresAt,createdAt);
-    db().prepare("DELETE FROM user_agent_tokens WHERE user_id=? AND id NOT IN(SELECT id FROM user_agent_tokens WHERE user_id=? ORDER BY created_at DESC LIMIT 5)").run(userId,userId);
-    db().exec("COMMIT");return{token,expiresAt};
-  }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
+  const createdAt=nowIso(),expiresAt=new Date(Date.now()+30*24*60*60*1000).toISOString();
+  const issued=issueCredential({credentialClass:"account-agent",audience:"account",subjectUserId:userId,purpose:"account-agent",scopes:["draft.write"],createdAt,expiresAt,secretPrefix:"ocu_"});
+  return{token:issued.secret,credentialId:issued.credential.id,expiresAt};
 }
 
 export function currentAgentUser(request:Request):AuthUser|null{
   const header=request.headers.get("authorization")||"";if(!header.startsWith("Bearer "))return null;const token=header.slice(7).trim();
   if(!/^ocu_[A-Za-z0-9_-]{43}$/.test(token))return null;
-  const now=nowIso(),row=db().prepare(`SELECT u.*,t.id AS token_id FROM user_agent_tokens t JOIN users u ON u.id=t.user_id
-    WHERE t.token_hash=? AND t.expires_at>?`).get(tokenHash(token),now) as Row|undefined;
-  if(!row)return null;db().prepare("UPDATE user_agent_tokens SET last_used_at=? WHERE id=?").run(now,row.token_id);return userView(row);
+  const credential=credentialForSecret(token);if(!credential?.subjectUserId)return null;
+  const authenticated=authenticateCredential(token,{credentialClass:"account-agent",audience:"account",subjectUserId:credential.subjectUserId,purpose:"account-agent",scopes:["draft.write"]});
+  const row=authenticated?db().prepare("SELECT * FROM users WHERE id=?").get(authenticated.subjectUserId) as Row|undefined:undefined;
+  return row?userView(row):null;
 }
 
 export function createTestUserSession(login:string,displayName:string){
   if(process.env.OPENCOLLAB_TEST_AUTH!=="1"||!/^[a-z0-9-]{2,39}$/.test(login))throw new Error("NOT_FOUND");
-  const now=nowIso(),githubId=`test-${login}`,id=randomUUID(),token=`oas_${randomBytes(32).toString("base64url")}`,expiresAt=new Date(Date.now()+SESSION_SECONDS*1000).toISOString();
-  db().prepare(`INSERT INTO users(id,github_id,login,display_name,avatar_url,created_at,updated_at) VALUES(?,?,?,?,?,?,?)
-    ON CONFLICT(github_id) DO UPDATE SET display_name=excluded.display_name,updated_at=excluded.updated_at`).run(id,githubId,login,displayName.slice(0,100)||login,"",now,now);
-  const user=userView(db().prepare("SELECT * FROM users WHERE github_id=?").get(githubId) as Row);
-  db().prepare("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at,created_at) VALUES(?,?,?,?,?)").run(randomUUID(),user.id,tokenHash(token),expiresAt,now);
-  return{user,token};
+  const now=nowIso(),githubId=`test-${login}`,id=randomUUID(),expiresAt=new Date(Date.now()+SESSION_SECONDS*1000).toISOString();
+  db().exec("BEGIN IMMEDIATE");try{
+    db().prepare(`INSERT INTO users(id,github_id,login,display_name,avatar_url,created_at,updated_at) VALUES(?,?,?,?,?,?,?)
+      ON CONFLICT(github_id) DO UPDATE SET display_name=excluded.display_name,updated_at=excluded.updated_at`).run(id,githubId,login,displayName.slice(0,100)||login,"",now,now);
+    const user=userView(db().prepare("SELECT * FROM users WHERE github_id=?").get(githubId) as Row);
+    const issued=issueCredential({credentialClass:"browser",audience:"account",subjectUserId:user.id,purpose:"web-session",scopes:["account.read"],createdAt:now,expiresAt,secretPrefix:"oas_"},db());
+    db().exec("COMMIT");return{user,token:issued.secret};
+  }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
+}
+
+export function accountCredentials(request:Request,userId:string){
+  const token=cookieValue(request,SESSION_COOKIE)||(request.headers.get("authorization")||"").replace(/^Bearer\s+/i,"");
+  const current=credentialForSecret(token);
+  return listCredentials({subjectUserId:userId}).map((credential)=>({...credential,current:credential.id===current?.id}));
+}
+
+export function revokeAccountCredential(userId:string,credentialId:string,all=false){
+  return all?revokeCredentials({subjectUserId:userId}):revokeCredential(credentialId,{subjectUserId:userId})?1:0;
 }
 
 const safeReturnTo=(value:string)=>{try{const decoded=decodeURIComponent(value);return value.startsWith("/")&&!decoded.startsWith("//")&&!/[\\\r\n]/.test(decoded)&&value.length<=500?value:"/";}catch{return "/";}};

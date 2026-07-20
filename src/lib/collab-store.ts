@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, resolve, sep } from "node:path";
 import { authorizeAction, type CollabPrincipal } from "@/lib/collab-policy";
+import { authenticateCredential, consumeCredential, credentialForSecret, issueCredential, listCredentials, revokeCredential, revokeCredentialBySecret, revokeCredentials } from "@/lib/credential-store";
 import { database } from "@/lib/db";
 
 type Value = string | number | bigint | Uint8Array | null;
@@ -22,11 +23,10 @@ export function decodeBase64Artifact(value: string) {
 }
 
 const isoNow = () => new Date().toISOString();
-const tokenHash = (value: string) => createHash("sha256").update(value).digest("hex");
-const newToken = () => `oc_${randomBytes(32).toString("base64url")}`;
-const newAgentToken = () => `oca_${randomBytes(32).toString("base64url")}`;
-const newAgentLaunch = () => `ocl_${randomBytes(32).toString("base64url")}`;
 const asString = (value: Value | undefined) => value == null ? "" : String(value);
+const farFuture = "9999-12-31T23:59:59.999Z";
+const legacyMarker = () => `credential:${randomUUID()}`;
+const roomScopes = ["room.read","room.write"];
 
 // ponytail: DatabaseSync fits the <50-seat LAN MVP; switch to async Postgres before public scale.
 const db = database;
@@ -67,29 +67,32 @@ const artifactView = (artifact: Row) => ({
 export function createRoom(title: string, hostName: string) {
   const createdAt = isoNow(), room = { id: randomUUID(), code: roomCode(), title, createdAt };
   const member = { id: randomUUID(), displayName: hostName, role: "host" as const, online: true };
-  const token = newToken();
   db().exec("BEGIN IMMEDIATE");
   try {
     db().prepare("INSERT INTO rooms(id,code,title,created_at) VALUES(?,?,?,?)").run(room.id,room.code,room.title,createdAt);
     db().prepare("INSERT INTO members(id,room_id,display_name,role,token_hash,last_seen_at,created_at) VALUES(?,?,?,?,?,?,?)")
-      .run(member.id,room.id,member.displayName,member.role,tokenHash(token),createdAt,createdAt);
+      .run(member.id,room.id,member.displayName,member.role,legacyMarker(),createdAt,createdAt);
+    const issued=issueCredential({credentialClass:"browser",audience:`room:${room.id}`,roomId:room.id,memberId:member.id,purpose:"room-access",scopes:roomScopes,createdAt,expiresAt:farFuture,secretPrefix:"oc_"},db());
     db().exec("COMMIT");
+    return { room: { ...room, hostMemberId: member.id }, member, token:issued.secret };
   } catch (error) { try { db().exec("ROLLBACK"); } catch {} throw error; }
-  return { room: { ...room, hostMemberId: member.id }, member, token };
 }
 
 export function joinRoom(code: string, displayName: string, agentLabel?: string) {
   const room = db().prepare("SELECT id,code,title,created_at FROM rooms WHERE code=?").get(code) as Row | undefined;
   if (!room) return undefined;
   const createdAt = isoNow(), member = { id: randomUUID(), displayName, role: "member" as const, agentLabel: agentLabel || null, online: true };
-  const token = newToken();
-  db().prepare("INSERT INTO members(id,room_id,display_name,role,token_hash,agent_label,last_seen_at,created_at) VALUES(?,?,?,?,?,?,?,?)")
-    .run(member.id,asString(room.id),displayName,member.role,tokenHash(token),member.agentLabel,createdAt,createdAt);
-  return { room: { id: asString(room.id), code: asString(room.code), title: asString(room.title), createdAt: asString(room.created_at) }, member, token };
+  db().exec("BEGIN IMMEDIATE");try{
+    db().prepare("INSERT INTO members(id,room_id,display_name,role,token_hash,agent_label,last_seen_at,created_at) VALUES(?,?,?,?,?,?,?,?)")
+      .run(member.id,asString(room.id),displayName,member.role,legacyMarker(),member.agentLabel,createdAt,createdAt);
+    const issued=issueCredential({credentialClass:"browser",audience:`room:${asString(room.id)}`,roomId:asString(room.id),memberId:member.id,purpose:"room-access",scopes:roomScopes,createdAt,expiresAt:farFuture,secretPrefix:"oc_"},db());
+    db().exec("COMMIT");
+    return { room: { id: asString(room.id), code: asString(room.code), title: asString(room.title), createdAt: asString(room.created_at) }, member, token:issued.secret };
+  }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
 export function joinPostRoom(postSlug: string, title: string, user: { id:string; displayName:string }, agentLabel?: string, ownerUserId?: string) {
-  const createdAt = isoNow(), token = newToken();
+  const createdAt = isoNow();
   let room: Row | undefined, member: Row | undefined;
   db().exec("BEGIN IMMEDIATE");
   try {
@@ -109,27 +112,30 @@ export function joinPostRoom(postSlug: string, title: string, user: { id:string;
     const role:RoomAuth["role"]=isOwner||(!room.owner_user_id&&!hasHost)?"host":member?.role==="host"?"host":"member";
     const status=role==="host"?"approved":member?.membership_status==="approved"?"approved":"pending";
     if(member){
-      db().prepare("UPDATE members SET display_name=?,role=?,token_hash=?,agent_label=?,membership_status=?,last_seen_at=? WHERE id=?")
-        .run(user.displayName,role,tokenHash(token),agentLabel||null,status,createdAt,member.id);
+      db().prepare("UPDATE members SET display_name=?,role=?,agent_label=?,membership_status=?,last_seen_at=? WHERE id=?")
+        .run(user.displayName,role,agentLabel||null,status,createdAt,member.id);
     }else{
       member={id:randomUUID()};
       db().prepare("INSERT INTO members(id,room_id,user_id,display_name,role,token_hash,agent_label,membership_status,last_seen_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
-        .run(member.id,room.id,user.id,user.displayName,role,tokenHash(token),agentLabel||null,status,createdAt,createdAt);
+        .run(member.id,room.id,user.id,user.displayName,role,legacyMarker(),agentLabel||null,status,createdAt,createdAt);
     }
+    const issued=issueCredential({credentialClass:"browser",audience:`room:${asString(room.id)}`,subjectUserId:user.id,roomId:asString(room.id),memberId:asString(member.id),purpose:"room-access",scopes:roomScopes,createdAt,expiresAt:farFuture,secretPrefix:"oc_"},db());
     db().exec("COMMIT");
-    const auth: RoomAuth = { memberId:asString(member.id),roomId:asString(room.id),code:asString(room.code),displayName:user.displayName,role,membershipStatus:"approved",credentialClass:"room-browser" };
-    return { status, room: status === "approved" ? snapshot(auth) : { id:asString(room.id),code:asString(room.code),title:asString(room.title) }, member:{ id:asString(member.id),displayName:user.displayName,role,agentLabel:agentLabel || null }, token };
+    const auth: RoomAuth = { memberId:asString(member.id),roomId:asString(room.id),code:asString(room.code),displayName:user.displayName,role,membershipStatus:"approved",credentialClass:"browser" };
+    return { status, room: status === "approved" ? snapshot(auth) : { id:asString(room.id),code:asString(room.code),title:asString(room.title) }, member:{ id:asString(member.id),displayName:user.displayName,role,agentLabel:agentLabel || null }, token:issued.secret };
   } catch (error) { try { db().exec("ROLLBACK"); } catch {} throw error; }
 }
 
 export function postMembershipStatus(postSlug: string, token: string) {
   if (!token || token.length > 200) return undefined;
+  const credential=credentialForSecret(token);
+  if(credential?.credentialClass!=="browser"||credential.purpose!=="room-access"||!credential.memberId)return undefined;
   const member = db().prepare(`SELECT m.*,r.code,r.post_slug FROM members m JOIN rooms r ON r.id=m.room_id
-    WHERE m.token_hash=? AND r.post_slug=?`).get(tokenHash(token),postSlug) as Row | undefined;
+    WHERE m.id=? AND r.post_slug=?`).get(credential.memberId,postSlug) as Row | undefined;
   if (!member) return undefined;
   const status = asString(member.membership_status);
   if (status !== "approved") return { status, requestId:asString(member.id) };
-  const auth: RoomAuth = { memberId:asString(member.id),roomId:asString(member.room_id),code:asString(member.code),displayName:asString(member.display_name),role:asString(member.role) as RoomAuth["role"],membershipStatus:"approved",credentialClass:"room-browser" };
+  const auth: RoomAuth = { memberId:asString(member.id),roomId:asString(member.room_id),code:asString(member.code),displayName:asString(member.display_name),role:asString(member.role) as RoomAuth["role"],membershipStatus:"approved",credentialClass:"browser" };
   return { status, room:snapshot(auth) };
 }
 
@@ -154,51 +160,63 @@ export function authenticate(request: Request, expectedCode?: string): RoomAuth 
   if (!header.startsWith("Bearer ")) return undefined;
   const token = header.slice(7).trim();
   if (!token || token.length > 200) return undefined;
-  let credentialClass:RoomAuth["credentialClass"]="room-browser";
-  let member = db().prepare(`SELECT m.id AS member_id,m.room_id,m.display_name,m.role,r.code
-    FROM members m JOIN rooms r ON r.id=m.room_id WHERE m.token_hash=? AND m.membership_status='approved' AND m.removed_at IS NULL`).get(tokenHash(token)) as Row | undefined;
-  if(!member){credentialClass="room-agent";member=db().prepare(`SELECT m.id AS member_id,m.room_id,m.display_name,m.role,r.code
-    FROM room_agent_tokens a JOIN members m ON m.id=a.member_id JOIN rooms r ON r.id=m.room_id
-    WHERE a.token_hash=? AND a.expires_at>? AND m.membership_status='approved' AND m.removed_at IS NULL`).get(tokenHash(token),isoNow()) as Row|undefined;}
+  const credential=credentialForSecret(token);
+  if(!credential?.roomId||!credential.memberId||!(["browser","room-agent"] as string[]).includes(credential.credentialClass))return undefined;
+  const purpose=credential.credentialClass==="browser"?"room-access":"resident-agent";
+  if(!authenticateCredential(token,{credentialClass:credential.credentialClass,audience:`room:${credential.roomId}`,subjectUserId:credential.subjectUserId||undefined,roomId:credential.roomId,memberId:credential.memberId,purpose,scopes:["room.read"]}))return undefined;
+  const member = db().prepare(`SELECT m.id AS member_id,m.room_id,m.display_name,m.role,r.code
+    FROM members m JOIN rooms r ON r.id=m.room_id WHERE m.id=? AND m.room_id=? AND m.membership_status='approved' AND m.removed_at IS NULL`)
+    .get(credential.memberId,credential.roomId) as Row | undefined;
   if (!member || (expectedCode && member.code !== expectedCode)) return undefined;
-  return { memberId:asString(member.member_id),roomId:asString(member.room_id),code:asString(member.code),displayName:asString(member.display_name),role:asString(member.role) as RoomAuth["role"],membershipStatus:"approved",credentialClass };
+  return { memberId:asString(member.member_id),roomId:asString(member.room_id),code:asString(member.code),displayName:asString(member.display_name),role:asString(member.role) as RoomAuth["role"],membershipStatus:"approved",credentialClass:credential.credentialClass as RoomAuth["credentialClass"] };
 }
 
 export function issueRoomAgentToken(auth:RoomAuth){
-  const createdAt=isoNow(),expiresAt=new Date(Date.now()+15*60_000).toISOString(),token=newAgentToken();
-  db().prepare("DELETE FROM room_agent_tokens WHERE expires_at<=?").run(createdAt);
-  db().prepare("INSERT INTO room_agent_tokens(token_hash,member_id,expires_at,created_at) VALUES(?,?,?,?)").run(tokenHash(token),auth.memberId,expiresAt,createdAt);
-  return {token,expiresAt};
+  authorizeAction(auth,"room.read");
+  const createdAt=isoNow(),expiresAt=new Date(Date.now()+15*60_000).toISOString();
+  const issued=issueCredential({credentialClass:"room-agent",audience:`room:${auth.roomId}`,roomId:auth.roomId,memberId:auth.memberId,purpose:"resident-agent",scopes:roomScopes,createdAt,expiresAt,secretPrefix:"oca_"});
+  return {token:issued.secret,credentialId:issued.credential.id,expiresAt};
 }
 
 export function issueRoomAgentLaunch(auth:RoomAuth){
-  const createdAt=isoNow(),expiresAt=new Date(Date.now()+2*60_000).toISOString(),launchCode=newAgentLaunch();
-  db().prepare("DELETE FROM room_agent_launches WHERE expires_at<=? OR (member_id=? AND consumed_at IS NULL)").run(createdAt,auth.memberId);
-  db().prepare("INSERT INTO room_agent_launches(code_hash,member_id,expires_at,created_at) VALUES(?,?,?,?)")
-    .run(tokenHash(launchCode),auth.memberId,expiresAt,createdAt);
-  return {launchCode,expiresAt};
+  authorizeAction(auth,"room.read");
+  const createdAt=isoNow(),expiresAt=new Date(Date.now()+2*60_000).toISOString();
+  const issued=issueCredential({credentialClass:"launch",audience:`room:${auth.roomId}`,roomId:auth.roomId,memberId:auth.memberId,purpose:"resident-agent-launch",scopes:["launch.exchange"],createdAt,expiresAt,secretPrefix:"ocl_"});
+  return {launchCode:issued.secret,credentialId:issued.credential.id,expiresAt};
 }
 
 export function exchangeRoomAgentLaunch(launchCode:string){
   if(!/^ocl_[A-Za-z0-9_-]{43}$/.test(launchCode))return undefined;
-  const now=isoNow(),hash=tokenHash(launchCode),token=newAgentToken(),expiresAt=new Date(Date.now()+15*60_000).toISOString();
+  const now=isoNow(),metadata=credentialForSecret(launchCode,now),expiresAt=new Date(Date.now()+15*60_000).toISOString();
+  if(metadata?.credentialClass!=="launch"||!metadata.roomId||!metadata.memberId)return undefined;
   db().exec("BEGIN IMMEDIATE");
   try{
-    const launch=db().prepare(`SELECT x.member_id FROM room_agent_launches x JOIN members m ON m.id=x.member_id
-      WHERE x.code_hash=? AND x.consumed_at IS NULL AND x.expires_at>? AND m.membership_status='approved' AND m.removed_at IS NULL`).get(hash,now) as Row|undefined;
-    if(!launch){db().exec("ROLLBACK");return undefined;}
-    const consumed=db().prepare("UPDATE room_agent_launches SET consumed_at=? WHERE code_hash=? AND consumed_at IS NULL").run(now,hash);
-    if(!Number(consumed.changes)){db().exec("ROLLBACK");return undefined;}
-    db().prepare("INSERT INTO room_agent_tokens(token_hash,member_id,expires_at,created_at) VALUES(?,?,?,?)")
-      .run(tokenHash(token),launch.member_id,expiresAt,now);
-    db().exec("COMMIT");return {token,expiresAt};
+    const member=db().prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL").get(metadata.memberId,metadata.roomId);
+    const consumed=member?consumeCredential(launchCode,{credentialClass:"launch",audience:`room:${metadata.roomId}`,roomId:metadata.roomId,memberId:metadata.memberId,purpose:"resident-agent-launch",scopes:["launch.exchange"]},now,db()):undefined;
+    if(!consumed){db().exec("ROLLBACK");return undefined;}
+    const issued=issueCredential({credentialClass:"room-agent",audience:`room:${metadata.roomId}`,roomId:metadata.roomId,memberId:metadata.memberId,purpose:"resident-agent",scopes:roomScopes,createdAt:now,expiresAt,secretPrefix:"oca_"},db());
+    db().exec("COMMIT");return {token:issued.secret,credentialId:issued.credential.id,expiresAt};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
-export function revokeRoomAgentToken(request:Request){
+export function revokeRoomAgentToken(request:Request,auth?:RoomAuth){
   const header=request.headers.get("authorization")||"",token=header.startsWith("Bearer ")?header.slice(7).trim():"";
   if(!token.startsWith("oca_"))return false;
-  return Number(db().prepare("DELETE FROM room_agent_tokens WHERE token_hash=?").run(tokenHash(token)).changes)>0;
+  const credential=credentialForSecret(token);
+  if(credential?.credentialClass!=="room-agent"||!credential.roomId||!credential.memberId)return false;
+  if(auth&&(auth.roomId!==credential.roomId||auth.memberId!==credential.memberId))return false;
+  return revokeCredentialBySecret(token,{roomId:credential.roomId,memberId:credential.memberId});
+}
+
+export function roomCredentials(auth:RoomAuth,request?:Request){
+  authorizeAction(auth,"room.read");
+  const header=request?.headers.get("authorization")||"",current=credentialForSecret(header.startsWith("Bearer ")?header.slice(7).trim():"");
+  return listCredentials({roomId:auth.roomId,memberId:auth.memberId}).map((credential)=>({...credential,current:credential.id===current?.id}));
+}
+
+export function revokeRoomCredential(auth:RoomAuth,credentialId:string,all=false){
+  authorizeAction(auth,"room.read");
+  return all?revokeCredentials({roomId:auth.roomId,memberId:auth.memberId}):revokeCredential(credentialId,{roomId:auth.roomId,memberId:auth.memberId})?1:0;
 }
 
 export function heartbeat(auth: RoomAuth, input: PresenceInput | string = {}) {
@@ -257,6 +275,7 @@ export function removeMember(auth:RoomAuth,memberId:string){
     const removedAt=isoNow();
     db().prepare("UPDATE members SET membership_status='rejected',removed_at=?,last_seen_at=? WHERE id=? AND room_id=? AND removed_at IS NULL")
       .run(removedAt,removedAt,memberId,auth.roomId);
+    revokeCredentials({roomId:auth.roomId,memberId},{},removedAt,db());
     db().prepare("DELETE FROM room_agent_tokens WHERE member_id=?").run(memberId);
     db().prepare("DELETE FROM room_agent_launches WHERE member_id=?").run(memberId);
     db().exec("COMMIT");
@@ -394,5 +413,5 @@ export function snapshot(auth: RoomAuth) {
   };
 }
 
-console.assert(tokenHash("opencollab-proof").length===64,"SHA-256 token invariant failed");
+console.assert(createHash("sha256").update("opencollab-proof").digest("hex").length===64,"SHA-256 token invariant failed");
 console.assert(decodeBase64Artifact("b2s=\n").toString("utf8") === "ok", "base64 normalization failed");

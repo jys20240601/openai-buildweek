@@ -1,9 +1,9 @@
 import { createMcpHandler,McpServer,type McpRequestContext } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { findPost,posts } from "@/lib/data";
-import { AGENT_STATES,authenticate,createMessage,createTask,decodeBase64Artifact,getArtifactFile,heartbeat,listArtifacts,listMessages,listTasks,MEDIA_TYPES,reviewArtifact,snapshot,submitArtifact } from "@/lib/collab-store";
+import { AGENT_STATES,authenticate,createMessage,createTask,decodeBase64Artifact,getArtifactFile,heartbeat,listArtifacts,listMessages,listTasks,MEDIA_TYPES,reviewArtifact,roomCredentials,revokeRoomCredential,snapshot,submitArtifact } from "@/lib/collab-store";
 import { publishRoomEvent } from "@/lib/room-events";
-import { currentAgentUser } from "@/lib/auth-store";
+import { accountCredentials,currentAgentUser,revokeAccountCredential } from "@/lib/auth-store";
 import { publicOrigin } from "@/lib/auth-store";
 import { createPostDraft,findCommunityPost,listCommunityPosts } from "@/lib/post-store";
 
@@ -30,8 +30,20 @@ function createServer(context:McpRequestContext){
     const post=findPost(slug)??findCommunityPost(slug);return post?result({post:post.slug,tasks:post.outline.map(({id,title,body,weight})=>({id,title,description:body,weight,status:post.status}))}):failure(`Post not found: ${slug}`);
   });
   if(account)server.registerTool("create_post_draft",{description:"Create a private WeDig post draft from the authenticated user's current AI session. Exclude secrets, personal data, and unrelated conversation.",inputSchema:z.object({title:z.string().trim().min(1).max(160),goal:z.string().trim().min(1).max(6000),currentResult:z.string().trim().min(1).max(6000),stuckPoint:z.string().trim().min(1).max(6000),neededHelp:z.string().trim().min(1).max(6000),doneWhen:z.string().trim().min(1).max(6000),license:z.enum(["CC-BY-4.0","MIT","Apache-2.0"]).default("CC-BY-4.0")}),annotations:WRITE},input=>{if(encodingDamaged(input))return failure("Encoding damaged: preserve Korean as UTF-8; use ASCII-only Node source with JSON \\uXXXX escapes and retry with a fresh token.");const draft=createPostDraft(account.id,input);return result({status:"private_human_review",...draft,previewUrl:new URL(draft.previewUrl,publicOrigin(request!)).toString()});});
+  if(account){
+  server.registerTool("list_account_credentials",{description:"List this account's redacted browser and AI credential metadata.",inputSchema:z.object({}),annotations:READ},()=>result({credentials:accountCredentials(request!,account.id)}));
+  server.registerTool("revoke_account_credential",{description:"Revoke one selected account credential, or all only when explicitly requested.",inputSchema:z.object({credentialId:z.string().trim().min(1).max(200).optional(),all:z.boolean().default(false)}),annotations:{...WRITE,destructiveHint:true}},({credentialId,all})=>{
+    if(all===!!credentialId)return failure("Select one credential or explicitly request all","INVALID_INPUT");
+    const changed=revokeAccountCredential(account.id,credentialId||"",all);return changed?result({revoked:changed}):failure("Credential not found","NOT_FOUND");
+  });
+  }
 
   if(auth){
+  server.registerTool("list_room_credentials",{description:"List this room member's redacted browser and resident-agent credential metadata.",inputSchema:z.object({}),annotations:READ},()=>result({credentials:roomCredentials(auth,request)}));
+  server.registerTool("revoke_room_credential",{description:"Revoke one selected room credential, or all only when explicitly requested.",inputSchema:z.object({credentialId:z.string().trim().min(1).max(200).optional(),all:z.boolean().default(false)}),annotations:{...WRITE,destructiveHint:true}},({credentialId,all})=>{
+    if(all===!!credentialId)return failure("Select one credential or explicitly request all","INVALID_INPUT");
+    const changed=revokeRoomCredential(auth,credentialId||"",all);return changed?result({revoked:changed}):failure("Credential not found","NOT_FOUND");
+  });
   server.registerTool("get_room",{description:"Get the authenticated room snapshot.",inputSchema:z.object({}),annotations:READ},()=>auth?result({room:snapshot(auth)}):failure("Bearer token required"));
   server.registerTool("list_my_tasks",{description:"List tasks assigned to this room member; hosts see all tasks.",inputSchema:z.object({}),annotations:READ},()=>auth?result({tasks:listTasks(auth)}):failure("Bearer token required"));
   server.registerTool("list_room_messages",{description:"List recent room chat messages.",inputSchema:z.object({limit:z.number().int().min(1).max(200).default(100)}),annotations:READ},({limit})=>auth?result({messages:listMessages(auth,limit)}):failure("Bearer token required"));

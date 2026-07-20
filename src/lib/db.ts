@@ -108,6 +108,63 @@ const migrations: Migration[] = [
         ON tasks(room_id,created_by,idempotency_key) WHERE idempotency_key IS NOT NULL`);
     },
   },
+  {
+    version: 3,
+    name: "independent-credential-lifecycle",
+    up(database) {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS credentials(
+          id TEXT PRIMARY KEY,
+          secret_hash TEXT NOT NULL UNIQUE,
+          credential_class TEXT NOT NULL CHECK(credential_class IN('browser','account-agent','room-agent','launch','run')),
+          audience TEXT NOT NULL,
+          subject_user_id TEXT,
+          room_id TEXT,
+          member_id TEXT,
+          purpose TEXT NOT NULL,
+          scopes_json TEXT NOT NULL,
+          label TEXT,
+          legacy_source TEXT,
+          legacy_id TEXT,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          last_used_at TEXT,
+          revoked_at TEXT,
+          consumed_at TEXT,
+          UNIQUE(legacy_source,legacy_id));
+        CREATE INDEX IF NOT EXISTS idx_credentials_user ON credentials(subject_user_id,created_at DESC,id DESC);
+        CREATE INDEX IF NOT EXISTS idx_credentials_room_member ON credentials(room_id,member_id,created_at DESC,id DESC);
+        CREATE INDEX IF NOT EXISTS idx_credentials_expiry ON credentials(expires_at);
+        INSERT OR IGNORE INTO credentials(
+          id,secret_hash,credential_class,audience,subject_user_id,purpose,scopes_json,
+          legacy_source,legacy_id,created_at,expires_at,last_used_at)
+        SELECT 'auth:'||id,token_hash,'browser','account',user_id,'web-session','["account.read"]',
+          'auth_sessions',id,created_at,expires_at,NULL FROM auth_sessions;
+        INSERT OR IGNORE INTO credentials(
+          id,secret_hash,credential_class,audience,subject_user_id,purpose,scopes_json,
+          legacy_source,legacy_id,created_at,expires_at,last_used_at)
+        SELECT 'account:'||id,token_hash,'account-agent','account',user_id,'account-agent','["draft.write"]',
+          'user_agent_tokens',id,created_at,expires_at,last_used_at FROM user_agent_tokens;
+        INSERT OR IGNORE INTO credentials(
+          id,secret_hash,credential_class,audience,subject_user_id,room_id,member_id,purpose,scopes_json,
+          legacy_source,legacy_id,created_at,expires_at)
+        SELECT 'member:'||id,token_hash,'browser','room:'||room_id,user_id,room_id,id,'room-access',
+          '["room.read","room.write"]','members',id,created_at,'9999-12-31T23:59:59.999Z' FROM members;
+        INSERT OR IGNORE INTO credentials(
+          id,secret_hash,credential_class,audience,room_id,member_id,purpose,scopes_json,
+          legacy_source,legacy_id,created_at,expires_at)
+        SELECT 'agent:'||substr(a.token_hash,1,32),a.token_hash,'room-agent','room:'||m.room_id,m.room_id,a.member_id,
+          'resident-agent','["room.read","room.write"]','room_agent_tokens',a.token_hash,a.created_at,a.expires_at
+          FROM room_agent_tokens a JOIN members m ON m.id=a.member_id;
+        INSERT OR IGNORE INTO credentials(
+          id,secret_hash,credential_class,audience,room_id,member_id,purpose,scopes_json,
+          legacy_source,legacy_id,created_at,expires_at,consumed_at)
+        SELECT 'launch:'||substr(x.code_hash,1,32),x.code_hash,'launch','room:'||m.room_id,m.room_id,x.member_id,
+          'resident-agent-launch','["launch.exchange"]','room_agent_launches',x.code_hash,x.created_at,x.expires_at,x.consumed_at
+          FROM room_agent_launches x JOIN members m ON m.id=x.member_id;
+      `);
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync) {
