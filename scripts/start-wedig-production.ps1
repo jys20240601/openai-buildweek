@@ -29,17 +29,45 @@ $env:OPENCOLLAB_ARTIFACT_DIR = Join-Path $projectRoot ".data\artifacts"
 # chunks even though the listener and root document still return 200.
 $env:NEXT_DIST_DIR = ".next-prod"
 
-$listener = Get-NetTCPConnection -LocalPort 3108 -State Listen -ErrorAction SilentlyContinue
-if (-not $listener) {
+function Get-WeDigListenerProcess {
+    $connections = @(Get-NetTCPConnection -LocalPort 3108 -State Listen -ErrorAction SilentlyContinue)
+    foreach ($connection in $connections) {
+        $process = Get-CimInstance Win32_Process -Filter "ProcessId = $($connection.OwningProcess)" -ErrorAction SilentlyContinue
+        if ($process -and $process.Name -eq "node.exe" -and
+            $process.CommandLine -like "*$projectRoot*" -and
+            $process.CommandLine -like "*next*start*" -and
+            $process.CommandLine -like "*--port 3108*") {
+            return $process
+        }
+    }
+    return $null
+}
+
+$portListener = Get-NetTCPConnection -LocalPort 3108 -State Listen -ErrorAction SilentlyContinue
+$wedigListener = Get-WeDigListenerProcess
+if ($portListener -and -not $wedigListener) {
+    Write-WeDigLog "Startup aborted: port 3108 is owned by an unexpected process."
+    throw "Port 3108 is already owned by a process that is not the expected WeDig next start command."
+}
+if (-not $wedigListener) {
     Start-Process -FilePath "C:\Program Files\nodejs\npm.cmd" `
         -ArgumentList @("run", "classroom:prod") `
         -WorkingDirectory $projectRoot `
         -WindowStyle Hidden `
         -RedirectStandardOutput (Join-Path $outputDir "wedig-prod-server.log") `
         -RedirectStandardError (Join-Path $outputDir "wedig-prod-server-error.log")
-    Write-WeDigLog "Started the WeDig production server on port 3108."
+    $deadline = (Get-Date).AddSeconds(30)
+    do {
+        Start-Sleep -Milliseconds 250
+        $wedigListener = Get-WeDigListenerProcess
+    } while (-not $wedigListener -and (Get-Date) -lt $deadline)
+    if (-not $wedigListener) {
+        Write-WeDigLog "Startup aborted: the expected WeDig process did not claim port 3108."
+        throw "The expected WeDig production process did not become ready on port 3108."
+    }
+    Write-WeDigLog "Started and verified the WeDig production server on port 3108 (PID $($wedigListener.ProcessId))."
 } else {
-    Write-WeDigLog "Production server is already listening on port 3108."
+    Write-WeDigLog "Verified the existing WeDig production server on port 3108 (PID $($wedigListener.ProcessId))."
 }
 
 if (-not (Test-Path -LiteralPath $cloudflaredExe) -or -not (Test-Path -LiteralPath $tunnelConfig)) {
