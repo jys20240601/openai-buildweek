@@ -43,6 +43,9 @@ coverage:
       - kind: security
         ref: "tests/phase5-classroom-load.spec.ts#classroom-v1 refuses production origin port paths and release-profile CLI overrides before mutation"
         status: pass
+      - kind: security
+        ref: "tests/phase5-classroom-load.spec.ts#runner rejects a canonical output-root junction before its first filesystem or child mutation"
+        status: pass
     human_judgment: false
   - id: D2
     description: "Two independent isolated attempts execute the real HTTP, SSE, MCP, SQLite, and artifact paths with exact workload counts."
@@ -59,11 +62,14 @@ coverage:
       - kind: integration
         ref: "tests/phase5-classroom-load.spec.ts#report preserves the two-run denominator failed attempt p50 p95 max and fixed redacted keys"
         status: pass
+      - kind: integration
+        ref: "tests/phase5-classroom-load.spec.ts#claimability requires the exact complete latency sample denominator for every measured class"
+        status: pass
       - kind: security
         ref: "tests/phase5-classroom-load.spec.ts#Markdown evidence reports the measured envelope units thresholds and every redacted failure without averages"
         status: pass
     human_judgment: false
-duration: 67min
+duration: 92min
 completed: 2026-07-22
 status: complete
 ---
@@ -74,10 +80,10 @@ status: complete
 
 ## Performance
 
-- **Duration:** 67 min
+- **Duration:** 92 min
 - **Started:** 2026-07-21T23:02:46+09:00
-- **Completed:** 2026-07-22T00:10:00+09:00
-- **Tasks:** 3 implementation tasks + 3 audit remediations
+- **Completed:** 2026-07-22T00:35:00+09:00
+- **Tasks:** 3 implementation tasks + 6 audit remediations
 - **Files created/modified:** 3
 
 ## Accomplishments
@@ -87,8 +93,9 @@ status: complete
 - Recorded 948/948 successful HTTP operations across the final two attempts, 416/416 unique accepted receipts, 24/24 byte-and-SHA-256 artifact matches, and zero gaps, timeouts, unexpected 5xx responses, or failed operations.
 - Emitted exact-key JSON and Markdown with p50/p95/max, sample counts, explicit UTF-8/code-point/raw-byte/monotonic-time units, fixed thresholds, both attempt outcomes, and every redacted failure.
 - Made claimability exact and fact-derived: each attempt must carry the complete classroom-v1 profile, all ten workload fields, exactly 474/474 operations, exactly 208 distinct receipts, explicit zero failure counters, and every other integrity/latency gate.
-- Canonicalized existing path ancestors and rejected junction/reparse aliases before mutation, including an adversarial alias to protected `.data`.
-- Proved forced failure cleanup after server start: nonzero exit, zero owned children, and no retained build, dist, or attempt roots.
+- Required exact latency denominators for every claimable attempt: 20 health, 200 snapshot, 192 mutation, and 5 public-page samples; omitted, failed, extra, or unknown samples fail closed.
+- Canonicalized the complete output/build/dist/database/artifact/report layout and rejected junction/reparse aliases before the first filesystem or child-process mutation, including adversarial aliases to protected `.data` and a controlled external target.
+- Put the first write inside the guarded lifecycle and made child, attempt, build, dist, and metadata cleanup independent and best-effort while preserving and separately reporting the original failure.
 
 ## Task Commits
 
@@ -103,6 +110,9 @@ Audit remediations were also committed atomically:
 1. **F-01: Require exact complete evidence before claimability** - `e3f238b` (fix)
 2. **F-02: Canonicalize target ancestors and reject reparse aliases** - `503bbf4` (fix)
 3. **F-03: Clean every owned child and generated root in `finally`** - `85e3847` (fix)
+4. **R2-F01: Require the exact latency sample denominator for every measured class** - `0d4d4d8` (fix)
+5. **R2-F02: Canonicalize the complete layout before the first mutation** - `bbdce87` (fix)
+6. **R2-F03: Preserve primary failures through independent best-effort cleanup** - `9edd33e` (fix)
 
 ## Files Created/Modified
 
@@ -181,9 +191,33 @@ Audit remediations were also committed atomically:
 - **Verification:** A test-only exception immediately after server readiness exits nonzero and records zero owned children with all generated roots absent; a following normal two-attempt execution passes.
 - **Committed in:** `85e3847`
 
+**8. [Re-audit R2-F01 - Critical] Required exact latency samples rather than merely nonempty arrays**
+- **Found during:** Second pre-merge audit
+- **Issue:** Claimability accepted undersampled latency arrays and therefore could publish percentiles from fewer observations than the locked workload promised.
+- **Fix:** Derived exact per-attempt denominators from classroom-v1—health 20, snapshot 200, mutation 192, public page 5—and rejected missing, extra, failed/non-positive, and unknown samples or classes.
+- **Files modified:** `scripts/phase5-load.mjs`, `tests/phase5-classroom-load.spec.ts`
+- **Verification:** Seventeen negative variants cover omission, one missing, one extra, invalid samples, and unknown classes; aggregate counts are exactly 40/400/384/10 across two passing attempts.
+- **Committed in:** `0d4d4d8`
+
+**9. [Re-audit R2-F02 - Critical] Moved complete canonical layout validation before every mutation**
+- **Found during:** Second pre-merge audit
+- **Issue:** The run-root check was lexical and later target checks happened after report/build directory creation, allowing an output-root junction to receive mutations before rejection.
+- **Fix:** Constructed the entire fixed layout up front, checked exact relationships, reparse ancestors, nearest existing canonical ancestors, test-results containment, run-root containment, and live-data exclusion before metadata restoration, mkdir, build, artifact, report, or server activity.
+- **Files modified:** `scripts/phase5-load.mjs`, `tests/phase5-classroom-load.spec.ts`
+- **Verification:** A controlled output-root junction outside the worktree exits nonzero and remains completely empty; the protected `.data` alias test also remains green.
+- **Committed in:** `bbdce87`
+
+**10. [Re-audit R2-F03 - Critical] Made failure cleanup independent without masking the primary error**
+- **Found during:** Second pre-merge audit
+- **Issue:** The first report mkdir preceded `try`, and a thrown safety check or `rmSync` in `finally` could skip later targets and replace the original failure; metadata restoration had the same sequential-failure risk.
+- **Fix:** Moved the first mkdir into the guarded lifecycle, captured and rethrew the original error after cleanup, attempted each owned child and each prevalidated root independently, normalized cleanup diagnostics, and restored both generated metadata files independently.
+- **Files modified:** `scripts/phase5-load.mjs`, `tests/phase5-classroom-load.spec.ts`
+- **Verification:** An actual blocked report mkdir still attempts and removes both attempt roots, build, and dist; an injected attempt-1 removal failure retains the original post-start failure while attempt-2, build, dist, and the owned server are cleaned.
+- **Committed in:** `9edd33e`
+
 ---
 
-**Total deviations:** 7 auto-fixed (2 bugs, 1 blocking workspace-integrity fix, 1 missing critical report guard, 3 critical pre-merge audit findings)
+**Total deviations:** 10 auto-fixed (2 bugs, 1 blocking workspace-integrity fix, 1 missing critical report guard, 3 first-audit findings, 3 second-audit findings)
 **Impact on plan:** All fixes preserve the exact planned envelope and strengthen isolation, metric correctness, and evidence honesty. No larger capacity claim or production mutation was added.
 
 ## Issues Encountered
@@ -192,6 +226,7 @@ Audit remediations were also committed atomically:
 - The first implementation trial honestly recorded two failed attempts because all 24 presence writes used the wrong coordinate unit. The runner was corrected before Task 2 acceptance, and fresh two-attempt candidate reports passed in full.
 - The shared test environment briefly reported that Playwright's configured port 3107 was already in use while reusing the available managed test server. Both full commands exited zero; the load candidates themselves used fresh dynamic loopback ports and never contacted port 3108 or the public origin.
 - The pre-merge audit found that factual gates were not yet schema-complete, lexical containment did not defeat junction aliases, and success-path cleanup was too narrow. All three findings received failing adversarial tests before their fixes and separate traceable commits.
+- The second audit found undersampled latency evidence, a preflight ordering gap at the generated run root, and cleanup error masking. Each received a failing regression first, an atomic fix commit carrying its R2 finding ID, and a fresh full-suite verification.
 
 ## User Setup Required
 
@@ -207,18 +242,18 @@ None. The runner creates and removes only its isolated build/database/artifact r
 
 - RED contract: 8 discovered, 7 passed, 1 intended `PHASE5_RED_LOAD_EXPECTED` failure, 0 skipped.
 - Targeted plan gate: `npx playwright test tests/phase5-classroom-load.spec.ts --grep "classroom-v1|continuity|checksum"` - 4 passed.
-- Full remediated gate: `npx playwright test tests/phase5-classroom-load.spec.ts` - 12 passed using one serialized worker in 1.0 minute.
+- Full twice-remediated gate: `npx playwright test tests/phase5-classroom-load.spec.ts` - 15 passed using one serialized worker in 1.1 minutes.
 - Static gate: `npm run typecheck` - passed.
-- Latest report inspection: attempt denominator 2, passed attempts 2, failed attempts 0, claimable true, 948/948 operations, 208/208 unique receipts in each attempt, JSON and Markdown both present, and privacy canaries absent.
-- Cleanup inspection: the retained normal run root contains only `reports`, and zero active Node processes match the load-runner child signature.
+- Latest report inspection: attempt denominator 2, passed attempts 2, failed attempts 0, claimable true, 948/948 operations, 208/208 unique receipts in each attempt, per-attempt latency samples exactly 20/200/192/5, aggregate samples exactly 40/400/384/10, JSON and Markdown both present, and privacy canaries absent.
+- Preflight/cleanup inspection: the controlled junction target stayed empty, the blocked-mkdir case attempted all four root cleanups, the injected removal failure did not skip later roots, the retained normal run root contains only `reports`, and zero active load-runner or candidate-server children remain.
 
 ## Self-Check: PASSED
 
 - Created paths verified: `scripts/phase5-load.mjs`, `tests/phase5-classroom-load.spec.ts`, and `.planning/phases/05-durable-deployment-onboarding-and-release-freeze/05-05-SUMMARY.md`.
-- Task commits verified: `f662bca`, `4ebf446`, and `c1a4ee3`; remediation commits verified: `e3f238b`, `503bbf4`, and `85e3847`.
+- Task commits verified: `f662bca`, `4ebf446`, and `c1a4ee3`; remediation commits verified: `e3f238b`, `503bbf4`, `85e3847`, `0d4d4d8`, `bbdce87`, and `9edd33e`.
 - Branch verified: `worktree-agent-phase5-05` in `C:/Workspace/02. Projects/01. openai-buildweek-worktrees/phase5-05`.
 - Base ancestry verified: `d89013c183becd31d93c5546fbefddb5fa30cb96` is the unchanged plan base.
-- No production request, port 3108 process, live database/artifact content, account secret, room capability, or resident process was used or mutated; the reparse adversarial test resolved filesystem metadata only and left its protected mutation canary absent.
+- No production request, port 3108 process, live database/artifact content, account secret, room capability, or resident process was used or mutated; both reparse adversarial tests resolved filesystem metadata only and left their controlled/protected mutation targets untouched.
 - The negative self-check marker is absent.
 
 ---
