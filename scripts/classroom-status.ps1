@@ -49,13 +49,12 @@ if ($SettingsPath) {
 
 if ([string]::IsNullOrWhiteSpace($NodeExecutable)) { throw "The readiness Node executable is invalid." }
 try {
-  if ($NodeExecutable -match '^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+[\\/])') {
-    $NodeExecutable = Full-Path $NodeExecutable
-  } else {
-    $nodeCommand = Get-Command -Name $NodeExecutable -CommandType Application -ErrorAction Stop
-    $NodeExecutable = Full-Path ([string]$nodeCommand.Source)
-  }
-  if (-not (Test-Path -LiteralPath $NodeExecutable -PathType Leaf)) { throw "invalid" }
+  if ($NodeExecutable -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+[\\/])') { throw "invalid" }
+  $NodeExecutable = Full-Path $NodeExecutable
+  if (-not (Test-Path -LiteralPath $NodeExecutable -PathType Leaf) -or
+      [IO.Path]::GetExtension($NodeExecutable) -cne ".exe" -or
+      [IO.Path]::GetFileName($NodeExecutable) -cne "node.exe") { throw "invalid" }
+  $NodeExecutable = [string](Resolve-Path -LiteralPath $NodeExecutable).Path
 } catch { throw "The readiness Node executable is invalid." }
 
 $BaseUrl = $BaseUrl.TrimEnd("/")
@@ -187,6 +186,16 @@ function Normalize-Version {
   return $null
 }
 
+function Read-ExactNodeVersion {
+  try {
+    $lines = @(& $NodeExecutable --version 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $lines.Count -ne 1) { return $null }
+    $line = [string]$lines[0]
+    if ($line -cnotmatch '^v(\d+\.\d+\.\d+)$') { return $null }
+    return [string]$Matches[1]
+  } catch { return $null }
+}
+
 function Read-TunnelConnections {
   try {
     $content = (Invoke-WebRequest -UseBasicParsing -Uri $TunnelMetricsUrl -TimeoutSec 4).Content
@@ -222,8 +231,8 @@ function Write-AtomicReadiness {
 $manifest = Read-VerifiedManifest
 $localHealth = Read-Health $BaseUrl
 $publicHealth = Read-Health $PublicOrigin
-$ProbeNodeVersion = try { Normalize-Version ([string](& $NodeExecutable --version 2>$null)) } catch { $null }
-$databaseFacts = if ($manifest -and $ProbeNodeVersion -ceq (Normalize-Version ([string]$manifest.versions.node))) { Read-DatabaseFacts } else { $null }
+$ProbeNodeVersion = Read-ExactNodeVersion
+$databaseFacts = if ($manifest -and $ProbeNodeVersion -ceq [string]$manifest.versions.node) { Read-DatabaseFacts } else { $null }
 
 if ($manifest -and $localHealth -and [string]$localHealth.buildId -ceq [string]$manifest.buildId -and
     [string]$localHealth.schemaVersion -ceq [string]$manifest.versions.schema) {
@@ -249,10 +258,10 @@ if (-not $ObservedConnectorVersion) {
     if ($connectorSource -match 'connectorVersion:\s*"(\d+\.\d+\.\d+)"') { $ObservedConnectorVersion = $Matches[1] }
   } catch { $ObservedConnectorVersion = $null }
 }
-$ObservedNodeVersion = Normalize-Version $ObservedNodeVersion
+$ObservedNodeVersion = $ProbeNodeVersion
 $ObservedCodexVersion = Normalize-Version $ObservedCodexVersion
 $ObservedConnectorVersion = Normalize-Version $ObservedConnectorVersion
-if ($manifest -and $ObservedNodeVersion -ceq (Normalize-Version ([string]$manifest.versions.node)) -and
+if ($manifest -and $ObservedNodeVersion -ceq [string]$manifest.versions.node -and
     $ObservedCodexVersion -ceq (Normalize-Version ([string]$manifest.versions.codex)) -and
     $ObservedConnectorVersion -ceq (Normalize-Version ([string]$manifest.versions.connector))) {
   $states.connectorCompatibility = "ready"

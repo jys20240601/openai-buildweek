@@ -571,6 +571,8 @@ test("readiness always emits five safe rows and atomically retains the last comp
     "File]::Replace",
     "integrity_check",
     "ha_connections",
+    "Read-ExactNodeVersion",
+    "^v(\\d+\\.\\d+\\.\\d+)$",
   ]) expect(source, contract).toContain(contract);
   if (!isWindows) return;
 
@@ -657,9 +659,7 @@ test("readiness always emits five safe rows and atomically retains the last comp
   writeFileSync(forgedNodeConfigPath, `${JSON.stringify({ ...readinessSettings, nodeExecutable: forgedNodePath }, null, 2)}\n`);
   const forgedNode = runPowerShell(readinessPath, ["-SettingsPath", forgedNodeConfigPath, "-Json"]);
   expect(forgedNode.status).not.toBe(0);
-  const forgedNodeResult = JSON.parse(forgedNode.stdout.trim()) as { rows: Array<{ key: string; state: string }> };
-  expect(forgedNodeResult.rows.find((row) => row.key === "connectorCompatibility")?.state,
-    "readiness extracted an embedded semver from forged Node --version output").toBe("failed");
+  expect(`${forgedNode.stdout}${forgedNode.stderr}`).toContain("The readiness Node executable is invalid.");
 
   const previous = readFileSync(snapshotPath, "utf8");
   const interrupted = runPowerShell(readinessPath, ["-SettingsPath", configPath, "-Json", "-SimulatePublishFailure"]);
@@ -689,9 +689,7 @@ test("readiness always emits five safe rows and atomically retains the last comp
   writeFileSync(wrongNodeConfigPath, `${JSON.stringify({ ...readinessSettings, nodeExecutable: wrongNodePath }, null, 2)}\n`);
   const wrongNode = runPowerShell(readinessPath, ["-SettingsPath", wrongNodeConfigPath, "-Candidate", "-Json"]);
   expect(wrongNode.status).not.toBe(0);
-  const wrongNodeResult = JSON.parse(wrongNode.stdout.trim()) as { rows: Array<{ key: string; state: string }> };
-  expect(wrongNodeResult.rows.find((row) => row.key === "database")?.state).toBe("failed");
-  expect(wrongNodeResult.rows.find((row) => row.key === "connectorCompatibility")?.state).toBe("failed");
+  expect(`${wrongNode.stdout}${wrongNode.stderr}`).not.toContain(wrongNodePath);
   expect(readFileSync(snapshotPath, "utf8")).toBe(previous);
 
   const missingNodeConfigPath = path.join(fixtureRoot, "readiness-missing-node.json");

@@ -74,7 +74,6 @@ jobs:
             runId = [long]"${{ github.run_id }}"
             runAttempt = [int]"${{ github.run_attempt }}"
             conclusion = "success"
-            artifactExpiresAt = $completedAt.AddDays(7).ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
             runner = [ordered]@{ os = "Windows"; architecture = "${{ runner.arch }}" }
             nodeVersion = $nodeVersion
             steps = [ordered]@{

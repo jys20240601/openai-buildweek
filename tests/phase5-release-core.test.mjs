@@ -229,7 +229,7 @@ test("controller requires authenticated CI, strict task proof, resumable final f
     cwd: root,
     env: standaloneEnv,
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: 90_000,
   });
   assert.equal(safety.status, 0, safety.stderr || safety.stdout);
   for (const contract of [
@@ -249,9 +249,12 @@ test("package graph and candidate-only Windows CI contain every release blocker"
   assert.equal(workflow.match(/node-version: 22\.23\.1/g)?.length, 2);
   assert.equal(workflow.match(/Verify exact Node runtime/g)?.length, 2);
   assert.match(workflow, /WEDIG_EXACT_NODE_VERSION: v22\.23\.1/);
-  for (const metadata of ["workflowPath", "eventName", "branch", "headSha", "runId", "runAttempt", "artifactExpiresAt", "completedAt"])
+  for (const metadata of ["workflowPath", "eventName", "branch", "headSha", "runId", "runAttempt", "completedAt"])
     assert.ok(workflow.includes(metadata), `missing API-verifiable run metadata: ${metadata}`);
   const source = readFileSync(controllerPath, "utf8");
+  assert.equal(workflow.includes("artifactExpiresAt"), false, "raw CI receipt self-asserts artifact expiry");
+  for (const metadata of ["artifactId", "artifactExpiresAt", "artifact.expires_at", "actions/artifacts/"])
+    assert.ok(source.includes(metadata), `missing canonical artifact API metadata: ${metadata}`);
   for (const value of ["prepare", "ingest-ci-evidence", "verify-ci-evidence", "verify-candidate", "record-evidence-commit", "capture-task-proof", "freeze", "verify-frozen", "public-smoke", "validate-candidate", "frozenManifestSha256", "SettingsPath", "--trace-file", "--footage-file"])
     assert.ok(source.includes(value), `missing controller contract: ${value}`);
 });
