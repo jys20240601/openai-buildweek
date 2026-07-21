@@ -1250,25 +1250,86 @@ function persistMarkdown(reportRoot, name, report) {
 
 function safeGeneratedRoot(root) {
   const testResults = path.join(WORKSPACE_ROOT, "test-results");
-  if (!inside(testResults, root) || !path.basename(root).startsWith("phase5-load-")) throw new Error("UNSAFE_GENERATED_ROOT");
-  return root;
+  const resolved = path.resolve(root);
+  if (!inside(testResults, resolved) || !path.basename(resolved).startsWith("phase5-load-") || hasReparseAncestor(testResults, resolved)) {
+    throw new Error("UNSAFE_GENERATED_ROOT");
+  }
+  const canonicalTestResults = canonicalExistingAncestors(testResults);
+  const canonicalRoot = canonicalExistingAncestors(resolved);
+  if (!inside(canonicalTestResults, canonicalRoot)) throw new Error("UNSAFE_GENERATED_ROOT");
+  return resolved;
 }
 
-async function executeLoad() {
+function createLoadLayout(runRoot, tag) {
+  const buildRoot = path.join(runRoot, "build");
+  return {
+    tag,
+    runRoot,
+    distRoot: path.join(runRoot, "dist"),
+    reportRoot: path.join(runRoot, "reports"),
+    buildRoot,
+    buildDatabase: path.join(buildRoot, "classroom.db"),
+    buildArtifacts: path.join(buildRoot, "artifacts"),
+    attempts: Array.from({ length: CLASSROOM_PROFILE.attempts }, (_, index) => {
+      const attempt = index + 1, root = path.join(runRoot, `attempt-${attempt}`);
+      return { attempt, root, databasePath: path.join(root, "classroom.db"), artifactRoot: path.join(root, "artifacts") };
+    }),
+  };
+}
+
+function assertGeneratedLayout(layout) {
+  if (!exactKeys(layout, ["tag", "runRoot", "distRoot", "reportRoot", "buildRoot", "buildDatabase", "buildArtifacts", "attempts"])
+    || typeof layout.tag !== "string"
+    || !Array.isArray(layout.attempts)
+    || layout.attempts.length !== CLASSROOM_PROFILE.attempts) throw new Error("UNSAFE_GENERATED_ROOT");
+  const runRoot = safeGeneratedRoot(layout.runRoot);
+  const expected = createLoadLayout(runRoot, layout.tag);
+  const fixedPaths = ["distRoot", "reportRoot", "buildRoot", "buildDatabase", "buildArtifacts"];
+  if (fixedPaths.some((key) => typeof layout[key] !== "string" || !path.isAbsolute(layout[key]) || !samePath(layout[key], expected[key]))) {
+    throw new Error("UNSAFE_GENERATED_ROOT");
+  }
+  for (let index = 0; index < layout.attempts.length; index += 1) {
+    const attempt = layout.attempts[index], expectedAttempt = expected.attempts[index];
+    if (!exactKeys(attempt, ["attempt", "root", "databasePath", "artifactRoot"])
+      || attempt.attempt !== expectedAttempt.attempt
+      || !samePath(attempt.root, expectedAttempt.root)
+      || !samePath(attempt.databasePath, expectedAttempt.databasePath)
+      || !samePath(attempt.artifactRoot, expectedAttempt.artifactRoot)) throw new Error("UNSAFE_GENERATED_ROOT");
+  }
+  const testResults = path.join(WORKSPACE_ROOT, "test-results"), canonicalTestResults = canonicalExistingAncestors(testResults);
+  const canonicalRunRoot = canonicalExistingAncestors(runRoot), canonicalLiveData = canonicalExistingAncestors(path.join(WORKSPACE_ROOT, ".data"));
+  const allPaths = [
+    runRoot,
+    ...fixedPaths.map((key) => layout[key]),
+    ...layout.attempts.flatMap((attempt) => [attempt.root, attempt.databasePath, attempt.artifactRoot]),
+  ];
+  for (const candidate of allPaths) {
+    if (hasReparseAncestor(testResults, candidate)) throw new Error("UNSAFE_GENERATED_ROOT");
+    const canonical = canonicalExistingAncestors(candidate);
+    if (!sameOrInside(canonicalTestResults, canonical)
+      || !sameOrInside(canonicalRunRoot, canonical)
+      || sameOrInside(canonicalLiveData, canonical)) throw new Error("UNSAFE_GENERATED_ROOT");
+  }
+  return layout;
+}
+
+function prepareLoad() {
   validateClassroomProfile(CLASSROOM_PROFILE);
   if (process.argv.length !== 2) throw new Error("PROFILE_OVERRIDES_FORBIDDEN");
   const tag = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
-  const runRoot = safeGeneratedRoot(path.join(WORKSPACE_ROOT, "test-results", `phase5-load-${tag}`));
-  const distRoot = path.join(runRoot, "dist");
-  const reportRoot = path.join(runRoot, "reports");
-  const buildRoot = path.join(runRoot, "build");
+  const requestedRoot = process.env.PHASE5_LOAD_TEST_RUN === "1" ? process.env.PHASE5_LOAD_TEST_ROOT : undefined;
+  if (process.env.PHASE5_LOAD_TEST_ROOT !== undefined && requestedRoot === undefined) throw new Error("UNSAFE_GENERATED_ROOT");
+  const runRoot = safeGeneratedRoot(requestedRoot ? path.resolve(requestedRoot) : path.join(WORKSPACE_ROOT, "test-results", `phase5-load-${tag}`));
+  return assertGeneratedLayout(createLoadLayout(runRoot, path.basename(runRoot).slice("phase5-load-".length)));
+}
+
+async function executeLoad(layout) {
+  const { tag, runRoot, distRoot, reportRoot, buildRoot, buildDatabase, buildArtifacts } = layout;
   const ownedChildren = new Set();
   const attemptRoots = [];
   let aggregate;
   mkdirSync(reportRoot, { recursive: true });
   try {
-    const buildDatabase = path.join(buildRoot, "classroom.db");
-    const buildArtifacts = path.join(buildRoot, "artifacts");
     mkdirSync(path.dirname(buildDatabase), { recursive: true });
     mkdirSync(buildArtifacts, { recursive: true });
     const relativeDist = path.relative(WORKSPACE_ROOT, distRoot).replaceAll(path.sep, "/");
@@ -1285,17 +1346,18 @@ async function executeLoad() {
       },
     }, ownedChildren);
     const attempts = [];
-    for (let attempt = 1; attempt <= CLASSROOM_PROFILE.attempts; attempt += 1) {
+    for (const attemptLayout of layout.attempts) {
+      const attempt = attemptLayout.attempt;
       const port = await availablePort();
-      const attemptRoot = path.join(runRoot, `attempt-${attempt}`);
+      const attemptRoot = attemptLayout.root;
       attemptRoots.push(attemptRoot);
       const target = {
         origin: `http://127.0.0.1:${port}`,
         port,
         workspaceRoot: WORKSPACE_ROOT,
         distRoot,
-        databasePath: path.join(attemptRoot, "classroom.db"),
-        artifactRoot: path.join(attemptRoot, "artifacts"),
+        databasePath: attemptLayout.databasePath,
+        artifactRoot: attemptLayout.artifactRoot,
         reportRoot,
       };
       assertIsolatedTarget(target);
@@ -1330,12 +1392,13 @@ async function executeLoad() {
 }
 
 async function main() {
+  const layout = prepareLoad();
   const generatedMetadata = ["next-env.d.ts", "tsconfig.json"].map((name) => {
     const filePath = path.join(WORKSPACE_ROOT, name);
     return { filePath, content: readFileSync(filePath) };
   });
   try {
-    await executeLoad();
+    await executeLoad(layout);
   } finally {
     for (const file of generatedMetadata) writeFileSync(file.filePath, file.content);
   }

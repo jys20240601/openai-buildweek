@@ -447,6 +447,40 @@ test("Markdown evidence reports the measured envelope units thresholds and every
   expect(rendered.text).not.toMatch(/average|Bearer|oca_|oc_|token|password|C:\\|\/Users\/|rawError|private content/i);
 });
 
+test("runner rejects a canonical output-root junction before its first filesystem or child mutation", () => {
+  test.setTimeout(10 * 60_000);
+  const resultsRoot = path.join(workspaceRoot, "test-results");
+  const protectedRoot = mkdtempSync(path.join(tmpdir(), "phase5-preflight-"));
+  const protectedData = path.join(protectedRoot, ".data");
+  const alias = path.join(resultsRoot, `phase5-load-preflight-${process.pid}-${Date.now()}`);
+  mkdirSync(protectedData, { recursive: true });
+  mkdirSync(resultsRoot, { recursive: true });
+  try {
+    symlinkSync(protectedData, alias, "junction");
+    const result = spawnSync(process.execPath, [runnerPath], {
+      cwd: workspaceRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PHASE5_LOAD_TEST_RUN: "1",
+        PHASE5_LOAD_TEST_ROOT: alias,
+      },
+      timeout: 9 * 60_000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    expect(result.status, result.stderr || result.stdout).not.toBe(0);
+    expect(readdirSync(protectedData)).toEqual([]);
+    expect(existsSync(path.join(protectedData, "reports"))).toBe(false);
+    expect(existsSync(path.join(protectedData, "build"))).toBe(false);
+    expect(existsSync(path.join(protectedData, "dist"))).toBe(false);
+  } finally {
+    if (existsSync(alias)) rmdirSync(alias);
+    const resolvedProtected = path.resolve(protectedRoot), resolvedTemp = path.resolve(tmpdir());
+    expect(resolvedProtected.startsWith(`${resolvedTemp}${path.sep}`)).toBe(true);
+    rmSync(resolvedProtected, { recursive: true, force: true });
+  }
+});
+
 test("forced post-start failure removes owned build dist attempt roots and server child in finally", () => {
   test.setTimeout(10 * 60_000);
   const resultsRoot = path.join(workspaceRoot, "test-results");
