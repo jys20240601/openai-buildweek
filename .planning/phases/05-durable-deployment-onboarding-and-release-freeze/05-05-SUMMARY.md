@@ -1,0 +1,190 @@
+---
+phase: 05-durable-deployment-onboarding-and-release-freeze
+plan: "05"
+subsystem: classroom-load-evidence
+tags: [nextjs, sqlite, sse, mcp, playwright, load-testing, release-evidence]
+requires:
+  - phase: 04-reviewed-artifacts-and-causal-collaboration-ux
+    provides: Durable room events, scoped collaboration operations, command receipts, and reviewed artifact storage
+  - phase: 05-durable-deployment-onboarding-and-release-freeze
+    plan: "01"
+    provides: Frozen-candidate release evidence conventions and fail-closed public claims
+provides:
+  - Locked classroom-v1 profile and release thresholds with strict pre-side-effect validation
+  - Finite dynamic-port runner for real HTTP, SSE, MCP, SQLite, and artifact-byte load
+  - Two-attempt exact-key JSON and Markdown evidence with deterministic tail latency and redacted failures
+affects: [phase-5-release-freeze, phase-6-evidence]
+tech-stack:
+  added: []
+  patterns:
+    - Operational load runs own unique dist, database, artifact, and report roots on loopback dynamic ports
+    - Release capacity is claimable only when two exact attempts independently satisfy every workload, latency, continuity, receipt, and checksum fact
+key-files:
+  created:
+    - scripts/phase5-load.mjs
+    - tests/phase5-classroom-load.spec.ts
+  modified: []
+key-decisions:
+  - "The advertised envelope is exactly classroom-v1; command-line numeric overrides are rejected before side effects."
+  - "Every request attempt stays in the denominator, while profile workload counts separately prove the exact 12-member scenario."
+  - "Attempt status is recomputed from redacted facts instead of trusting a caller-provided passing label."
+patterns-established:
+  - "Isolated candidate: reject port 3108, wedig.dev, live .data paths, workspace-root outputs, and extra target fields."
+  - "Honest evidence pair: fixed-key JSON plus Markdown p50/p95/max, explicit units, both attempt outcomes, all failures, and no averages."
+requirements-completed: [OPS-06]
+coverage:
+  - id: D1
+    description: "The exact classroom-v1 profile and every release threshold are immutable and malformed or production-directed inputs fail before mutation."
+    requirement: OPS-06
+    verification:
+      - kind: integration
+        ref: "tests/phase5-classroom-load.spec.ts#classroom-v1 locks the exact finite operation totals and release thresholds"
+        status: pass
+      - kind: security
+        ref: "tests/phase5-classroom-load.spec.ts#classroom-v1 refuses production origin port paths and release-profile CLI overrides before mutation"
+        status: pass
+    human_judgment: false
+  - id: D2
+    description: "Two independent isolated attempts execute the real HTTP, SSE, MCP, SQLite, and artifact paths with exact workload counts."
+    requirement: OPS-06
+    verification:
+      - kind: integration
+        ref: "tests/phase5-classroom-load.spec.ts#classroom-v1 real isolated HTTP SSE protocol continuity checksum and receipt uniqueness pass twice"
+        status: pass
+    human_judgment: false
+  - id: D3
+    description: "JSON and Markdown retain the two-run denominator, deterministic p50/p95/max, every failure, integrity outcomes, units, and privacy canaries."
+    requirement: OPS-06
+    verification:
+      - kind: integration
+        ref: "tests/phase5-classroom-load.spec.ts#report preserves the two-run denominator failed attempt p50 p95 max and fixed redacted keys"
+        status: pass
+      - kind: security
+        ref: "tests/phase5-classroom-load.spec.ts#Markdown evidence reports the measured envelope units thresholds and every redacted failure without averages"
+        status: pass
+    human_judgment: false
+duration: 27min
+completed: 2026-07-21
+status: complete
+---
+
+# Phase 5 Plan 05: Classroom Load Evidence Summary
+
+**The locked classroom-v1 envelope now passes twice on isolated state with exact operations, continuous SSE history, unique receipts, byte-identical artifacts, and publishable tail-latency evidence.**
+
+## Performance
+
+- **Duration:** 27 min
+- **Started:** 2026-07-21T23:02:46+09:00
+- **Completed:** 2026-07-21T23:29:00+09:00
+- **Tasks:** 3
+- **Files created/modified:** 3
+
+## Accomplishments
+
+- Locked 12 members, 12 SSE readers, 2 protocol connector sessions, 120 messages, 200 authenticated snapshots, 48 tasks, 12 64-KiB artifacts, bounded presence, health, public-page, and two-attempt counts.
+- Exercised the real Next.js route, SQLite, durable SSE, MCP JSON-RPC, command-receipt, artifact-write, and authenticated artifact-download paths on unique loopback ports and disposable roots.
+- Recorded 948/948 successful HTTP operations across the final two attempts, 416/416 unique accepted receipts, 24/24 byte-and-SHA-256 artifact matches, and zero gaps, timeouts, unexpected 5xx responses, or failed operations.
+- Emitted exact-key JSON and Markdown with p50/p95/max, sample counts, explicit UTF-8/code-point/raw-byte/monotonic-time units, fixed thresholds, both attempt outcomes, and every redacted failure.
+- Made claimability fact-derived: a forged passing status cannot hide a failed total, event gap, duplicate receipt, checksum mismatch, empty latency class, or exceeded p95 gate.
+
+## Task Commits
+
+Each task was committed atomically:
+
+1. **Task 1: Lock the finite classroom load contract in RED** - `f662bca` (test)
+2. **Task 2: Run the finite protocol-aware classroom profile** - `4ebf446` (feat)
+3. **Task 3: Report the honest passing envelope and every failed attempt** - `c1a4ee3` (feat)
+
+## Files Created/Modified
+
+- `tests/phase5-classroom-load.spec.ts` - Exact profile, threshold, metric-unit, percentile, isolation, privacy, denominator, Markdown, and full two-attempt integration contract.
+- `scripts/phase5-load.mjs` - Strict profile/target validation, isolated candidate build/start/cleanup, real workload driver, metrics and integrity accounting, redaction, aggregation, and JSON/Markdown persistence.
+- `.planning/phases/05-durable-deployment-onboarding-and-release-freeze/05-05-SUMMARY.md` - Execution, verification, decisions, deviations, and handoff evidence.
+
+## Decisions Made
+
+- Counted every HTTP attempt in total operations while keeping exact workload counters for the public classroom-v1 dimensions; setup and integrity reads cannot disappear from the denominator.
+- Opened all 12 SSE readers from cursor zero and required every durable sequence from 1 through the final snapshot sequence exactly once for each reader.
+- Used two real MCP sessions per attempt: issuance, initialize, tool discovery, and a server-validated connector-session report.
+- Measured request/response/payload strings with UTF-8 bytes, user text by Unicode code-point iteration, artifact content as decoded raw bytes, and latency with `performance.now()`.
+- Used nearest-rank p50/p95 and max without an average or inferred larger capacity.
+- Kept report fields fixed and normalized all failure labels, counts, targets, and attempt facts before persistence or stdout.
+
+## Deviations from Plan
+
+### Auto-fixed Issues
+
+**1. [Rule 1 - Bug] Made the missing-profile fixture survive JSON transport**
+- **Found during:** Task 2 contract implementation
+- **Issue:** An `undefined` patch property disappeared during the helper's JSON serialization, so the intended missing-field negative case reconstructed a complete profile.
+- **Fix:** Added an explicit deletion sentinel in the test helper and used it for the missing `sseReaders` case.
+- **Files modified:** `tests/phase5-classroom-load.spec.ts`
+- **Verification:** All malformed profile cases reject before side effects.
+- **Committed in:** `4ebf446`
+
+**2. [Rule 1 - Bug] Matched presence and artifact verification to canonical API units**
+- **Found during:** Task 2 first real isolated trial
+- **Issue:** Initial presence positions used office-scale coordinates while the API contract requires normalized 0..1 values. Binary downloads also needed raw `arrayBuffer()` handling rather than text decoding, and artifact media had to use the server allowlist.
+- **Fix:** Sent one normalized position per member, submitted allowlisted base64 content, and hashed the raw downloaded bytes.
+- **Files modified:** `scripts/phase5-load.mjs`
+- **Verification:** Final runs pass 24/24 presence writes and 24/24 artifact round trips across two complete suite executions.
+- **Committed in:** `4ebf446`
+
+**3. [Rule 3 - Blocking] Restored Next.js-generated metadata after isolated candidate builds**
+- **Found during:** Task 2 workspace-integrity check
+- **Issue:** `next build` rewrote `next-env.d.ts` and extended `tsconfig.json` with the unique dist path even though the candidate itself was isolated.
+- **Fix:** Snapshot both files before the build and restore their exact bytes in `finally`; cleanup remains limited to the runner-owned generated roots and child process.
+- **Files modified:** `scripts/phase5-load.mjs`
+- **Verification:** Repeated runner executions leave the tracked worktree unchanged.
+- **Committed in:** `4ebf446`
+
+**4. [Rule 2 - Missing Critical] Derived report claims from evidence instead of declared status**
+- **Found during:** Task 3 report-boundary review
+- **Issue:** The first aggregator normalized report fields but still accepted an input attempt's declared `passed` status.
+- **Fix:** Recomputed status from totals, workload completion, all four latency classes and thresholds, SSE continuity, receipt uniqueness, artifact checksums, and sanitized failures; missing evidence adds a fixed gate failure.
+- **Files modified:** `scripts/phase5-load.mjs`, `tests/phase5-classroom-load.spec.ts`
+- **Verification:** A deliberately mislabeled failed attempt remains in the denominator and blocks claimability.
+- **Committed in:** `c1a4ee3`
+
+---
+
+**Total deviations:** 4 auto-fixed (2 bugs, 1 blocking workspace-integrity fix, 1 missing critical report guard)
+**Impact on plan:** All fixes preserve the exact planned envelope and strengthen isolation, metric correctness, and evidence honesty. No larger capacity claim or production mutation was added.
+
+## Issues Encountered
+
+- The plan's Windows child-process RED probe using `spawnSync('npx.cmd', ...)` returned local Node 24 `EINVAL`; the installed Playwright Node CLI produced the required RED result with eight discovered tests, one intended marked failure, and zero skips. The exact `npx playwright` commands succeeded for the later targeted and full gates.
+- The first implementation trial honestly recorded two failed attempts because all 24 presence writes used the wrong coordinate unit. The runner was corrected before Task 2 acceptance, and fresh two-attempt candidate reports passed in full.
+- The shared test environment briefly reported that Playwright's configured port 3107 was already in use while reusing the available managed test server. Both full commands exited zero; the load candidates themselves used fresh dynamic loopback ports and never contacted port 3108 or the public origin.
+
+## User Setup Required
+
+None. The runner creates and removes only its isolated build/database/artifact roots, retains its redacted report pair under its unique ignored test-results directory, and requires no production values.
+
+## Next Phase Readiness
+
+- Plan 05-07 can execute this runner against the frozen candidate and preserve the resulting classroom-v1 JSON/Markdown pair.
+- The only claim supported is the exact twice-passing classroom-v1 profile; the runner rejects numeric overrides and does not extrapolate.
+- No implementation blocker remains.
+
+## Verification
+
+- RED contract: 8 discovered, 7 passed, 1 intended `PHASE5_RED_LOAD_EXPECTED` failure, 0 skipped.
+- Targeted plan gate: `npx playwright test tests/phase5-classroom-load.spec.ts --grep "classroom-v1|continuity|checksum"` - 4 passed.
+- Full plan gate: `npx playwright test tests/phase5-classroom-load.spec.ts` - 9 passed.
+- Static gate: `npm run typecheck` - passed.
+- Latest report inspection: attempt denominator 2, passed attempts 2, failed attempts 0, claimable true, 948/948 operations, JSON and Markdown both present, privacy canaries absent.
+
+## Self-Check: PASSED
+
+- Created paths verified: `scripts/phase5-load.mjs`, `tests/phase5-classroom-load.spec.ts`, and `.planning/phases/05-durable-deployment-onboarding-and-release-freeze/05-05-SUMMARY.md`.
+- Task commits verified: `f662bca`, `4ebf446`, and `c1a4ee3`.
+- Branch verified: `worktree-agent-phase5-05` in `C:/Workspace/02. Projects/01. openai-buildweek-worktrees/phase5-05`.
+- Base ancestry verified: `d89013c183becd31d93c5546fbefddb5fa30cb96` is the unchanged plan base.
+- No production origin, port 3108, live `.data` database, live artifact directory, account secret, room capability, or resident process was read or mutated.
+- The negative self-check marker is absent.
+
+---
+*Phase: 05-durable-deployment-onboarding-and-release-freeze*
+*Completed: 2026-07-21*
