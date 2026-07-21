@@ -38,7 +38,11 @@ function run(args: string[]): Result {
 }
 
 function releaseArgs() {
-  return ["--release-manifest", fixture.releasePath, "--release-digest", fixture.releaseDigestPath];
+  return [
+    "--release-manifest", fixture.releasePath,
+    "--release-digest", fixture.releaseDigestPath,
+    "--freeze-transaction", fixture.freezeTransactionPath,
+  ];
 }
 
 function dossierArgs(input: string, issued = fixture.issuedPath) {
@@ -84,11 +88,18 @@ test("issued contract requires and authenticates the exact Phase 5 frozen manife
 
   const inventedEvidenceCommit = structuredClone(fixture.issued);
   (inventedEvidenceCommit.binding as Json).evidenceCommit = fixture.sourceCommit;
-  expectRejected(run(["issued", "--input", write("invented-evidence-commit", inventedEvidenceCommit), ...releaseArgs()]), "ISSUED_COMMIT_BINDING");
+  expectRejected(run(["issued", "--input", write("invented-evidence-commit", inventedEvidenceCommit), ...releaseArgs()]), "ISSUED_RELEASE_BINDING");
 
-  const badDigest = path.join(outputRoot, "bad-release.sha256");
+  const badManifest = path.join(outputRoot, "bad-release.json");
+  writeFileSync(badManifest, readFileSync(fixture.releasePath));
+  const badDigest = `${badManifest}.sha256`;
   writeFileSync(badDigest, `${"f".repeat(64)}\n`);
-  expectRejected(run(["issued", "--input", fixture.issuedPath, "--release-manifest", fixture.releasePath, "--release-digest", badDigest]), "RELEASE_DIGEST");
+  expectRejected(run([
+    "issued", "--input", fixture.issuedPath,
+    "--release-manifest", badManifest,
+    "--release-digest", badDigest,
+    "--freeze-transaction", fixture.freezeTransactionPath,
+  ]), "RELEASE_DIGEST");
 });
 
 test("issued attempt slots prevent synchronized ledger and evidence rewrites from deleting a failed attempt", () => {
@@ -99,6 +110,7 @@ test("issued attempt slots prevent synchronized ledger and evidence rewrites fro
   const issuedPath = write("two-slot-issued", issued);
   const value = fixture.dossier();
   value.issuedContractSha256 = digest(readFileSync(issuedPath));
+  fixture.syncIssuedEvidence(value, issuedPath);
   fixture.syncAttemptLedger(value);
   fixture.syncTerminalEvidence(value);
   expectRejected(run(dossierArgs(write("deleted-reserved-failure", value), issuedPath)), "DOSSIER_ATTEMPT_REGISTRY");
@@ -201,23 +213,69 @@ test("evidence privacy scan rejects secret canaries and evidence index orphans",
 
 test("output index fails closed for missing or mismatched stage reports and baselines", () => {
   const issuedSha256 = digest(readFileSync(fixture.issuedPath));
-  const roles = [
-    "adversarial-report", "baseline-software", "baseline-game", "baseline-unreal",
-    "matched-comparison-report", "phase6-final-report", "judge-reproduction-report",
-  ];
-  const entries = roles.map((role) => {
-    const file = path.join(outputRoot, "outputs", `${role}.json`);
+  const source = (name: string, value: unknown) => {
+    const file = path.join(outputRoot, "outputs", name);
     mkdirSync(path.dirname(file), { recursive: true });
+    const bytes = Buffer.from(`${JSON.stringify(value)}\n`);
+    writeFileSync(file, bytes);
+    return { path: relative(file), sha256: digest(bytes), byteSize: bytes.byteLength };
+  };
+  const dossiers = Array.from({ length: 10 }, (_, index) => {
+    const scenarioId = `OUTPUT-SCENARIO-${index + 1}`;
+    const claimStatus = index === 9 ? "observed-failure" : "approved";
+    return {
+      scenarioId,
+      claimStatus,
+      attemptDenominator: 1,
+      ...source(`dossier-${index + 1}.json`, {
+        schemaVersion: "wedig.phase6.dossier.v1", scenarioId, claimStatus, attempts: { denominator: 1 },
+      }),
+    };
+  });
+  const baselineDefinitions = [
+    ["baseline-software", "BASE-SW-MANUAL", "PAIR-SOFTWARE-01"],
+    ["baseline-game", "BASE-GAME-MANUAL", "PAIR-GAME-01"],
+    ["baseline-unreal", "BASE-UNREAL-MANUAL", "PAIR-UNREAL-01"],
+  ] as const;
+  const outputEntries: Json[] = [];
+  const outputSources = new Map<string, Json>();
+  const addOutput = (role: string, payload: unknown) => {
+    const file = path.join(outputRoot, "outputs", `${role}.json`);
     const bytes = Buffer.from(`${JSON.stringify({
       schemaVersion: "wedig.phase6.output.v1", role, issuedContractSha256: issuedSha256,
-      releaseManifestSha256: fixture.releaseSha256, payload: { observed: true },
+      releaseManifestSha256: fixture.releaseSha256, payload,
     })}\n`);
     writeFileSync(file, bytes);
-    return { role, path: relative(file), sha256: digest(bytes), byteSize: bytes.byteLength };
+    const descriptor = { path: relative(file), sha256: digest(bytes), byteSize: bytes.byteLength };
+    outputEntries.push({ role, ...descriptor });
+    outputSources.set(role, descriptor);
+  };
+  addOutput("typical-edge-report", { reportId: "typical-edge-v1", dossierCount: 7, dossiers: dossiers.slice(0, 7) });
+  addOutput("adversarial-report", { reportId: "adversarial-v1", dossierCount: 3, dossiers: dossiers.slice(7) });
+  for (const [role, baselineArmId, matchedPairId] of baselineDefinitions) {
+    const attemptLedger = source(`${role}-ledger.json`, {
+      schemaVersion: "wedig.phase6.baseline-attempt-ledger.v1", baselineArmId, matchedPairId,
+      registeredDenominator: 1, records: [{ attemptId: `${role}-attempt-1`, status: "succeeded", elapsedMs: 1200 }],
+    });
+    addOutput(role, { baselineArmId, matchedPairId, attemptLedger, metric: { elapsedMedianMs: 1200, attemptDenominator: 1 } });
+  }
+  addOutput("matched-comparison-report", {
+    reportId: "matched-comparison-v1", pairCount: 3,
+    pairs: baselineDefinitions.map(([role, , matchedPairId], index) => ({
+      matchedPairId, baselineFile: outputSources.get(role), wedigDossier: dossiers[index],
+    })),
+  });
+  addOutput("phase6-final-report", {
+    reportId: "phase6-final-v1", dossierCount: 10, dossiers, baselineCount: 3,
+    baselines: baselineDefinitions.map(([role]) => outputSources.get(role)),
+  });
+  addOutput("judge-reproduction-report", {
+    reportId: "judge-reproduction-v1", attemptCount: 1,
+    attempts: [{ attemptId: "judge-attempt-1", status: "succeeded", elapsedMs: 300000, evidenceFile: source("judge-attempt.json", { completed: true }) }],
   });
   const index = {
     schemaVersion: "wedig.phase6.outputs.v1", issuedContractSha256: issuedSha256,
-    releaseManifestSha256: fixture.releaseSha256, entries,
+    releaseManifestSha256: fixture.releaseSha256, entries: outputEntries,
   };
   const indexPath = write("output-index", index);
   const args = ["outputs", "--index", indexPath, "--stage", "judge", "--issued", fixture.issuedPath, ...releaseArgs()];
@@ -225,7 +283,7 @@ test("output index fails closed for missing or mismatched stage reports and base
   expect(valid.status, valid.stderr).toBe(0);
 
   const missing = structuredClone(index);
-  missing.entries = entries.filter((entry) => entry.role !== "judge-reproduction-report");
+  missing.entries = outputEntries.filter((entry) => entry.role !== "judge-reproduction-report");
   expectRejected(run(["outputs", "--index", write("missing-output", missing), "--stage", "judge", "--issued", fixture.issuedPath, ...releaseArgs()]), "OUTPUT_REQUIRED_ROLE");
 
   const mismatch = structuredClone(index);
@@ -242,7 +300,8 @@ test("artifact byteSize must equal the actual artifact evidence byte size", () =
 test("Phase 6 execution plans invoke release-bound stage output verification", () => {
   const planRoot = path.join(root, ".planning", "phases", "06-repeatable-evaluation-and-build-week-evidence");
   const phase3 = readFileSync(path.join(planRoot, "06-03-PLAN.md"), "utf8");
-  expect(phase3).toContain("--release-manifest release/wedig-release.json --release-digest release/wedig-release.sha256");
+  expect(phase3).toContain("--release-manifest release/wedig-release.json --release-digest release/wedig-release.json.sha256 --freeze-transaction .data/phase5-freeze/transaction.json");
+  expect(phase3).toContain("outputs --index evaluation/phase6-output-index.json --stage typical-edge");
   for (const [plan, stage] of [["06-04-PLAN.md", "adversarial"], ["06-05-PLAN.md", "baseline"], ["06-06-PLAN.md", "final"]] as const) {
     const text = readFileSync(path.join(planRoot, plan), "utf8");
     expect(text).toContain(`outputs --index evaluation/phase6-output-index.json --stage ${stage}`);

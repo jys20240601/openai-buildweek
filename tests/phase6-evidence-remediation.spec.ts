@@ -35,7 +35,7 @@ function write(name: string, value: unknown) {
 function run(args: string[]): Result {
   let resolved = args[0] === "dossier" && !args.includes("--issued") ? [...args, "--issued", fixture.issuedPath] : args;
   if (["issued", "dossier"].includes(args[0]) && !args.includes("--release-manifest")) {
-    resolved = [...resolved, "--release-manifest", fixture.releasePath, "--release-digest", fixture.releaseDigestPath];
+    resolved = [...resolved, "--release-manifest", fixture.releasePath, "--release-digest", fixture.releaseDigestPath, "--freeze-transaction", fixture.freezeTransactionPath];
   }
   return spawnSync(process.execPath, [validator, ...resolved], {
     cwd: root,

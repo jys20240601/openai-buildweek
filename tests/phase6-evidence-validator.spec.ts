@@ -55,7 +55,7 @@ const fixture = createPhase6Fixture({
 function run(args: string[]): RunResult {
   let resolved = args[0] === "dossier" && !args.includes("--issued") ? [...args, "--issued", fixture.issuedPath] : args;
   if (["issued", "dossier"].includes(args[0]) && !args.includes("--release-manifest")) {
-    resolved = [...resolved, "--release-manifest", fixture.releasePath, "--release-digest", fixture.releaseDigestPath];
+    resolved = [...resolved, "--release-manifest", fixture.releasePath, "--release-digest", fixture.releaseDigestPath, "--freeze-transaction", fixture.freezeTransactionPath];
   }
   return spawnSync(process.execPath, [validatorPath, ...resolved], {
     cwd: repositoryRoot,
@@ -197,30 +197,35 @@ test("multiplier gate accepts only the exact matched baseline with both attempt 
       source: { type: "local", path: path.relative(repositoryRoot, file).replaceAll(path.sep, "/") },
     });
   };
-  addMetric("metric:baseline-sw", "baseline-metric", "baseline-metric.json", {
-    matchedPairId: "PAIR-SOFTWARE-01", armId: "BASE-SW-MANUAL", metric: "manualElapsedMedianMs",
-    unit: "milliseconds", value: 1200, attemptDenominator: 1,
+  addMetric("ledger:baseline-sw", "attempt-ledger", "baseline-attempt-ledger.json", {
+    schemaVersion: "wedig.phase6.baseline-attempt-ledger.v1",
+    baselineArmId: "BASE-SW-MANUAL",
+    matchedPairId: "PAIR-SOFTWARE-01",
+    registeredDenominator: 1,
+    records: [{ attemptId: "baseline-attempt-001", status: "succeeded", elapsedMs: 1320000 }],
   });
-  addMetric("metric:wedig-sw", "wedig-metric", "wedig-metric.json", {
-    matchedPairId: "PAIR-SOFTWARE-01", scenarioId: "TYP-SW-WEDIG", metric: "wedigElapsedMedianMs",
-    unit: "milliseconds", value: 600, attemptDenominator: 1,
+  addMetric("metric:baseline-sw", "baseline-metric", "baseline-metric.json", {
+    schemaVersion: "wedig.phase6.baseline-metric.v1",
+    matchedPairId: "PAIR-SOFTWARE-01", armId: "BASE-SW-MANUAL", metric: "elapsedMs",
+    unit: "milliseconds", value: 1320000, attemptDenominator: 1, attemptLedgerRef: "ledger:baseline-sw",
   });
   value.claims[0].kind = "multiplier";
   value.claims[0].statement = "2x observed baseline-to-WeDig elapsed-time ratio for PAIR-SOFTWARE-01.";
+  (value.claims[0] as unknown as Record<string, unknown>).evidenceRefs = ["metric:baseline-sw", "ledger:baseline-sw", "event:terminal-001"];
   value.claims[0].observed = {
     matchedPairId: "PAIR-SOFTWARE-01",
     baselineArmId: "BASE-SW-MANUAL",
     wedigScenarioId: "TYP-SW-WEDIG",
-    numeratorMetric: "manualElapsedMedianMs",
-    denominatorMetric: "wedigElapsedMedianMs",
-    numerator: 1200,
-    denominator: 600,
+    numeratorMetric: "elapsedMs",
+    denominatorMetric: "elapsedMs",
+    numerator: 1320000,
+    denominator: 660000,
     ratio: 2,
     unit: "milliseconds",
     baselineAttemptDenominator: 1,
     wedigAttemptDenominator: 1,
     baselineEvidenceRef: "metric:baseline-sw",
-    wedigEvidenceRef: "metric:wedig-sw",
+    wedigEvidenceRef: "event:terminal-001",
   };
   const accepted = run(["dossier", "--input", writeJson("claim-supported-multiplier", value)]);
   expect(accepted.status, accepted.stderr).toBe(0);

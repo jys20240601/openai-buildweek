@@ -84,6 +84,19 @@ test("published Phase 5 freeze transaction is mandatory and rejects a runtime se
     "--release-digest", fixture.releaseDigestPath,
     "--freeze-transaction", write("self-attested-freeze", transaction),
   ]), "FREEZE_TRANSACTION_BINDING");
+
+  const tamperedStage = path.join(outputRoot, "tampered-freeze");
+  mkdirSync(tamperedStage, { recursive: true });
+  for (const name of ["candidate.json", "candidate.json.sha256", "frozen.json", "frozen.json.sha256", "transaction.json"]) {
+    writeFileSync(path.join(tamperedStage, name), readFileSync(path.join(path.dirname(fixture.freezeTransactionPath), name)));
+  }
+  writeFileSync(path.join(tamperedStage, "frozen.json"), "self-generated runtime freeze\n");
+  expectRejected(run([
+    "issued", "--input", fixture.issuedPath,
+    "--release-manifest", fixture.releasePath,
+    "--release-digest", fixture.releaseDigestPath,
+    "--freeze-transaction", path.join(tamperedStage, "transaction.json"),
+  ]), "FREEZE_STAGED_BYTES");
 });
 
 test("issued contract must predate every dossier attempt", () => {
@@ -93,6 +106,7 @@ test("issued contract must predate every dossier attempt", () => {
   const value = fixture.dossier();
   value.issuedContractSha256 = digest(readFileSync(issuedPath));
   value.versionBinding = structuredClone(issued.binding);
+  fixture.syncIssuedEvidence(value, issuedPath);
   fixture.syncAttemptLedger(value);
   fixture.syncTerminalEvidence(value);
   expectRejected(run(dossierArgs(write("posthoc-dossier", value), issuedPath)), "DOSSIER_ISSUED_TIME");
@@ -175,12 +189,13 @@ test("privacy scanning rejects GitHub and room capability secret forms", () => {
 test("stable reader detects a path swap after opening the original file descriptor", () => {
   const original = path.join(outputRoot, "toctou-original.txt");
   const replacement = path.join(outputRoot, "toctou-replacement.txt");
+  const displaced = path.join(outputRoot, "toctou-displaced.txt");
   writeFileSync(original, "original bytes\n");
   writeFileSync(replacement, "replacement bytes\n");
   const script = [
     `import { renameSync } from "node:fs";`,
     `import { readStableFile } from ${JSON.stringify(pathToFileURL(path.join(root, "scripts", "phase6-evidence-validator.mjs")).href)};`,
-    `try { readStableFile(${JSON.stringify(original)}, "TOCTOU_SWAP", () => renameSync(${JSON.stringify(replacement)}, ${JSON.stringify(original)})); }`,
+    `try { readStableFile(${JSON.stringify(original)}, "TOCTOU_SWAP", () => { renameSync(${JSON.stringify(original)}, ${JSON.stringify(displaced)}); renameSync(${JSON.stringify(replacement)}, ${JSON.stringify(original)}); }); }`,
     `catch (cause) { process.stdout.write(String(cause.code)); }`,
   ].join("\n");
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: root, encoding: "utf8" });

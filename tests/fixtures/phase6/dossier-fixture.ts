@@ -191,6 +191,7 @@ export function createPhase6Fixture({
     value.evidenceIndex = [
       fileEvidence("scenario:TYP-SW-WEDIG", "scenario", 1, scenariosPath),
       fileEvidence("rubric:buildweek-evidence-v1", "rubric", 1, rubricPath),
+      fileEvidence(`issued:${issuedSha256}`, "issued-contract", 1, issuedPath),
       fileEvidence("release:release-phase5-001", "release", 1, releasePath),
       bytesEvidence("event:terminal-001", "event", 42, "terminal-event.json", `${JSON.stringify({
         eventType: "artifact.publication_decided", sequence: 42, artifactAlias: "artifact-001", revision: 1,
@@ -256,10 +257,22 @@ export function createPhase6Fixture({
     evidence.byteSize = bytes.byteLength;
   }
 
+  function syncIssuedEvidence(value: Json, file = issuedPath) {
+    const bytes = readFileSync(file);
+    const sha256 = digest(bytes);
+    const evidence = (value.evidenceIndex as Json[]).find((entry) => entry.kind === "issued-contract");
+    if (!evidence) throw new Error("missing fixture issued evidence");
+    evidence.ref = `issued:${sha256}`;
+    evidence.sha256 = sha256;
+    evidence.byteSize = bytes.byteLength;
+    evidence.source = { type: "local", path: relative(root, file) };
+  }
+
   return {
     dossier,
     syncAttemptLedger,
     syncTerminalEvidence,
+    syncIssuedEvidence,
     issued,
     issuedPath,
     issuedSha256,
