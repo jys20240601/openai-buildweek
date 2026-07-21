@@ -52,9 +52,9 @@ function agent(fixture: Fixture, presence: AgentPresence, overrides: Record<stri
   };
 }
 
-async function routeRoom(page: Page, fixture: Fixture, memberOverrides: Record<string, unknown> = {}) {
+async function routeRoom(page: Page, fixture: Fixture, memberOverrides: Record<string, unknown> = {}, extraMembers: Array<Record<string, unknown>> = []) {
   const member = { ...(fixture.room.members as Array<Record<string, unknown>>)[0], agentState: "working", ...memberOverrides };
-  const room = { ...fixture.room, me: member, members: [member], tasks: [], messages: [], artifacts: [], joinRequests: [] };
+  const room = { ...fixture.room, me: member, members: [member, ...extraMembers], tasks: [], messages: [], artifacts: [], joinRequests: [] };
   await page.route(`**/api/rooms/${fixture.session.code}`, async (route) => {
     if (route.request().method() !== "GET") return route.continue();
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ room }) });
@@ -96,10 +96,10 @@ async function routeConsent(page: Page, fixture: Fixture, initialGranted = true)
 
 test("owner-only preflight and verified identity never render connector-originated text", async ({ page }) => {
   const fixture = await hostRoom(page, "identity");
-  await routeRoom(page, fixture);
+  const otherId = "other-member";
+  await routeRoom(page, fixture, {}, [{ id: otherId, displayName: "다른 참여자", role: "member", agentLabel: "Gemini", online: true, agentState: "working" }]);
   await routeConsent(page, fixture);
   const hostileRuntime = "evil-runtime C:\\Users\\private\\secret-token";
-  const otherId = "other-member";
   await routeAgents(page, fixture, () => [
     agent(fixture, "waiting", { preflight: { codexAvailable: false, nodeSupported: true, loginPresent: false, connectorSupported: true } }),
     agent(fixture, "waiting", { memberId: otherId, displayName: "다른 참여자", runtimeVerified: false, runtime: null, rawRuntime: hostileRuntime, preflight: { codexAvailable: false, nodeSupported: false, loginPresent: false, connectorSupported: true } }),
@@ -117,7 +117,7 @@ test("owner-only preflight and verified identity never render connector-originat
   for (const leak of [hostileRuntime, "C:\\Users", "secret-token", "0.9.0-untrusted"]) await expect(page.locator("body")).not.toContainText(leak);
 
   const identity = page.getByTestId("agent-identity").first();
-  await expect(identity.getByText("codex 0.144.6", { exact: true })).toBeVisible();
+  await expect(identity.getByTestId("agent-runtime")).toHaveText("codex 0.144.6");
   await expect(identity).toContainText("확인됨");
   await identity.locator("summary").click();
   const text = await identity.innerText();
@@ -125,6 +125,11 @@ test("owner-only preflight and verified identity never render connector-originat
   for (let index = 1; index < ordered.length; index += 1) expect(text.indexOf(ordered[index - 1])).toBeLessThan(text.indexOf(ordered[index]));
   await expect(identity.getByTestId("self-reported-model")).toContainText("자기 신고");
   await expect(identity.getByTestId("self-reported-model")).toContainText("Claude, Codex");
+  const unverified = page.getByTestId("agent-identity").nth(1);
+  await expect(unverified.getByTestId("agent-runtime")).toHaveText("확인되지 않은 런타임");
+  await expect(unverified.getByTestId("verified-marker")).toHaveCount(0);
+  await unverified.locator("summary").click();
+  await expect(unverified.getByTestId("self-reported-model")).toContainText("자기 신고 · Gemini");
 });
 
 test("the six server-projected presence values map directly to labels and office states", async ({ page }) => {
@@ -169,7 +174,7 @@ test("workspace consent is blocking, escapable, explicit, revocable, and require
 
   const dialog = page.getByRole("dialog", { name: "이 방에서 작업 공간을 연결할까요?" });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("heading")).toBeFocused();
+  await expect(dialog.getByRole("heading", { name: "이 방에서 작업 공간을 연결할까요?" })).toBeFocused();
   const columns = dialog.getByTestId("consent-disclosure");
   await expect(columns).toHaveCount(2);
   expect(await columns.nth(0).getByRole("heading").innerText()).toBe("내 컴퓨터를 절대 떠나지 않는 것");

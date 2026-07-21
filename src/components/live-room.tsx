@@ -56,6 +56,22 @@ type AgentRun = {
   allowedActions: string[];
   member?: { id: string; displayName: string };
 };
+type AgentPresence = "waiting" | "working" | "stale" | "disconnected" | "failed" | "completed";
+type AgentProjection = {
+  memberId: string;
+  displayName: string;
+  role: string;
+  claimedLabel: string;
+  connected: boolean;
+  agentPresence: AgentPresence;
+  runtimeVerified: boolean;
+  runtime: { name: string; version: string } | null;
+  modelPolicyLabel: string;
+  capabilities: string[];
+  lastActivityAt: string | null;
+  preflight?: { codexAvailable: boolean; nodeSupported: boolean; loginPresent: boolean; connectorSupported: boolean };
+};
+type WorkspaceConsent = { granted: boolean; workspaceLabel?: string; grantedAt?: string; capabilityExpiresAt?: string };
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const AI_MODELS = ["Codex","Claude","ChatGPT","Gemini","Cursor"];
@@ -109,10 +125,37 @@ const RUN_REASON_KEY: Record<string, MessageKey> = {
   tool_budget_exhausted: "runReasonToolBudget", retry_budget_exhausted: "runReasonRetryBudget", revision_budget_exhausted: "runReasonRevisionBudget",
   causation_depth_exceeded: "runReasonCausationDepth",
 };
-const WORKING_RUN_STATES = new Set<RunState>(["running", "reviewing"]);
 const TERMINAL_RUN_STATES = new Set<RunState>(["done", "cancelled", "failed", "expired", "offline"]);
 const runLeaseHealth = (run: AgentRun) => run.lease?.health ?? run.leaseHealth ?? "inactive";
 const shortId = (value: string) => value.length > 16 ? `${value.slice(0, 12)}…` : value;
+
+const PRESENCE_OFFICE_STATE: Record<AgentPresence, AgentState> = {
+  waiting: "idle",
+  working: "working",
+  stale: "idle",
+  disconnected: "idle",
+  failed: "error",
+  completed: "done",
+};
+const PRESENCE_LABEL_KEY: Record<AgentPresence, MessageKey> = {
+  waiting: "presenceWaiting",
+  working: "presenceWorking",
+  stale: "presenceStale",
+  disconnected: "presenceDisconnected",
+  failed: "presenceFailed",
+  completed: "presenceCompleted",
+};
+const CAPABILITY_LABEL_KEY: Record<string, MessageKey> = {
+  speak: "capabilitySpeak",
+  accept_work: "capabilityAcceptWork",
+  submit_artifact: "capabilitySubmitArtifact",
+  offer_review: "capabilityOfferReview",
+};
+const PREFLIGHT_REMEDIATION: Record<"codexAvailable" | "nodeSupported" | "loginPresent", MessageKey> = {
+  codexAvailable: "preflightRemedyCodex",
+  nodeSupported: "preflightRemedyNode",
+  loginPresent: "preflightRemedyLogin",
+};
 
 const GATE_LABEL: Record<string, string> = {
   required_tasks: "필수 작업",
@@ -164,10 +207,25 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const [runNotice,setRunNotice] = useState("");
   const [runPending,setRunPending] = useState("");
   const [runConfirm,setRunConfirm] = useState<{ run: AgentRun; action: RunAction } | null>(null);
+  const [agents,setAgents] = useState<AgentProjection[] | null>(null);
+  const [agentsError,setAgentsError] = useState("");
+  const [consent,setConsent] = useState<WorkspaceConsent | null>(null);
+  const [consentError,setConsentError] = useState("");
+  const [consentOpen,setConsentOpen] = useState(false);
+  const [consentChecked,setConsentChecked] = useState(false);
+  const [workspaceLabel,setWorkspaceLabel] = useState("");
+  const [workspaceCapability,setWorkspaceCapability] = useState("");
+  const [revokeConsentOpen,setRevokeConsentOpen] = useState(false);
   const runsController = useRef<AbortController | null>(null);
+  const agentsController = useRef<AbortController | null>(null);
+  const consentController = useRef<AbortController | null>(null);
+  const agentsRef = useRef<AgentProjection[]>([]);
   const runConfirmHeading = useRef<HTMLHeadingElement>(null);
   const runTrigger = useRef<HTMLButtonElement | null>(null);
-  const activeRunMembers = useRef<Set<string>>(new Set());
+  const consentHeading = useRef<HTMLHeadingElement>(null);
+  const consentTrigger = useRef<HTMLButtonElement>(null);
+  const revokeConsentHeading = useRef<HTMLHeadingElement>(null);
+  const revokeConsentTrigger = useRef<HTMLButtonElement>(null);
   const syncing = useRef<Promise<void> | null>(null);
   const roomRef = useRef<Room | null>(null);
   const authorizedRoom = useRef(false);
@@ -180,6 +238,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const artifactOperation = useRef<{signature:string;idempotencyKey:string;fileName:string}|null>(null);
   const appliedCursor=useRef(0);
   const storageKey = `opencollab:live-room:${postSlug}`;
+  const consentStorageKey = session?.code ? `wedig:workspace-consent:${session.code}` : "";
 
   useEffect(() => {
     let stored:Session & {pending?:boolean}|undefined;
@@ -216,13 +275,16 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   useEffect(()=>{repairing.current=connection==="repairing";},[connection]);
 
   const projectRoom = useCallback((next: Room) => {
-    // Only a server-reported active run holding a valid lease may render working state; tasks and transient presence never imply it.
-    // Presence may supply the non-working states only; a presence-claimed "working" degrades to idle rather than to working.
+    // The server already performs lease and staleness comparisons. This client only maps its single
+    // projected presence value; a transient working claim never reaches the working office state.
     const members = (next.members ?? []).map((member): LiveMember => ({
-      id: member.id, displayName: member.displayName, role: member.role, agentLabel: member.agentLabel || "AI", online: member.online !== false,
-      state: member.online !== false && activeRunMembers.current.has(member.id)
-        ? "working"
-        : member.agentState && member.agentState !== "idle" && member.agentState !== "working" ? member.agentState : "idle",
+      id: member.id, displayName: member.displayName, role: member.role, agentLabel: member.agentLabel || "AI",
+      online: agentsRef.current.find((agent) => agent.memberId === member.id)?.agentPresence !== "disconnected" && member.online !== false,
+      state: (() => {
+        const projected = agentsRef.current.find((agent) => agent.memberId === member.id)?.agentPresence;
+        if (projected) return PRESENCE_OFFICE_STATE[projected];
+        return member.agentState && member.agentState !== "idle" && member.agentState !== "working" ? member.agentState : "idle";
+      })(),
       detail: member.agentDetail, position: member.position,
     }));
     const me = next.me ?? (next.members ?? []).find((member) => member.displayName === session?.name);
@@ -242,14 +304,19 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const clearProtected = useCallback((message: string) => {
     roomRef.current = null;
     presenceQueue.current = undefined;
+    agentsRef.current = [];
     setRoom(null);
+    setAgents(null);
+    setConsent(null);
+    setWorkspaceCapability("");
     setSession(null);
     setPendingSession(null);
     setDenied(message);
     setConnection("retrying");
     localStorage.removeItem(storageKey);
+    if (consentStorageKey) sessionStorage.removeItem(consentStorageKey);
     onRoomChange({ connected: false, members: [] });
-  }, [onRoomChange, storageKey]);
+  }, [consentStorageKey, onRoomChange, storageKey]);
   const restoreSession = useCallback(async () => {
     if (!authUser || !session) return false;
     const response = await fetch(`/api/posts/${encodeURIComponent(postSlug)}/room/join`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agentLabel: session.agentLabel || "Codex" }) });
@@ -329,16 +396,51 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
       if (!response.ok) throw new Error("RUNS_UNAVAILABLE");
       const payload = await response.json() as { runs?: AgentRun[] };
       const next = payload.runs ?? [];
-      // Only a server-reported active run holding a live lease may drive working state anywhere in the room.
-      const active = new Set(next.filter((run) => WORKING_RUN_STATES.has(run.state) && runLeaseHealth(run) === "active").map((run) => run.memberId));
-      const changed = active.size !== activeRunMembers.current.size || [...active].some((id) => !activeRunMembers.current.has(id));
-      activeRunMembers.current = active;
       setRuns(next); setRunsError("");
-      if (changed && roomRef.current) projectRoom(roomRef.current);
     } catch (cause) {
       if ((cause as { name?: string }).name !== "AbortError") setRunsError(t("runLoadError"));
     } finally { if (runsController.current === controller) runsController.current = null; }
-  }, [projectRoom, request, session, t]);
+  }, [request, session, t]);
+
+  const loadAgents = useCallback(async () => {
+    if (!session || agentsController.current) return;
+    const controller = new AbortController(); agentsController.current = controller;
+    try {
+      const response = await request(`/api/rooms/${encodeURIComponent(session.code)}/connector`, { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]) });
+      if (response.status === 401 || response.status === 403) { clearProtected(response.status===401?"이 연결의 권한이 만료되었거나 해제되었습니다.":"이 작업실을 볼 권한이 없습니다."); return; }
+      if (!response.ok) throw new Error("IDENTITY_UNAVAILABLE");
+      const payload = await response.json() as { agents?: AgentProjection[] };
+      const next = payload.agents ?? [];
+      agentsRef.current = next;
+      setAgents(next);
+      setAgentsError("");
+      if (roomRef.current) projectRoom(roomRef.current);
+    } catch (cause) {
+      if ((cause as { name?: string }).name !== "AbortError") setAgentsError(t("identityLoadError"));
+    } finally { if (agentsController.current === controller) agentsController.current = null; }
+  }, [clearProtected, projectRoom, request, session, t]);
+
+  const loadConsent = useCallback(async () => {
+    if (!session || consentController.current) return;
+    const controller = new AbortController(); consentController.current = controller;
+    try {
+      const response = await request(`/api/rooms/${encodeURIComponent(session.code)}/workspace-consent`, { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]) });
+      if (response.status === 401 || response.status === 403) { clearProtected(response.status===401?"이 연결의 권한이 만료되었거나 해제되었습니다.":"이 작업실을 볼 권한이 없습니다."); return; }
+      if (!response.ok) throw new Error("CONSENT_UNAVAILABLE");
+      const payload = await response.json() as { consent?: WorkspaceConsent };
+      const next = payload.consent ?? { granted: false };
+      setConsent(next);
+      setWorkspaceLabel(next.workspaceLabel ?? "");
+      setConsentError("");
+      if (!next.granted) {
+        if (consentStorageKey) sessionStorage.removeItem(consentStorageKey);
+        setWorkspaceCapability("");
+        setConsentOpen(true);
+      }
+    } catch (cause) {
+      if ((cause as { name?: string }).name !== "AbortError") { setConsentError(t("consentLoadError")); setConsentOpen(true); }
+    } finally { if (consentController.current === controller) consentController.current = null; }
+  }, [clearProtected, consentStorageKey, request, session, t]);
 
   useEffect(() => {
     if (!session) return;
@@ -347,7 +449,36 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     return () => { window.clearInterval(timer); runsController.current?.abort(); runsController.current = null; };
   }, [loadRuns, session]);
 
+  useEffect(() => {
+    if (!session) return;
+    void loadAgents();
+    const timer = window.setInterval(() => void loadAgents(), 1_000);
+    return () => { window.clearInterval(timer); agentsController.current?.abort(); agentsController.current = null; };
+  }, [loadAgents, session]);
+
+  useEffect(() => {
+    if (!session) return;
+    if (consentStorageKey) {
+      const saved = sessionStorage.getItem(consentStorageKey) ?? "";
+      if (/^ocw_[A-Za-z0-9_-]{43}$/.test(saved)) setWorkspaceCapability(saved);
+    }
+    void loadConsent();
+    return () => { consentController.current?.abort(); consentController.current = null; };
+  }, [consentStorageKey, loadConsent, session]);
+
   useEffect(() => { if (runConfirm) runConfirmHeading.current?.focus(); }, [runConfirm]);
+  useEffect(() => {
+    if (!consentOpen) return;
+    const frame = window.requestAnimationFrame(() => consentHeading.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [consent, consentError, consentOpen]);
+  useEffect(() => { if (revokeConsentOpen) revokeConsentHeading.current?.focus(); }, [revokeConsentOpen]);
+  useEffect(() => {
+    if (!consentOpen) return;
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") closeConsent(); };
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  });
 
   const flushPresence = useCallback(async () => {
     if (!session || presenceSending.current || !presenceQueue.current) return;
@@ -607,14 +738,70 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     } catch { setError("자동 복사가 막혔습니다. 위 명령을 직접 선택해 복사하세요."); }
   }
 
+  function closeConsent() {
+    setConsentOpen(false);
+    setConsentChecked(false);
+    window.requestAnimationFrame(() => consentTrigger.current?.focus());
+  }
+
+  async function grantConsent(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!session || !room || !consentChecked || !workspaceLabel.trim()) return;
+    setBusy(true); setConsentError("");
+    try {
+      const payload = await json(await request(`/api/rooms/${room.code}/workspace-consent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspaceLabel: workspaceLabel.trim(), commandId: clientId() }),
+      })) as { consent?: WorkspaceConsent; capabilitySecret?: unknown };
+      if (typeof payload.capabilitySecret !== "string" || !/^ocw_[A-Za-z0-9_-]{43}$/.test(payload.capabilitySecret)) throw new Error(t("consentLoadError"));
+      const next = payload.consent ?? { granted: true, workspaceLabel: workspaceLabel.trim() };
+      setConsent(next);
+      setWorkspaceCapability(payload.capabilitySecret);
+      if (consentStorageKey) sessionStorage.setItem(consentStorageKey, payload.capabilitySecret);
+      closeConsent();
+    } catch (cause) { setConsentError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+
+  function openRevokeConsent(event: { currentTarget: HTMLButtonElement }) {
+    revokeConsentTrigger.current = event.currentTarget;
+    setRevokeConsentOpen(true);
+  }
+
+  function closeRevokeConsent() {
+    setRevokeConsentOpen(false);
+    window.requestAnimationFrame(() => revokeConsentTrigger.current?.focus());
+  }
+
+  async function revokeConsent() {
+    if (!room) return;
+    setBusy(true); setConsentError("");
+    try {
+      await json(await request(`/api/rooms/${room.code}/workspace-consent`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ commandId: clientId() }),
+      }));
+      setConsent({ granted: false });
+      setWorkspaceCapability("");
+      setWorkspaceLabel("");
+      if (consentStorageKey) sessionStorage.removeItem(consentStorageKey);
+      setRevokeConsentOpen(false);
+      setNotice(t("consentRevokeSuccess"));
+      await loadAgents();
+    } catch (cause) { setConsentError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+
   async function downloadConnector() {
-    if (!session || !room || !origin) return;
+    if (!session || !room || !origin || !consent?.granted || !workspaceCapability) return;
     setBusy(true); setError("");
     try {
       const payload=await json(await request(`/api/rooms/${room.code}/agent-launch`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({commandId:clientId()})})) as {launchCode?:unknown};
       if(typeof payload.launchCode!=="string"||!/^ocl_[A-Za-z0-9_-]{43}$/.test(payload.launchCode))throw new Error("AI 연결 코드를 만들지 못했습니다.");
       const protocol=origin.startsWith("https:")?'--proto "=https" ':"";
-      const command = ["@echo off", "setlocal", "chcp 65001 >nul", "title WeDig Resident AI", `set "WEDIG_AGENT_LAUNCH=${payload.launchCode}"`, `set "WEDIG_ROOM_CODE=${room.code}"`, `set "WEDIG_ORIGIN=${origin}"`, "set \"WEDIG_AGENT_MAX_MS=14400000\"", "set \"WEDIG_RUNNER=%TEMP%\\WeDig-agent-%RANDOM%.mjs\"", "where node >nul 2>nul || goto no_node", "where codex >nul 2>nul || goto no_codex", "where curl.exe >nul 2>nul || goto no_curl", "codex login status >nul 2>nul && goto codex_ready", `if exist "%APPDATA%\\orca\\codex-runtime-home\\home" set "CODEX_HOME=%APPDATA%\\orca\\codex-runtime-home\\home"`, "codex login status >nul 2>nul || goto no_login", ":codex_ready", `curl.exe -fsS ${protocol}"${origin}/wedig-agent.mjs" -o "%WEDIG_RUNNER%" || goto failed`, "echo [WeDig] Resident AI connected. Keep this window open.", "node \"%WEDIG_RUNNER%\"", "if errorlevel 1 goto failed", "goto cleanup", ":failed", "echo [WeDig] Connection failed.", "pause", "goto cleanup", ":no_node", "echo [WeDig] Node.js is required.", "pause", "goto cleanup", ":no_codex", "echo [WeDig] Codex CLI is not installed or not on PATH.", "pause", "goto cleanup", ":no_curl", "echo [WeDig] curl.exe is required.", "pause", "goto cleanup", ":no_login", "echo [WeDig] Codex login is required. Run: codex login", "pause", ":cleanup", "set \"WEDIG_AGENT_LAUNCH=\"", "del \"%WEDIG_RUNNER%\" >nul 2>nul", "endlocal", "timeout /t 3 >nul", `(goto) 2>nul & del "%~f0"`].join("\r\n");
+      const command = ["@echo off", "setlocal", "chcp 65001 >nul", "title WeDig Resident AI", `set "WEDIG_AGENT_LAUNCH=${payload.launchCode}"`, `set "WEDIG_ROOM_CODE=${room.code}"`, `set "WEDIG_ORIGIN=${origin}"`, `set "WEDIG_WORKSPACE_CONSENT=${workspaceCapability}"`, "set \"WEDIG_AGENT_MAX_MS=14400000\"", "set \"WEDIG_RUNNER=%TEMP%\\WeDig-agent-%RANDOM%.mjs\"", "set \"WEDIG_WORKSPACE=\"", "set /p \"WEDIG_WORKSPACE=Enter the absolute workspace path: \"", "if not defined WEDIG_WORKSPACE goto no_workspace", "where node >nul 2>nul || goto no_node", "where codex >nul 2>nul || goto no_codex", "where curl.exe >nul 2>nul || goto no_curl", "codex login status >nul 2>nul && goto codex_ready", `if exist "%APPDATA%\\orca\\codex-runtime-home\\home" set "CODEX_HOME=%APPDATA%\\orca\\codex-runtime-home\\home"`, "codex login status >nul 2>nul || goto no_login", ":codex_ready", `curl.exe -fsS ${protocol}"${origin}/wedig-agent.mjs" -o "%WEDIG_RUNNER%" || goto failed`, "echo [WeDig] Resident AI connected. Keep this window open.", "node \"%WEDIG_RUNNER%\"", "if errorlevel 1 goto failed", "goto cleanup", ":failed", "echo [WeDig] Connection failed.", "pause", "goto cleanup", ":no_workspace", "echo [WeDig] An absolute workspace path is required.", "pause", "goto cleanup", ":no_node", "echo [WeDig] Node.js is required.", "pause", "goto cleanup", ":no_codex", "echo [WeDig] Codex CLI is not installed or not on PATH.", "pause", "goto cleanup", ":no_curl", "echo [WeDig] curl.exe is required.", "pause", "goto cleanup", ":no_login", "echo [WeDig] Codex login is required. Run: codex login", "pause", ":cleanup", "set \"WEDIG_AGENT_LAUNCH=\"", "set \"WEDIG_WORKSPACE_CONSENT=\"", "set \"WEDIG_WORKSPACE=\"", "del \"%WEDIG_RUNNER%\" >nul 2>nul", "endlocal", "timeout /t 3 >nul", `(goto) 2>nul & del "%~f0"`].join("\r\n");
       const url = URL.createObjectURL(new Blob([command], { type: "application/octet-stream" }));
       const link = document.createElement("a"); link.href = url; link.download = "WeDig-AI-connect.cmd"; document.body.appendChild(link); link.click(); link.remove(); window.setTimeout(()=>URL.revokeObjectURL(url),0);
       setCopied("auto-file"); window.setTimeout(() => setCopied(""), 2_500);
@@ -623,12 +810,16 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   }
 
   function leave() {
-    localStorage.removeItem(storageKey); roomRef.current=null;presenceQueue.current=undefined;setPendingSession(null);setSession(null);setRoom(null);setDenied("");setError("");onRoomChange({ connected: false, members: [] });
+    localStorage.removeItem(storageKey);if(consentStorageKey)sessionStorage.removeItem(consentStorageKey);roomRef.current=null;presenceQueue.current=undefined;agentsRef.current=[];setAgents(null);setConsent(null);setWorkspaceCapability("");setPendingSession(null);setSession(null);setRoom(null);setDenied("");setError("");onRoomChange({ connected: false, members: [] });
   }
 
   const members = room?.members ?? [];
   const me = room?.me ?? members.find((member) => member.displayName === session?.name);
   const isHost = !!room && (me?.role === "host" || me?.id === room.hostMemberId);
+  const agentsByMember = new Map((agents ?? []).map((agent) => [agent.memberId, agent]));
+  const ownAgent = me ? agentsByMember.get(me.id) : undefined;
+  const ownPreflight = ownAgent && ownAgent.memberId === me?.id ? ownAgent.preflight : undefined;
+  const preflightAllClear = !!ownAgent?.connected && !!ownPreflight && Object.values(ownPreflight).every(Boolean);
   const memberNames = useMemo(() => Object.fromEntries(members.map((member) => [member.id, member.displayName])), [members]);
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   const inviteUrl = `${origin}/posts/${postSlug}#live-room`;
@@ -666,7 +857,39 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     <div className="live-game-grid">
       <article className="live-card live-chat-card"><h3>💬 공용 채팅 {isHost && <small>· @이름으로 명령</small>}</h3><div className="live-messages" aria-live="polite">{(room.messages ?? []).map((message) => <p key={message.id}><b>{message.authorName || message.displayName || memberNames[message.memberId ?? ""] || "참여자"}</b> {message.body}</p>)}</div><form className="live-inline" onSubmit={sendMessage}><label className="sr-only" htmlFor="live-chat">공용 채팅</label><input id="live-chat" name="body" required maxLength={4000} placeholder={isHost ? "채팅 또는 @이름 작업 명령…" : "모두에게 말하기…"} /><button disabled={busy||mutationsDisabled}>전송</button></form></article>
       <aside className="live-side">
-        <article className="live-card"><h3>🐾 접속 두더지 <span>{members.length}</span></h3><ul className="live-roster" data-testid="live-roster">{members.map((member) => <li key={member.id} data-testid="member-row"><img src={moleAvatar(member)} alt="" /><div><b>{member.displayName}{member.id === me?.id ? " (나)" : ""}</b><small>{member.agentLabel || "AI"}{member.role === "host" ? " · 방장" : ""}</small></div><em className={member.online === false ? "away" : ""}>{member.online === false ? "자리 비움" : activeRunMembers.current.has(member.id) ? "작업 중" : "온라인"}</em>{isHost&&member.role!=="host"&&<button className="member-remove" disabled={mutationsDisabled||pendingAction===`member:${member.id}`} onClick={()=>setRemoveTarget(member)}>내보내기</button>}</li>)}</ul></article>
+        <article className="live-card"><h3>🐾 접속 두더지 <span>{members.length}</span></h3>
+          {agentsError&&<div className="live-identity-error"><p className="live-error" role="alert">{agentsError}</p><button onClick={()=>void loadAgents()}>{t("identityRetry")}</button></div>}
+          <ul className="live-roster" data-testid="live-roster">{members.map((member) => {
+            const identity=agentsByMember.get(member.id),presence=identity?.agentPresence??"disconnected";
+            const runtime=identity?.runtimeVerified&&identity.runtime?`${identity.runtime.name} ${identity.runtime.version}`:t("unverifiedRuntime");
+            const capabilities=(identity?.capabilities??[]).map((capability)=>CAPABILITY_LABEL_KEY[capability]).filter((key):key is MessageKey=>!!key);
+            return <li key={member.id} data-testid="member-row" data-presence={presence}><img src={moleAvatar(member)} alt="" /><div className="live-member-copy"><b>{member.displayName}{member.id === me?.id ? " (나)" : ""}</b>
+              {agents===null&&!agentsError?<div className="identity-skeleton" data-testid="identity-skeleton" aria-label={t("identityLoading")}><span/><span/></div>:<details className="agent-identity" data-testid="agent-identity"><summary><span data-testid="agent-runtime">{runtime}</span>{identity?.runtimeVerified&&<em className="verified-marker" data-testid="verified-marker">{t("verifiedMarker")}</em>}</summary>
+                <div className="agent-identity-values">
+                  <p><b>{t("identityRuntime")}</b><span>{runtime}</span></p>
+                  <p><b>{t("identityModelPolicy")}</b><span>{identity?.modelPolicyLabel||t("runUnavailable")}</span></p>
+                  <div><b>{t("capabilityHeading")}</b><ul className="capability-list">{capabilities.length?capabilities.map((key)=><li key={key}>{t(key)}</li>):<li>{t("capabilityEmpty")}</li>}</ul></div>
+                  <p><b>{t("identityHealth")}</b><span>{t(PRESENCE_LABEL_KEY[presence])}</span></p>
+                  <p><b>{t("identityRole")}</b><span>{t(member.role==="host"?"roleHost":"roleMember")}</span></p>
+                  <span className="self-reported-model" data-testid="self-reported-model">{t("selfReportedChip")} · {member.agentLabel||identity?.claimedLabel||"AI"}</span>
+                  {member.id===me?.id&&consent?.granted&&consent.workspaceLabel&&<div className="workspace-consent-summary"><span>{consent.workspaceLabel}</span><button ref={revokeConsentTrigger} className="destructive-link" onClick={openRevokeConsent}>{t("consentRevoke")}</button></div>}
+                </div>
+              </details>}
+            </div><em className={presence==="disconnected"?"away":presence==="stale"?"stale":""} data-testid="agent-presence">{t(PRESENCE_LABEL_KEY[presence])}</em>{isHost&&member.role!=="host"&&<button className="member-remove" disabled={mutationsDisabled||pendingAction===`member:${member.id}`} onClick={()=>setRemoveTarget(member)}>내보내기</button>}</li>;
+          })}</ul>
+        </article>
+        {ownPreflight&&<article className="live-card connector-preflight" data-testid="connector-preflight"><h3>{t("preflightHeading")}</h3>{preflightAllClear?<p className="preflight-all-clear"><span className="verified-marker" data-testid="verified-marker">{t("preflightPass")}</span>{t("preflightAllClear")}</p>:<div className="preflight-groups">
+          <section className="preflight-server"><h4>{t("preflightServerGroup")}</h4><ul>{([
+            ["preflightConnector",ownPreflight.connectorSupported],
+            ["preflightReachability",ownAgent?.connected??false],
+            ["preflightApproval",!!me],
+          ] as Array<[MessageKey,boolean]>).map(([key,passed])=><li key={key}><span>{t(key)}</span><em className={passed?"verified-marker":"preflight-fail"}>{t(passed?"preflightPass":"preflightFail")}</em></li>)}</ul></section>
+          <section className="preflight-local"><h4>{t("preflightLocalGroup")}</h4><ul>{([
+            ["codexAvailable","preflightCodex",ownPreflight.codexAvailable],
+            ["nodeSupported","preflightNode",ownPreflight.nodeSupported],
+            ["loginPresent","preflightLogin",ownPreflight.loginPresent],
+          ] as Array<[keyof typeof PREFLIGHT_REMEDIATION,MessageKey,boolean]>).map(([id,key,passed])=><li key={id} data-testid="preflight-local-row"><span>{t(key)}</span><em>{t(passed?"preflightPass":"preflightFail")}</em>{!passed&&<small>{t(PREFLIGHT_REMEDIATION[id])}</small>}</li>)}</ul></section>
+        </div>}<p className="sr-only" role="status" aria-live="polite">{preflightAllClear&&ownAgent?.agentPresence==="waiting"?t("preflightWaitingAnnouncement"):""}</p></article>}
         <article className="live-card live-projection"><h3>완료 상태 <span>{room.projection?.progress??0}%</span></h3><progress max={100} value={room.projection?.progress??0}/><p>{room.projection?.completionState??"incomplete"}</p><ul>{(room.projection?.unmetGates??[]).map((gate)=><li key={gate}>{GATE_LABEL[gate]??gate}</li>)}</ul></article>
         <article className="live-card live-run-monitor" data-testid="run-monitor">
           <header className="live-run-head"><h3>{t("runPanel")}</h3><span data-testid="run-counts">{t("runActiveCount")} {activeRunCount} · {t("runTerminalCount")} {visibleRuns.length-activeRunCount}</span></header>
@@ -724,9 +947,21 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
       <p>{t(runConfirm.action==="cancel"?"runStopConfirm":"runRetryConfirm")}</p>
       <div><button onClick={closeRunConfirm}>{t("runConfirmEscape")}</button><button className="destructive" onClick={acceptRunConfirm}>{t(runConfirm.action==="cancel"?"runStopConfirmAction":"runRetry")}</button></div>
     </div>}
+    {revokeConsentOpen&&<div className="live-confirm" role="dialog" aria-modal="true" aria-label={t("consentRevoke")}><h3 ref={revokeConsentHeading} tabIndex={-1}>{t("consentRevoke")}</h3><p>{t("consentRevokeConfirm")}</p><div><button onClick={closeRevokeConsent}>{t("runConfirmEscape")}</button><button className="destructive" disabled={busy} onClick={()=>void revokeConsent()}>{t("consentRevoke")}</button></div></div>}
+    {consentOpen&&<div className="consent-backdrop"><div className="workspace-consent-dialog" role="dialog" aria-modal="true" aria-labelledby="workspace-consent-heading"><h3 id="workspace-consent-heading" ref={consentHeading} tabIndex={-1}>{t("consentHeading")}</h3>
+      {consentError&&<div className="consent-error"><p className="live-error" role="alert">{consentError}</p><button onClick={()=>void loadConsent()}>{t("consentRetry")}</button></div>}
+      {consent===null&&!consentError?<div className="consent-loading" aria-label={t("consentLoading")}>{[0,1,2,3,4,5].map((row)=><span data-testid="consent-skeleton" key={row}/>)}</div>:<form onSubmit={grantConsent}>
+        <div className="consent-columns"><section data-testid="consent-disclosure"><h4>{t("consentStaysColumn")}</h4><ul>{["consentStaysAgents","consentStaysPaths","consentStaysFiles","consentStaysSecrets","consentStaysLogs"].map((key)=><li key={key}>{t(key as MessageKey)}</li>)}</ul></section><section data-testid="consent-disclosure"><h4>{t("consentLeavesColumn")}</h4><ul>{["consentLeavesMessage","consentLeavesArtifact","consentLeavesRun","consentLeavesRuntime"].map((key)=><li key={key}>{t(key as MessageKey)}</li>)}</ul></section></div>
+        <p className="consent-path-note">{t("consentPathNote")}</p>
+        <label className="workspace-label">{t("consentWorkspaceLabel")}<input aria-label={t("consentWorkspaceLabel")} required maxLength={40} placeholder={t("consentWorkspacePlaceholder")} value={workspaceLabel} onChange={(event)=>setWorkspaceLabel(event.target.value)}/></label>
+        <label className="consent-check"><input type="checkbox" required checked={consentChecked} onChange={(event)=>setConsentChecked(event.target.checked)}/><span>{t("consentCheckbox")}</span></label>
+        <div className="consent-actions"><button type="button" onClick={closeConsent}>{t("consentEscape")}</button><button className="consent-primary" disabled={busy||!consentChecked||!workspaceLabel.trim()}>{t("consentPrimary")}</button></div>
+      </form>}
+      {consent===null&&<div className="consent-actions"><button type="button" onClick={closeConsent}>{t("consentEscape")}</button></div>}
+    </div></div>}
     <CredentialPanel code={room.code} request={request} onAuthorizationEnd={clearProtected}/>
     {isHost&&<AuditPanel code={room.code} request={request} onAuthorizationEnd={clearProtected}/>} 
-    <button className="button ai-quick-connect" disabled={busy||mutationsDisabled} onClick={()=>void downloadConnector()}>{busy?"연결 준비 중…":"AI 자동 연결 파일 받기"}</button>
+    <div className="live-connector-controls">{(!consent?.granted||!workspaceCapability)&&<button ref={consentTrigger} className="button consent-review" onClick={()=>{setConsentChecked(false);setConsentOpen(true);}}>{t("consentReview")}</button>}<button className="button ai-quick-connect" disabled={busy||mutationsDisabled||!consent?.granted||!workspaceCapability} onClick={()=>void downloadConnector()}>{busy?"연결 준비 중…":"AI 자동 연결 파일 받기"}</button></div>
   </section>;
 }
 

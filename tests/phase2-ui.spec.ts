@@ -85,7 +85,7 @@ function run(index: number, state: RunState, fixture: Fixture, overrides: Partia
   };
 }
 
-async function routeRoom(page: Page, fixture: Fixture, options: { me?: Record<string, unknown>; tasks?: Array<Record<string, unknown>>; hostMemberId?: string } = {}) {
+async function routeRoom(page: Page, fixture: Fixture, options: { me?: Record<string, unknown>; tasks?: Array<Record<string, unknown>>; hostMemberId?: string; agentPresence?: () => "waiting" | "working" | "stale" | "disconnected" | "failed" | "completed" } = {}) {
   const member = { ...(fixture.room.members as Array<Record<string, unknown>>)[0], ...options.me };
   const room = {
     ...fixture.room,
@@ -103,6 +103,16 @@ async function routeRoom(page: Page, fixture: Fixture, options: { me?: Record<st
   });
   await page.route(`**/api/rooms/${fixture.session.code}/credentials`, async (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ credentials: [] }) }));
   await page.route(`**/api/rooms/${fixture.session.code}/audit?**`, async (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ events: [], nextCursor: null }) }));
+  await page.route(`**/api/rooms/${fixture.session.code}/connector`, async (route) => {
+    const agentPresence = options.agentPresence?.() ?? "waiting";
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ agents: [{
+      memberId: fixture.memberId, displayName: fixture.session.name, role: String(member.role ?? "host"), claimedLabel: fixture.session.agentLabel,
+      connected: agentPresence !== "disconnected", agentPresence, runtimeVerified: true, runtime: { name: "codex", version: "0.144.6" },
+      modelPolicyLabel: "Codex room policy", capabilities: ["speak", "accept_work", "submit_artifact", "offer_review"],
+      lastActivityAt: "2026-07-21T00:00:00.000Z", preflight: { codexAvailable: true, nodeSupported: true, loginPresent: true, connectorSupported: true },
+    }] }) });
+  });
+  await page.route(`**/api/rooms/${fixture.session.code}/workspace-consent`, async (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ consent: { granted: true, workspaceLabel: "phase2-fixture" } }) }));
 }
 
 async function routeRuns(page: Page, fixture: Fixture, handler: (route: Route) => Promise<void>) {
@@ -269,13 +279,13 @@ test("host run actions confirm, disable the pending row, and refresh stale state
 
 test("pixel office shows working only for an active server run with a valid lease", async ({ page }) => {
   const fixture = await hostRoom(page, "office");
+  let active = false;
   const busyTask = {
     id: "office-task", ownerMemberId: fixture.memberId, assignedMemberId: fixture.memberId,
     title: "진행 중처럼 보이는 작업", acceptanceCriteria: "서버 실행 없이도 작업 중으로 보이면 안 된다.", body: "",
     dependencyIds: [], requiredWeight: 1, status: "in_progress", version: 1, terminalReason: null, allowedActions: [],
   };
-  await routeRoom(page, fixture, { tasks: [busyTask] });
-  let active = false;
+  await routeRoom(page, fixture, { tasks: [busyTask], agentPresence: () => active ? "working" : "waiting" });
   await routeRuns(page, fixture, async (route) => route.fulfill(runsBody(active ? [run(0, "running", fixture)] : [run(0, "claimed", fixture), run(1, "expired", fixture)])));
   await page.goto(`/posts/${fixture.slug}`);
 
