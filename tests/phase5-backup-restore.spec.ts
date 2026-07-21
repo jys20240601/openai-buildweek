@@ -152,7 +152,7 @@ function restoreArgs(fixture: Fixture, target: string, port: number, overrides: 
 }
 
 function runCli(args: string[], timeout = 30_000, commandPath = cliPath, cwd = workspaceRoot): CliResult {
-  const result = spawnSync(process.execPath, [commandPath, ...args], {
+  const result = spawnSync(process.execPath, ["--no-warnings", commandPath, ...args], {
     cwd,
     encoding: "utf8",
     timeout,
@@ -196,7 +196,7 @@ test("CLI refusal parsing tolerates trailing Node diagnostics", () => {
 });
 
 function startCli(args: string[]) {
-  const child = spawn(process.execPath, [cliPath, ...args], {
+  const child = spawn(process.execPath, ["--no-warnings", cliPath, ...args], {
     cwd: workspaceRoot,
     stdio: ["ignore", "pipe", "pipe"],
   });

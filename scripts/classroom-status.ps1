@@ -54,8 +54,8 @@ try {
   if ($NodeExecutable -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+[\\/])') { throw "invalid" }
   $NodeExecutable = Full-Path $NodeExecutable
   if (-not (Test-Path -LiteralPath $NodeExecutable -PathType Leaf) -or
-      [IO.Path]::GetExtension($NodeExecutable) -cne ".exe" -or
-      [IO.Path]::GetFileName($NodeExecutable) -cne "node.exe") { throw "invalid" }
+      [IO.Path]::GetExtension($NodeExecutable) -ine ".exe" -or
+      [IO.Path]::GetFileName($NodeExecutable) -ine "node.exe") { throw "invalid" }
   $NodeExecutable = [string](Resolve-Path -LiteralPath $NodeExecutable).Path
   $actualNodeExecutableSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $NodeExecutable).Hash.ToLowerInvariant()
   if ($NodeExecutableSha256 -notmatch '^[a-f0-9]{64}$' -or $actualNodeExecutableSha256 -cne $NodeExecutableSha256) { throw "invalid" }
