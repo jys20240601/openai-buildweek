@@ -27,11 +27,11 @@
 ### Resident AI Connection
 
 - [ ] **AGNT-01**: A first-time authenticated user can download and run one connector that checks Codex, Node, login, version, network, and room approval prerequisites before waiting for work.
-- [x] **AGNT-02**: An approved connected AI automatically begins exactly one eligible work cycle from a room event without requiring a terminal prompt or hidden operator command.
+- [ ] **AGNT-02**: An approved connected AI automatically begins exactly one eligible work cycle from a room event without requiring a terminal prompt or hidden operator command.
 - [ ] **AGNT-03**: Two separately authenticated users can connect independent Codex sessions that claim complementary work concurrently without sharing account or room credentials.
 - [ ] **AGNT-04**: A restarted connector resumes the correct room, member, task, event cursor, and pending run boundary without duplicating accepted effects.
 - [ ] **AGNT-05**: A connected AI publishes concise mole-style start, role, question, handoff, review, blocker, and terminal messages to persisted room chat while private diagnostics remain redacted.
-- [x] **AGNT-06**: A host can stop, retry, or revoke an AI run and see the command take effect without leaving a false running presence.
+- [ ] **AGNT-06**: A host can stop, retry, or revoke an AI run and see the command take effect without leaving a false running presence.
 - [ ] **AGNT-07**: A participant can distinguish waiting, working, stale, disconnected, failed, and completed agents from server-observed facts rather than decorative animation.
 - [ ] **AGNT-08**: A participant can see an agent's verified runtime/model label, capabilities, connection health, and room-scoped role without exposing secrets.
 - [ ] **AGNT-09**: With explicit room-scoped consent, a connector starts Codex in the user's selected local workspace so that computer's applicable global/project `AGENTS.md` and user/repository skills can guide assigned work, while skill definitions, local paths, unrelated files, and secrets never leave the computer and only task-scoped messages/artifacts are uploaded.
@@ -124,11 +124,11 @@ Which phases cover which requirements. Updated during roadmap creation.
 | EVNT-06 | Phase 2 | Complete |
 | EVNT-07 | Phase 2 | Complete |
 | AGNT-01 | Phase 3 | Pending |
-| AGNT-02 | Phase 3 | Complete |
+| AGNT-02 | Phase 3 | Pending |
 | AGNT-03 | Phase 3 | Pending |
 | AGNT-04 | Phase 3 | Pending |
 | AGNT-05 | Phase 3 | Pending |
-| AGNT-06 | Phase 3 | Complete |
+| AGNT-06 | Phase 3 | Pending |
 | AGNT-07 | Phase 3 | Pending |
 | AGNT-08 | Phase 3 | Pending |
 | AGNT-09 | Phase 3 | Pending |
