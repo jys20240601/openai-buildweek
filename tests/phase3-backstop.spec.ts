@@ -379,6 +379,16 @@ test("AGNT-01..09 two independent connectors complete the negotiated room loop",
       WHERE room_id=(SELECT id FROM rooms WHERE code=?) AND state='running' ORDER BY member_id`).all(room.code) as Array<{ id: string; member_id: string }>);
     expect(activeRuns).toHaveLength(2);
     const runByMember = new Map(activeRuns.map((run) => [run.member_id, run.id]));
+    const tasks = ratifiedBody.tasks as Array<{ id: string; ownerMemberId: string }>;
+    for (const [member, agent, prefix] of [[alpha, alphaCycleAgent, "alpha"], [beta, betaCycleAgent, "beta"]] as const) {
+      const task = tasks.find((item) => item.ownerMemberId === member.memberId)!;
+      const producingRunId = runByMember.get(member.memberId)!;
+      const artifact = await member.api.post(`/api/rooms/${room.code}/artifacts`, {
+        headers: bearer(agent.token),
+        data: { taskId: task.id, producingRunId, fileName: `${prefix}-evidence.md`, mediaType: "text/markdown", encoding: "utf8", content: `# ${prefix}\n\nVerified result.`, idempotencyKey: `full-${prefix}-artifact` },
+      });
+      expect(artifact.status()).toBe(201);
+    }
     const speech = [
       ["start", "시작 굴을 팠어"],
       ["role", "맡은 역할 경계를 확인했어"],
@@ -407,15 +417,6 @@ test("AGNT-01..09 two independent connectors complete the negotiated room loop",
     await expect.poll(async () => `${await projectedPresence(room, alpha.memberId)}|${await projectedPresence(room, beta.memberId)}`, { timeout: 10_000 })
       .toBe("completed|completed");
     observed.add("completed");
-    const tasks = ratifiedBody.tasks as Array<{ id: string; ownerMemberId: string }>;
-    for (const [member, agent, prefix] of [[alpha, alphaCycleAgent, "alpha"], [beta, betaCycleAgent, "beta"]] as const) {
-      const task = tasks.find((item) => item.ownerMemberId === member.memberId)!;
-      const artifact = await member.api.post(`/api/rooms/${room.code}/artifacts`, {
-        headers: bearer(agent.token),
-        data: { taskId: task.id, fileName: `${prefix}-evidence.md`, mediaType: "text/markdown", encoding: "utf8", content: `# ${prefix}\n\nVerified result.`, idempotencyKey: `full-${prefix}-artifact` },
-      });
-      expect(artifact.status()).toBe(201);
-    }
 
     const staleAt = new Date(Date.now() - 60_000).toISOString();
     withDatabase((database) => database.prepare("UPDATE connector_sessions SET last_activity_at=? WHERE member_id=? AND ended_at IS NULL").run(staleAt, alpha.memberId));
