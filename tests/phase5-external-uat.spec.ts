@@ -51,6 +51,31 @@ type ArtifactView = {
   sha256: string;
 };
 
+type CandidateEvidence = {
+  manifestSha256: string;
+  releaseId: string;
+  sourceCommit: string;
+  buildId: string;
+  schemaVersion: number;
+  versions: {
+    app: string;
+    connector: string;
+    node: string;
+    codex: string;
+    modelPolicy: string;
+    schema: string;
+    rubric: string;
+  };
+};
+
+type ValidatorProof = {
+  candidate: CandidateEvidence;
+  manifestPath: string;
+  digestPath: string;
+  tracePath?: string;
+  footagePaths?: Array<{ fileAlias: string; path: string }>;
+};
+
 type RoomFixture = {
   slug: string;
   code: string;
@@ -284,23 +309,18 @@ async function finishRun(room: RoomFixture, actor: Actor, claim: { token: string
   return (await json<{ run: RunView }>(response)).run;
 }
 
-function candidateManifest() {
-  const manifestPath = path.resolve(process.env.WEDIG_RELEASE_MANIFEST_PATH || "release/wedig-release.json");
-  const readinessPath = path.resolve(process.env.WEDIG_READINESS_PATH || ".data/wedig-readiness.json");
-  expect([manifestPath, `${manifestPath}.sha256`, readinessPath].every((entry) => !existsSync(entry)),
-    "isolated rehearsal release files must start absent").toBe(true);
-  const releaseId = "release-rehearsal-isolated";
+function releaseManifest(releaseId: string, buildId: string, appVersion: string) {
   const observedAt = new Date().toISOString();
-  const source = `${JSON.stringify({
+  return {
     schemaVersion: 1,
     releaseId,
     frozen: true,
     createdAt: observedAt,
     frozenAt: observedAt,
     sourceCommit: "1111111111111111111111111111111111111111",
-    buildId: "build-rehearsal-isolated",
+    buildId,
     versions: {
-      app: "1.0.0-rehearsal",
+      app: appVersion,
       connector: "1.0.0",
       node: "22.23.1",
       codex: "0.144.6",
@@ -313,11 +333,42 @@ function candidateManifest() {
       codex: ">=0.144.0 <1.0.0",
       connector: ">=1.0.0 <2.0.0",
     },
-  }, null, 2)}\n`;
+  };
+}
+
+function writeCandidate(manifestPath: string, digestPath: string, manifest: ReturnType<typeof releaseManifest>) {
+  const source = `${JSON.stringify(manifest, null, 2)}\n`;
+  const manifestSha256 = createHash("sha256").update(source).digest("hex");
+  mkdirSync(path.dirname(manifestPath), { recursive: true });
+  mkdirSync(path.dirname(digestPath), { recursive: true });
+  writeFileSync(manifestPath, source, "utf8");
+  writeFileSync(digestPath, `${manifestSha256}\n`, "utf8");
+  return {
+    manifestSha256,
+    releaseId: manifest.releaseId,
+    sourceCommit: manifest.sourceCommit,
+    buildId: manifest.buildId,
+    schemaVersion: Number(manifest.versions.schema),
+    versions: { ...manifest.versions },
+  } satisfies CandidateEvidence;
+}
+
+function candidateManifest(): ValidatorProof & { cleanup: () => void; readinessPath: string } {
+  const manifestPath = path.resolve(process.env.WEDIG_RELEASE_MANIFEST_PATH || "release/wedig-release.json");
+  const digestPath = `${manifestPath}.sha256`;
+  const readinessPath = path.resolve(process.env.WEDIG_READINESS_PATH || ".data/wedig-readiness.json");
+  expect([manifestPath, digestPath, readinessPath].every((entry) => !existsSync(entry)),
+    "isolated rehearsal release files must start absent").toBe(true);
+  const manifestDirectory = path.dirname(manifestPath);
+  const readinessDirectory = path.dirname(readinessPath);
+  const manifestDirectoryExisted = existsSync(manifestDirectory);
+  const readinessDirectoryExisted = existsSync(readinessDirectory);
+  const manifest = releaseManifest("release-rehearsal-isolated", "build-rehearsal-isolated", "1.0.0-rehearsal");
+  const candidate = writeCandidate(manifestPath, digestPath, manifest);
   const readiness = `${JSON.stringify({
     schemaVersion: 1,
-    releaseId,
-    observedAt,
+    releaseId: manifest.releaseId,
+    observedAt: manifest.createdAt,
     checks: Object.fromEntries([
       "application",
       "database",
@@ -326,20 +377,16 @@ function candidateManifest() {
       "publicOrigin",
     ].map((key) => [key, { state: "ready" }])),
   }, null, 2)}\n`;
-  const manifestDirectory = path.dirname(manifestPath);
-  const readinessDirectory = path.dirname(readinessPath);
-  const manifestDirectoryExisted = existsSync(manifestDirectory);
-  const readinessDirectoryExisted = existsSync(readinessDirectory);
-  mkdirSync(manifestDirectory, { recursive: true });
   mkdirSync(readinessDirectory, { recursive: true });
-  writeFileSync(manifestPath, source, "utf8");
-  writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(source).digest("hex")}\n`, "utf8");
   writeFileSync(readinessPath, readiness, "utf8");
   return {
-    releaseId,
+    candidate,
+    manifestPath,
+    digestPath,
+    readinessPath,
     cleanup: () => {
       rmSync(manifestPath, { force: true });
-      rmSync(`${manifestPath}.sha256`, { force: true });
+      rmSync(digestPath, { force: true });
       rmSync(readinessPath, { force: true });
       if (!manifestDirectoryExisted) try { rmdirSync(manifestDirectory); } catch {}
       if (!readinessDirectoryExisted && readinessDirectory !== manifestDirectory) try { rmdirSync(readinessDirectory); } catch {}
@@ -347,26 +394,45 @@ function candidateManifest() {
   };
 }
 
-function externalEvidence() {
+function externalProof(testInfo: TestInfo): ValidatorProof {
+  const directory = testInfo.outputPath(`external-proof-${randomUUID()}`);
+  const manifestPath = path.join(directory, "candidate-release.json");
+  const digestPath = `${manifestPath}.sha256`;
+  const candidate = writeCandidate(
+    manifestPath,
+    digestPath,
+    releaseManifest("release-candidate-01", "build-candidate-01", "1.0.0-candidate"),
+  );
+  const tracePath = path.join(directory, "trace-proof.json");
+  const footagePath = path.join(directory, "recording-proof.webm");
+  writeFileSync(tracePath, `${JSON.stringify({ export: "passed", correlation: "complete" })}\n`, "utf8");
+  writeFileSync(footagePath, Buffer.from("phase5-external-footage-proof"));
+  return {
+    candidate,
+    manifestPath,
+    digestPath,
+    tracePath,
+    footagePaths: [{ fileAlias: "recording-01", path: footagePath }],
+  };
+}
+
+function fileFact(filePath: string) {
+  const bytes = readFileSync(filePath);
+  return {
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    byteSize: bytes.byteLength,
+  };
+}
+
+function externalEvidence(proof: ValidatorProof) {
   const startedAt = "2026-07-21T10:00:00.000Z";
   const endedAt = "2026-07-21T10:12:00.000Z";
+  const traceFact = proof.tracePath ? fileFact(proof.tracePath) : undefined;
+  const footageFact = proof.footagePaths?.[0] ? fileFact(proof.footagePaths[0].path) : undefined;
   return {
     schemaVersion: 1,
     executionMode: "external" as "external" | "automated-rehearsal",
-    candidate: {
-      releaseId: "release-candidate-01",
-      sourceCommit: "1111111111111111111111111111111111111111",
-      buildId: "build-candidate-01",
-      schemaVersion: 14,
-      versions: {
-        app: "1.0.0-candidate",
-        connector: "1.0.0",
-        node: "22.23.1",
-        codex: "0.144.6",
-        modelPolicy: "codex-room-policy-v1",
-        rubric: "buildweek-evidence-v1",
-      },
-    },
+    candidate: structuredClone(proof.candidate),
     timing: {
       startedAt,
       endedAt,
@@ -386,6 +452,8 @@ function externalEvidence() {
       cleanBrowserAndMachine: true,
       githubIdentityNeverSeenBefore: true,
       reviewerIsNotProducer: true,
+      machineSeparationAttestation: "human-attested" as "human-attested" | "not-claimable",
+      freshIdentityAttestation: "human-attested" as "human-attested" | "not-claimable",
     },
     journey: {
       requestOrInviteSubmitted: true,
@@ -403,7 +471,7 @@ function externalEvidence() {
       publicDownloadVerified: true,
     },
     result: {
-      releaseId: "release-candidate-01",
+      releaseId: proof.candidate.releaseId,
       artifactAlias: "artifact-01",
       artifactRevision: 1,
       artifactSha256: "a".repeat(64),
@@ -418,14 +486,23 @@ function externalEvidence() {
       terminalDebugging: false,
     },
     trace: {
-      exportPassed: true,
-      correlationComplete: true,
+      proofStatus: (traceFact ? "verified" : "pending") as "verified" | "pending",
+      claimable: Boolean(traceFact),
+      fileAlias: (traceFact ? "trace-01" : null) as string | null,
+      sha256: (traceFact?.sha256 ?? null) as string | null,
+      byteSize: (traceFact?.byteSize ?? null) as number | null,
+      exportPassed: Boolean(traceFact),
+      correlationComplete: Boolean(traceFact),
     },
     footage: {
-      references: [{
+      proofStatus: (footageFact ? "verified" : "pending") as "verified" | "pending",
+      claimable: Boolean(footageFact),
+      references: footageFact ? [{
         fileAlias: "recording-01",
+        sha256: footageFact.sha256,
+        byteSize: footageFact.byteSize,
         timestamps: [{ label: "journey", startSeconds: 0, endSeconds: 720 }],
-      }],
+      }] : [],
     },
     limitations: {
       rehearsalOnly: false,
@@ -436,14 +513,20 @@ function externalEvidence() {
 }
 
 function rehearsalEvidence(input: {
-  releaseId: string;
+  candidate: CandidateEvidence;
   sha256: string;
   elapsedMs: number;
 }) {
-  const evidence = structuredClone(externalEvidence());
-  evidence.executionMode = "automated-rehearsal";
-  evidence.candidate.releaseId = input.releaseId;
-  evidence.result.releaseId = input.releaseId;
+  const evidence = {
+    ...externalEvidence({
+      candidate: input.candidate,
+      manifestPath: "not-used",
+      digestPath: "not-used",
+    }),
+    executionMode: "automated-rehearsal" as "external" | "automated-rehearsal",
+  };
+  evidence.candidate = structuredClone(input.candidate);
+  evidence.result.releaseId = input.candidate.releaseId;
   evidence.result.artifactSha256 = input.sha256;
   evidence.result.publicDownloadSha256 = input.sha256;
   evidence.timing.endedAt = new Date(Date.parse(evidence.timing.startedAt) + input.elapsedMs).toISOString();
@@ -451,13 +534,21 @@ function rehearsalEvidence(input: {
   evidence.separation.independentMachines = false;
   evidence.separation.cleanBrowserAndMachine = false;
   evidence.separation.githubIdentityNeverSeenBefore = false;
+  evidence.separation.machineSeparationAttestation = "not-claimable";
+  evidence.separation.freshIdentityAttestation = "not-claimable";
   evidence.limitations.rehearsalOnly = true;
   evidence.limitations.physicalMachineProofPending = true;
   evidence.limitations.githubOAuthProofPending = true;
-  evidence.footage.references = [{
-    fileAlias: "recording-automation-01",
-    timestamps: [{ label: "automated-journey", startSeconds: 0, endSeconds: Math.max(1, Math.ceil(input.elapsedMs / 1_000)) }],
-  }];
+  evidence.trace = {
+    proofStatus: "pending",
+    claimable: false,
+    fileAlias: null,
+    sha256: null,
+    byteSize: null,
+    exportPassed: false,
+    correlationComplete: false,
+  };
+  evidence.footage = { proofStatus: "pending", claimable: false, references: [] };
   return evidence;
 }
 
@@ -476,6 +567,14 @@ const negativeCases: Array<{ name: string; mutate: (evidence: Evidence) => void 
     evidence.separation.reviewerIsNotProducer = false;
   } },
   { name: "release mismatch", mutate: (evidence) => { evidence.result.releaseId = "release-mismatch-01"; } },
+  { name: "manifest build mismatch", mutate: (evidence) => { evidence.candidate.buildId = "build-mismatch-01"; } },
+  { name: "manifest app mismatch", mutate: (evidence) => { evidence.candidate.versions.app = "1.0.0-mismatch"; } },
+  { name: "manifest connector mismatch", mutate: (evidence) => { evidence.candidate.versions.connector = "1.0.1"; } },
+  { name: "manifest schema mismatch", mutate: (evidence) => {
+    evidence.candidate.schemaVersion = 15;
+    evidence.candidate.versions.schema = "15";
+  } },
+  { name: "manifest rubric mismatch", mutate: (evidence) => { evidence.candidate.versions.rubric = "rubric-mismatch-v1"; } },
   { name: "checksum mismatch", mutate: (evidence) => { evidence.result.publicDownloadSha256 = "b".repeat(64); } },
   { name: "missing failure denominator", mutate: (evidence) => {
     delete (evidence.attempts as Partial<Evidence["attempts"]>).total;
@@ -494,15 +593,29 @@ const negativeCases: Array<{ name: string; mutate: (evidence: Evidence) => void 
 function validator(
   testInfo: TestInfo,
   evidence: Evidence,
+  proof: ValidatorProof,
   mode: "validate" | "validate-rehearsal" = "validate",
   format: "json" | "markdown" = "json",
+  transform: (value: string) => string = (value) => value,
 ) {
   const input = testInfo.outputPath(`${mode}-${randomUUID()}.${format === "json" ? "json" : "md"}`);
-  const content = format === "json"
+  const content = transform(format === "json"
     ? `${JSON.stringify(evidence)}\n`
-    : readFileSync(templatePath, "utf8").replace(/```json\s+[\s\S]*?\s+```/, `\`\`\`json\n${JSON.stringify(evidence, null, 2)}\n\`\`\``);
+    : readFileSync(templatePath, "utf8").replace(/```json\s+[\s\S]*?\s+```/, `\`\`\`json\n${JSON.stringify(evidence, null, 2)}\n\`\`\``));
   writeFileSync(input, content, "utf8");
-  return spawnSync(process.execPath, [validatorPath, mode, "--input", input], {
+  const args = [
+    validatorPath,
+    mode,
+    "--input",
+    input,
+    "--manifest",
+    proof.manifestPath,
+    "--manifest-sha256",
+    proof.digestPath,
+  ];
+  if (proof.tracePath) args.push("--trace-file", proof.tracePath);
+  for (const footage of proof.footagePaths || []) args.push("--footage-file", `${footage.fileAlias}=${footage.path}`);
+  return spawnSync(process.execPath, args, {
     cwd: path.resolve("."),
     encoding: "utf8",
     maxBuffer: 2 * 1024 * 1024,
@@ -568,7 +681,7 @@ test("RED phase5 UAT requires missing validator implementation", async ({ browse
       const response = await room.host.context.request.get(`/api/release?slug=${room.slug}`);
       if (!response.ok()) return null;
       return (await json<{ releaseId: string | null }>(response)).releaseId;
-    }, { message: "running server recognizes the isolated candidate release" }).toBe(candidate.releaseId);
+    }, { message: "running server recognizes the isolated candidate release" }).toBe(candidate.candidate.releaseId);
     const submitted = await room.producer.context.request.post(`/api/rooms/${room.code}/artifacts`, {
       headers: bearer(producerResident.token),
       data: {
@@ -628,7 +741,7 @@ test("RED phase5 UAT requires missing validator implementation", async ({ browse
       return json<Record<string, unknown>>(response);
     }, { message: "published revision is bound to the exact candidate release" }).toMatchObject({
       state: "ready",
-      releaseId: candidate.releaseId,
+      releaseId: candidate.candidate.releaseId,
     });
 
     expect(await publicContext.request.get("/api/auth/me").then((response) => response.status())).toBe(401);
@@ -649,16 +762,20 @@ test("RED phase5 UAT requires missing validator implementation", async ({ browse
     expect(existsSync(validatorPath), "PHASE5_RED_UAT_EXPECTED: strict validator is intentionally absent").toBe(true);
     expect(existsSync(templatePath), "external UAT capture template must accompany the validator").toBe(true);
     const evidence = rehearsalEvidence({
-      releaseId: candidate.releaseId,
+      candidate: candidate.candidate,
       sha256: artifact.sha256,
       elapsedMs: Math.max(1_000, Date.now() - started),
     });
-    const result = validator(testInfo, evidence, "validate-rehearsal");
+    const result = validator(testInfo, evidence, candidate, "validate-rehearsal");
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({
       valid: true,
       executionMode: "automated-rehearsal",
       externalProofPending: true,
+      trustBoundary: {
+        machineAndFreshAccountFacts: "pending-not-claimable",
+        traceAndFootageProof: "pending-not-claimable",
+      },
     });
   } finally {
     cleanupCandidate();
@@ -676,6 +793,11 @@ test("phase5 validator rejects every named evidence and privacy failure", async 
     "terminal debugging",
     "self-review",
     "release mismatch",
+    "manifest build mismatch",
+    "manifest app mismatch",
+    "manifest connector mismatch",
+    "manifest schema mismatch",
+    "manifest rubric mismatch",
     "checksum mismatch",
     "missing failure denominator",
     "missing intervention count",
@@ -685,35 +807,89 @@ test("phase5 validator rejects every named evidence and privacy failure", async 
     "extra key",
   ]);
   if (!existsSync(validatorPath)) return;
+  const proof = externalProof(testInfo);
   for (const item of negativeCases) {
-    const evidence = structuredClone(externalEvidence());
+    const evidence = structuredClone(externalEvidence(proof));
     item.mutate(evidence);
-    const result = validator(testInfo, evidence);
+    const result = validator(testInfo, evidence, proof);
     expect(result.status, `${item.name} unexpectedly passed`).not.toBe(0);
     expect(`${result.stdout}${result.stderr}`).not.toContain("oc_");
     expect(`${result.stdout}${result.stderr}`).not.toContain("private terminal body");
   }
+
+  const escapedSecret = externalEvidence(proof);
+  const secret = `oc_${"u".repeat(43)}`;
+  escapedSecret.candidate.buildId = secret;
+  const escaped = validator(testInfo, escapedSecret, proof, "validate", "json", (raw) =>
+    raw.replace(secret, `\\u006f\\u0063_${"u".repeat(43)}`));
+  expect(escaped.status, "decoded Unicode secret unexpectedly passed").not.toBe(0);
+  expect(escaped.stderr).toContain("forbidden-private-material");
+  expect(`${escaped.stdout}${escaped.stderr}`).not.toContain(secret);
 });
 
 test("phase5 evidence privacy contract distinguishes rehearsal from external proof", async ({}, testInfo) => {
-  const external = externalEvidence();
-  const rehearsal = rehearsalEvidence({ releaseId: "release-rehearsal-01", sha256: "c".repeat(64), elapsedMs: 60_000 });
+  const proof = externalProof(testInfo);
+  const rehearsalProof = {
+    candidate: proof.candidate,
+    manifestPath: proof.manifestPath,
+    digestPath: proof.digestPath,
+  };
+  const external = externalEvidence(proof);
+  const rehearsal = rehearsalEvidence({ candidate: proof.candidate, sha256: "c".repeat(64), elapsedMs: 60_000 });
   expect(external.separation.cleanBrowserAndMachine).toBe(true);
   expect(external.separation.githubIdentityNeverSeenBefore).toBe(true);
+  expect(external.separation.machineSeparationAttestation).toBe("human-attested");
+  expect(external.separation.freshIdentityAttestation).toBe("human-attested");
   expect(rehearsal.separation.cleanBrowserAndMachine).toBe(false);
   expect(rehearsal.separation.githubIdentityNeverSeenBefore).toBe(false);
+  expect(rehearsal.separation.machineSeparationAttestation).toBe("not-claimable");
+  expect(rehearsal.separation.freshIdentityAttestation).toBe("not-claimable");
+  expect(rehearsal.trace).toMatchObject({ proofStatus: "pending", claimable: false, fileAlias: null, sha256: null, byteSize: null });
+  expect(rehearsal.footage).toEqual({ proofStatus: "pending", claimable: false, references: [] });
   expect(rehearsal.limitations).toEqual({
     rehearsalOnly: true,
     physicalMachineProofPending: true,
     githubOAuthProofPending: true,
   });
   if (!existsSync(validatorPath)) return;
-  const acceptedExternal = validator(testInfo, external);
+  const acceptedExternal = validator(testInfo, external, proof);
   expect(acceptedExternal.status, acceptedExternal.stderr || acceptedExternal.stdout).toBe(0);
-  const acceptedMarkdown = validator(testInfo, external, "validate", "markdown");
+  const accepted = JSON.parse(acceptedExternal.stdout);
+  expect(accepted).toMatchObject({
+    candidate: { manifestSha256: proof.candidate.manifestSha256 },
+    trustBoundary: {
+      machineAndFreshAccountFacts: "human-attested-not-automated",
+      traceAndFootageProof: "file-verified",
+    },
+  });
+  expect(acceptedExternal.stdout).not.toContain(proof.manifestPath);
+  expect(acceptedExternal.stdout).not.toContain(proof.tracePath!);
+  expect(acceptedExternal.stdout).not.toContain(proof.footagePaths![0].path);
+  const acceptedMarkdown = validator(testInfo, external, proof, "validate", "markdown");
   expect(acceptedMarkdown.status, acceptedMarkdown.stderr || acceptedMarkdown.stdout).toBe(0);
-  const acceptedRehearsal = validator(testInfo, rehearsal, "validate-rehearsal");
+  const acceptedRehearsal = validator(testInfo, rehearsal, rehearsalProof, "validate-rehearsal");
   expect(acceptedRehearsal.status, acceptedRehearsal.stderr || acceptedRehearsal.stdout).toBe(0);
-  const overclaim = validator(testInfo, rehearsal);
+  expect(JSON.parse(acceptedRehearsal.stdout)).toMatchObject({
+    externalProofPending: true,
+    trustBoundary: {
+      machineAndFreshAccountFacts: "pending-not-claimable",
+      traceAndFootageProof: "pending-not-claimable",
+    },
+  });
+  const overclaim = validator(testInfo, rehearsal, rehearsalProof);
   expect(overclaim.status).not.toBe(0);
+
+  const noFiles = validator(testInfo, external, rehearsalProof);
+  expect(noFiles.status, "external evidence without concrete trace/footage unexpectedly passed").not.toBe(0);
+
+  const syntheticRehearsal = rehearsalEvidence({ candidate: proof.candidate, sha256: "c".repeat(64), elapsedMs: 60_000 });
+  syntheticRehearsal.trace = structuredClone(external.trace);
+  syntheticRehearsal.footage = structuredClone(external.footage);
+  const synthetic = validator(testInfo, syntheticRehearsal, proof, "validate-rehearsal");
+  expect(synthetic.status, "rehearsal synthesized trace/footage unexpectedly passed").not.toBe(0);
+
+  const badDigestPath = testInfo.outputPath("candidate-release.bad.sha256");
+  writeFileSync(badDigestPath, `${"0".repeat(64)}\n`, "utf8");
+  const badDigest = validator(testInfo, external, { ...proof, digestPath: badDigestPath });
+  expect(badDigest.status, "mismatched detached manifest digest unexpectedly passed").not.toBe(0);
 });
