@@ -2,16 +2,16 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
-current_phase: 2
-current_phase_name: Durable Event, Replay, and Trigger Engine
-status: verifying
-stopped_at: Phase 2 verification returned human_needed — 3 UAT items await sign-off
-last_updated: "2026-07-21T05:20:00.000Z"
+current_phase: 3
+current_phase_name: Resident Connector and Observable Two-Agent Loop
+status: planning
+stopped_at: Phase 2 gates complete — code review (4 blockers fixed), regression, and verifier all run. Verifier returned human_needed with 13/13 must-haves verified and no gaps; 3 items await human sign-off in 02-UAT.md. Phase intentionally NOT marked complete.
+last_updated: "2026-07-21T00:12:56.838Z"
 last_activity: 2026-07-21
-last_activity_desc: Phase 2 code review fixed 4 blockers; verifier scored 13/13 with 3 human items
+last_activity_desc: Phase 2 complete, transitioned to Phase 3
 progress:
   total_phases: 2
-  completed_phases: 1
+  completed_phases: 2
   total_plans: 18
   completed_plans: 18
 ---
@@ -27,10 +27,10 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 
 ## Current Position
 
-Phase: 2 — Durable Event, Replay, and Trigger Engine
-Plan: 12 of 12 complete
-Status: Phase 2 complete — ready for Phase 3
-Last activity: 2026-07-21 — Held-out backstops, CI release gate, and Phase 2 closure completed
+Phase: 3 — Resident Connector and Observable Two-Agent Loop
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-07-21 — Phase 2 complete, transitioned to Phase 3
 
 Progress: [██████████] 100%
 
@@ -38,7 +38,7 @@ Progress: [██████████] 100%
 
 **Velocity:**
 
-- Total plans completed: 7
+- Total plans completed: 18
 - Average duration: 29 min
 - Total execution time: 2.2 hours
 
@@ -47,7 +47,7 @@ Progress: [██████████] 100%
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
 | 1 | 6 | - | - |
-| 2 | 1 | 55min | 55min |
+| 2 | 12 | - | - |
 
 **Recent Trend:**
 
