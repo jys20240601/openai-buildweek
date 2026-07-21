@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
+  copyFileSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -150,9 +151,9 @@ function restoreArgs(fixture: Fixture, target: string, port: number, overrides: 
   ];
 }
 
-function runCli(args: string[], timeout = 30_000): CliResult {
-  const result = spawnSync(process.execPath, [cliPath, ...args], {
-    cwd: workspaceRoot,
+function runCli(args: string[], timeout = 30_000, commandPath = cliPath, cwd = workspaceRoot): CliResult {
+  const result = spawnSync(process.execPath, [commandPath, ...args], {
+    cwd,
     encoding: "utf8",
     timeout,
   });
@@ -170,6 +171,11 @@ function expectCliSuccess(result: CliResult) {
 
 function expectCliFailure(result: CliResult) {
   expect(result.status, `CLI unexpectedly passed\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`).not.toBe(0);
+}
+
+function expectCliRefusal(result: CliResult, error: string) {
+  expectCliFailure(result);
+  expect(lastJson(result.stderr)).toMatchObject({ error });
 }
 
 function lastJson(stdout: string) {
@@ -316,6 +322,32 @@ function createValidSnapshot(testInfo: TestInfo, label: string) {
   const result = runCli(backupArgs(fixture));
   expectCliSuccess(result);
   return fixture;
+}
+
+function copyCliRepository(fixture: Fixture, label: string) {
+  const root = path.join(fixture.root, `repository-${label}`);
+  const commandPath = path.join(root, "scripts", "phase5-backup-restore.mjs");
+  mkdirSync(path.dirname(commandPath), { recursive: true });
+  copyFileSync(cliPath, commandPath);
+  return { root, commandPath };
+}
+
+function anchoredRestoreArgs(
+  fixture: Fixture,
+  workspace: string,
+  restoreRoot: string,
+  target: string,
+  port: number,
+) {
+  return [
+    "restore-drill",
+    "--snapshot", fixture.snapshotPath,
+    "--restore-root", restoreRoot,
+    "--target", target,
+    "--dist", path.join(target, "dist"),
+    "--port", String(port),
+    "--workspace", workspace,
+  ];
 }
 
 test("RED phase5 backup requires missing snapshot implementation", () => {
@@ -523,5 +555,136 @@ test("restore safety refuses production path port and symlink escape", ({}, test
   } finally {
     fixture.keeper.close();
     expect(treeState(liveData)).toBe(liveBefore);
+  }
+});
+
+test("repository identity rejects fake workspace and production path aliases", ({}, testInfo) => {
+  const fixture = createValidSnapshot(testInfo, "workspace-anchor");
+  const fakeWorkspace = path.join(fixture.root, "caller-selected-workspace");
+  mkdirSync(fakeWorkspace);
+  let nextPort = 31881;
+  const runRefusal = (
+    label: string,
+    workspace: string,
+    restoreRootFor: (repositoryRoot: string) => string,
+    targetFor: (repositoryRoot: string) => string,
+    expectedError: string,
+    setup?: (repositoryRoot: string) => void,
+    cwd = workspaceRoot,
+  ) => {
+    const repository = copyCliRepository(fixture, label);
+    setup?.(repository.root);
+    const before = treeState(repository.root);
+    const result = runCli(anchoredRestoreArgs(
+      fixture,
+      workspace,
+      restoreRootFor(repository.root),
+      targetFor(repository.root),
+      nextPort++,
+    ), 45_000, repository.commandPath, cwd);
+    expectCliRefusal(result, expectedError);
+    expect(treeState(repository.root), `${label} changed the script-anchored repository`).toBe(before);
+    return repository;
+  };
+
+  try {
+    runRefusal(
+      "fake-data",
+      fakeWorkspace,
+      (root) => path.join(root, ".data"),
+      (root) => path.join(root, ".data", "candidate"),
+      "WORKSPACE_ASSERTION_FAILED",
+    );
+    runRefusal(
+      "fake-database",
+      fakeWorkspace,
+      (root) => path.join(root, ".data"),
+      (root) => path.join(root, ".data", "opencollab.sqlite"),
+      "WORKSPACE_ASSERTION_FAILED",
+    );
+    runRefusal(
+      "fake-artifacts",
+      fakeWorkspace,
+      (root) => path.join(root, ".data", "artifacts"),
+      (root) => path.join(root, ".data", "artifacts", "candidate"),
+      "WORKSPACE_ASSERTION_FAILED",
+      (root) => {
+        mkdirSync(path.join(root, ".data", "artifacts"), { recursive: true });
+        writeFileSync(path.join(root, ".data", "artifacts", "retained.txt"), "unchanged", "utf8");
+      },
+    );
+
+    const relativeRepository = copyCliRepository(fixture, "relative-workspace");
+    const relativeBefore = treeState(relativeRepository.root);
+    const relativeRoot = path.join(relativeRepository.root, "recovery");
+    expectCliRefusal(runCli(anchoredRestoreArgs(
+      fixture,
+      path.relative(fixture.root, relativeRepository.root),
+      relativeRoot,
+      path.join(relativeRoot, "candidate"),
+      nextPort++,
+    ), 45_000, relativeRepository.commandPath, fixture.root), "WORKSPACE_ASSERTION_FAILED");
+    expect(treeState(relativeRepository.root)).toBe(relativeBefore);
+
+    const directRepository = copyCliRepository(fixture, "direct-production");
+    const directBefore = treeState(directRepository.root);
+    for (const [restoreRoot, target] of [
+      [path.join(directRepository.root, ".data"), path.join(directRepository.root, ".data", "candidate")],
+      [path.join(directRepository.root, ".data"), path.join(directRepository.root, ".data", "opencollab.sqlite")],
+      [path.join(directRepository.root, ".data", "artifacts"), path.join(directRepository.root, ".data", "artifacts", "candidate")],
+    ]) {
+      expectCliRefusal(runCli(anchoredRestoreArgs(
+        fixture,
+        directRepository.root,
+        restoreRoot,
+        target,
+        nextPort++,
+      ), 45_000, directRepository.commandPath), "PRODUCTION_TARGET_REFUSED");
+    }
+    expect(treeState(directRepository.root)).toBe(directBefore);
+
+    const aliasRepository = copyCliRepository(fixture, "symlink-workspace");
+    const workspaceLink = path.join(fixture.root, "repository-workspace-link");
+    makeDirectoryLink(aliasRepository.root, workspaceLink);
+    const aliasBefore = treeState(aliasRepository.root);
+    const aliasRestoreRoot = path.join(aliasRepository.root, "recovery");
+    expectCliRefusal(runCli(anchoredRestoreArgs(
+      fixture,
+      workspaceLink,
+      aliasRestoreRoot,
+      path.join(aliasRestoreRoot, "candidate"),
+      nextPort++,
+    ), 45_000, aliasRepository.commandPath), "WORKSPACE_ASSERTION_FAILED");
+    expect(treeState(aliasRepository.root)).toBe(aliasBefore);
+
+    if (process.platform === "win32") {
+      const caseRepository = copyCliRepository(fixture, "case-workspace");
+      const caseAlias = path.join(path.dirname(caseRepository.root), path.basename(caseRepository.root).toUpperCase());
+      expect(caseAlias).not.toBe(caseRepository.root);
+      const caseBefore = treeState(caseRepository.root);
+      const caseRestoreRoot = path.join(caseRepository.root, "recovery");
+      expectCliRefusal(runCli(anchoredRestoreArgs(
+        fixture,
+        caseAlias,
+        caseRestoreRoot,
+        path.join(caseRestoreRoot, "candidate"),
+        nextPort++,
+      ), 45_000, caseRepository.commandPath), "WORKSPACE_ASSERTION_FAILED");
+      expect(treeState(caseRepository.root)).toBe(caseBefore);
+
+      const dottedRepository = copyCliRepository(fixture, "trailing-dot");
+      const dottedBefore = treeState(dottedRepository.root);
+      const dottedRestoreRoot = path.join(dottedRepository.root, ".data.");
+      expectCliRefusal(runCli(anchoredRestoreArgs(
+        fixture,
+        dottedRepository.root,
+        dottedRestoreRoot,
+        path.join(dottedRestoreRoot, "candidate"),
+        nextPort++,
+      ), 45_000, dottedRepository.commandPath), "RESTORE_ROOT_REFUSED");
+      expect(treeState(dottedRepository.root)).toBe(dottedBefore);
+    }
+  } finally {
+    fixture.keeper.close();
   }
 });
