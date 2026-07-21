@@ -778,8 +778,14 @@ function validateBaselineMultiplierEvidence(observed, evidenceRefs, context) {
   const ledger = evidenceJson(ledgerEvidence, "UNSUPPORTED_MULTIPLIER_LEDGER");
   const attempts = exactKeys(ledger, [
     "schemaVersion", "issuedContractSha256", "releaseManifestSha256", "rubricSha256", "baselineArmSha256",
-    "baselineArmId", "matchedPairId", "pairedScenarioId", "registeredAttemptIds", "registeredDenominator", "records", "headDigest",
+    "baselineArmId", "matchedPairId", "pairedScenarioId", "identities", "registeredAttemptIds", "registeredDenominator", "records", "headDigest",
   ], "UNSUPPORTED_MULTIPLIER_LEDGER");
+  const baselineIdentities = exactKeys(attempts.identities, ["producer", "reviewer"], "UNSUPPORTED_MULTIPLIER_LEDGER");
+  const baselineProducer = identity(baselineIdentities.producer, "UNSUPPORTED_MULTIPLIER_LEDGER");
+  const baselineReviewer = identity(baselineIdentities.reviewer, "UNSUPPORTED_MULTIPLIER_LEDGER");
+  for (const axis of ["personAlias", "githubAlias", "agentAlias"]) {
+    if (baselineProducer[axis] === baselineReviewer[axis]) reject("UNSUPPORTED_MULTIPLIER_LEDGER");
+  }
   const preregistered = context.issuedContract.baselineAttemptRegistry.get(observed.baselineArmId);
   if (attempts.schemaVersion !== "wedig.phase6.baseline-attempt-ledger.v1" || attempts.baselineArmId !== observed.baselineArmId ||
     attempts.matchedPairId !== observed.matchedPairId || !Array.isArray(attempts.records) || attempts.records.length === 0 ||
@@ -802,13 +808,14 @@ function validateBaselineMultiplierEvidence(observed, evidenceRefs, context) {
     delete digestable.recordDigest;
     if (record.recordDigest !== digestBytes(canonical(digestable))) reject("UNSUPPORTED_MULTIPLIER_LEDGER");
     const handoff = evidenceJson(resolveEvidence(evidenceRefs, record.handoffEvidenceRef, "task", "UNSUPPORTED_MULTIPLIER_LEDGER"), "UNSUPPORTED_MULTIPLIER_LEDGER");
-    const handoffProof = exactKeys(handoff, ["attemptId", "manualHandoffs", "events"], "UNSUPPORTED_MULTIPLIER_LEDGER");
+    const handoffProof = exactKeys(handoff, ["attemptId", "producerPersonAlias", "manualHandoffs", "events"], "UNSUPPORTED_MULTIPLIER_LEDGER");
     const review = evidenceJson(resolveEvidence(evidenceRefs, record.reviewEvidenceRef, "review", "UNSUPPORTED_MULTIPLIER_LEDGER"), "UNSUPPORTED_MULTIPLIER_LEDGER");
     const reviewProof = exactKeys(review, ["attemptId", "independentReviews", "reviewerPersonAliases"], "UNSUPPORTED_MULTIPLIER_LEDGER");
-    if (handoffProof.attemptId !== record.attemptId || handoffProof.manualHandoffs !== record.manualHandoffs ||
+    if (handoffProof.attemptId !== record.attemptId || handoffProof.producerPersonAlias !== baselineProducer.personAlias || handoffProof.manualHandoffs !== record.manualHandoffs ||
       !Array.isArray(handoffProof.events) || handoffProof.events.length !== record.manualHandoffs ||
       reviewProof.attemptId !== record.attemptId || reviewProof.independentReviews !== record.independentReviews ||
       !Array.isArray(reviewProof.reviewerPersonAliases) || reviewProof.reviewerPersonAliases.length !== record.independentReviews ||
+      !reviewProof.reviewerPersonAliases.includes(baselineReviewer.personAlias) || reviewProof.reviewerPersonAliases.includes(baselineProducer.personAlias) ||
       record.manualHandoffs < 1 || record.independentReviews < 1) reject("UNSUPPORTED_MULTIPLIER_LEDGER");
     ids.add(record.attemptId);
     previousDigest = record.recordDigest;
@@ -820,7 +827,7 @@ function validateBaselineMultiplierEvidence(observed, evidenceRefs, context) {
     observed.baselineAttemptDenominator !== attempts.records.length || observed.numerator !== observedMedian) {
     reject("UNSUPPORTED_MULTIPLIER_LEDGER");
   }
-  return { metric, attempts };
+  return { metric, attempts, baselineIdentities };
 }
 
 function validateClaims(value, { attemptDenominator, evidenceRefs, scenario, baselineArms, claimStatus, metrics, terminal, issuedContract, issuedSha256, releaseProof, rubricSha256 }) {
@@ -1163,7 +1170,8 @@ export function validateDossier(value, { scenarioContract, rubricContract, scena
   stringArray(confirmation.limitations, "DOSSIER_LIMITATIONS", { nonempty: true });
 
   const metrics = exactKeys(dossier.metrics, ["elapsedMs", "manualHandoffs", "independentlyReviewedOutputs", "escapedDefects", "recovery", "adversarial"], "DOSSIER_METRIC_KEYS");
-  integer(metrics.elapsedMs, "DOSSIER_ELAPSED", 1);
+  const ledgerElapsedMs = Math.max(...attemptEnds) - Math.min(...attemptStarts);
+  if (integer(metrics.elapsedMs, "DOSSIER_ELAPSED", 1) !== ledgerElapsedMs) reject("DOSSIER_ELAPSED_LEDGER");
   integer(metrics.manualHandoffs, "DOSSIER_HANDOFFS");
   integer(metrics.independentlyReviewedOutputs, "DOSSIER_REVIEWED_OUTPUTS");
   integer(metrics.escapedDefects, "DOSSIER_ESCAPED_DEFECTS");
@@ -1241,7 +1249,15 @@ function validateBaselineOutputPayload(payload, role, context) {
     "baseline-game": ["BASE-GAME-MANUAL", "PAIR-GAME-01"],
     "baseline-unreal": ["BASE-UNREAL-MANUAL", "PAIR-UNREAL-01"],
   }[role];
-  const baseline = exactKeys(payload, ["baselineArmId", "matchedPairId", "metricRef", "evidenceIndex"], "OUTPUT_PAYLOAD_SCHEMA");
+  const baselineCandidate = object(payload, "OUTPUT_PAYLOAD_SCHEMA");
+  if (!Object.hasOwn(baselineCandidate, "identities")) reject("OUTPUT_BASELINE_IDENTITY");
+  const baseline = exactKeys(baselineCandidate, ["baselineArmId", "matchedPairId", "identities", "metricRef", "evidenceIndex"], "OUTPUT_PAYLOAD_SCHEMA");
+  const declaredIdentities = exactKeys(baseline.identities, ["producer", "reviewer"], "OUTPUT_BASELINE_IDENTITY");
+  const declaredProducer = identity(declaredIdentities.producer, "OUTPUT_BASELINE_IDENTITY");
+  const declaredReviewer = identity(declaredIdentities.reviewer, "OUTPUT_BASELINE_IDENTITY");
+  for (const axis of ["personAlias", "githubAlias", "agentAlias"]) {
+    if (declaredProducer[axis] === declaredReviewer[axis]) reject("OUTPUT_BASELINE_IDENTITY");
+  }
   if (baseline.baselineArmId !== expected[0] || baseline.matchedPairId !== expected[1]) reject("OUTPUT_PAYLOAD_SCHEMA");
   string(baseline.metricRef, "OUTPUT_PAYLOAD_SCHEMA");
   if (!Array.isArray(baseline.evidenceIndex) || baseline.evidenceIndex.length < 4) reject("OUTPUT_PAYLOAD_SCHEMA");
@@ -1265,14 +1281,30 @@ function validateBaselineOutputPayload(payload, role, context) {
     baselineEvidenceRef: baseline.metricRef, baselineAttemptDenominator: declaredMetric.attemptDenominator,
     numerator: declaredMetric.value,
   };
-  validateBaselineMultiplierEvidence(observed, evidenceRefs, {
+  const validated = validateBaselineMultiplierEvidence(observed, evidenceRefs, {
     issuedContract: context.issuedContract,
     issuedSha256: context.issuedSha256,
     releaseProof: context.releaseProof,
     rubricSha256: context.rubricSha256,
     scenario: { id: arm.pairedScenarioId },
   });
+  if (!equal(validated.baselineIdentities, declaredIdentities)) reject("OUTPUT_BASELINE_IDENTITY");
   if ([...evidenceRefs.values()].some((entry) => !entry.used)) reject("OUTPUT_PAYLOAD_REFERENCE");
+}
+
+function validateBaselineOutputArtifact(value, expectedRole, context) {
+  try {
+    const source = outputFileDescriptor(value, "OUTPUT_BASELINE_INVALID");
+    const output = exactKeys(JSON.parse(source.bytes.toString("utf8")), [
+      "schemaVersion", "role", "issuedContractSha256", "releaseManifestSha256", "payload",
+    ], "OUTPUT_BASELINE_INVALID");
+    if (output.schemaVersion !== "wedig.phase6.output.v1" ||
+      !["baseline-software", "baseline-game", "baseline-unreal"].includes(output.role) ||
+      (expectedRole && output.role !== expectedRole) || output.issuedContractSha256 !== context.issuedSha256 ||
+      output.releaseManifestSha256 !== context.releaseProof.sha256) reject("OUTPUT_BASELINE_INVALID");
+    validateBaselineOutputPayload(output.payload, output.role, context);
+    return { role: output.role, matchedPairId: output.payload.matchedPairId };
+  } catch { reject("OUTPUT_BASELINE_INVALID"); }
 }
 
 function validateMatchedOutputPayload(payload, context) {
@@ -1280,16 +1312,25 @@ function validateMatchedOutputPayload(payload, context) {
   if (string(report.reportId, "OUTPUT_PAYLOAD_SCHEMA") !== "matched-comparison-v1" || report.pairCount !== 3 ||
     !Array.isArray(report.pairs) || report.pairs.length !== 3) reject("OUTPUT_PAYLOAD_SCHEMA");
   const pairIds = new Set();
+  const baselineRoles = new Set();
+  const expectedRoles = {
+    "PAIR-SOFTWARE-01": "baseline-software",
+    "PAIR-GAME-01": "baseline-game",
+    "PAIR-UNREAL-01": "baseline-unreal",
+  };
   for (const value of report.pairs) {
     const pair = exactKeys(value, ["matchedPairId", "baselineFile", "wedigDossier"], "OUTPUT_PAYLOAD_SCHEMA");
     string(pair.matchedPairId, "OUTPUT_PAYLOAD_SCHEMA");
     if (pairIds.has(pair.matchedPairId)) reject("OUTPUT_PAYLOAD_SCHEMA");
     pairIds.add(pair.matchedPairId);
-    outputFileDescriptor(pair.baselineFile);
+    const baseline = validateBaselineOutputArtifact(pair.baselineFile, expectedRoles[pair.matchedPairId], context);
+    if (!expectedRoles[pair.matchedPairId] || baseline.matchedPairId !== pair.matchedPairId || baselineRoles.has(baseline.role)) reject("OUTPUT_BASELINE_INVALID");
+    baselineRoles.add(baseline.role);
     const dossier = outputDossierDescriptor(pair.wedigDossier, context);
     const arm = context.issuedContract.baselineArms.find((entry) => entry.matchedPairId === pair.matchedPairId);
     if (!arm || dossier.scenarioId !== arm.pairedScenarioId) reject("OUTPUT_REQUIRED_SCENARIO_SET");
   }
+  if (baselineRoles.size !== 3) reject("OUTPUT_BASELINE_INVALID");
 }
 
 function validateFinalOutputPayload(payload, context) {
@@ -1298,13 +1339,16 @@ function validateFinalOutputPayload(payload, context) {
     !Array.isArray(report.dossiers) || report.dossiers.length !== 10 || !Array.isArray(report.baselines) || report.baselines.length !== 3) {
     reject("OUTPUT_PAYLOAD_SCHEMA");
   }
+  const baselines = report.baselines.map((entry) => validateBaselineOutputArtifact(entry, null, context));
+  if (new Set(baselines.map((entry) => entry.role)).size !== 3 || new Set(baselines.map((entry) => entry.matchedPairId)).size !== 3) {
+    reject("OUTPUT_BASELINE_INVALID");
+  }
   const dossiers = report.dossiers.map((entry) => outputDossierDescriptor(entry, context));
   if (new Set(dossiers.map((entry) => entry.scenarioId)).size !== 10) reject("OUTPUT_PAYLOAD_SCHEMA");
   if (!equal(dossiers.map((entry) => entry.scenarioId).sort(), context.issuedContract.scenarios.map((entry) => entry.id).sort())) reject("OUTPUT_REQUIRED_SCENARIO_SET");
-  report.baselines.forEach((entry) => outputFileDescriptor(entry));
 }
 
-function validateJudgeOutputPayload(payload) {
+function validateJudgeOutputPayload(payload, context) {
   const report = exactKeys(payload, ["reportId", "attemptCount", "attempts"], "OUTPUT_PAYLOAD_SCHEMA");
   if (string(report.reportId, "OUTPUT_PAYLOAD_SCHEMA") !== "judge-reproduction-v1" || !Array.isArray(report.attempts) ||
     report.attempts.length < 1 || report.attemptCount !== report.attempts.length) reject("OUTPUT_PAYLOAD_SCHEMA");
@@ -1315,7 +1359,17 @@ function validateJudgeOutputPayload(payload) {
     if (ids.has(attempt.attemptId) || !ATTEMPT_STATES.includes(attempt.status)) reject("OUTPUT_PAYLOAD_SCHEMA");
     ids.add(attempt.attemptId);
     integer(attempt.elapsedMs, "OUTPUT_PAYLOAD_SCHEMA", 1);
-    outputFileDescriptor(attempt.evidenceFile);
+    try {
+      const source = outputFileDescriptor(attempt.evidenceFile, "OUTPUT_JUDGE_ATTEMPT_INVALID");
+      const attemptPath = path.resolve(REPOSITORY_ROOT, attempt.evidenceFile.path);
+      const digestFile = `${attemptPath}.sha256`;
+      const detached = readStableFile(digestFile, "OUTPUT_JUDGE_ATTEMPT_INVALID").toString("utf8");
+      if (!/^[a-f0-9]{64}\r?\n?$/.test(detached) || detached.trim() !== digestBytes(source.bytes)) reject("OUTPUT_JUDGE_ATTEMPT_INVALID");
+      const validated = validateJudgeAttempt(JSON.parse(source.bytes.toString("utf8")), context);
+      if (validated.attemptId !== attempt.attemptId || validated.status !== attempt.status || validated.elapsedMs !== attempt.elapsedMs) {
+        reject("OUTPUT_JUDGE_ATTEMPT_INVALID");
+      }
+    } catch { reject("OUTPUT_JUDGE_ATTEMPT_INVALID"); }
   }
 }
 
@@ -1368,7 +1422,7 @@ function validateOutputPayload(role, payload, context) {
   if (["baseline-software", "baseline-game", "baseline-unreal"].includes(role)) return validateBaselineOutputPayload(payload, role, context);
   if (role === "matched-comparison-report") return validateMatchedOutputPayload(payload, context);
   if (role === "phase6-final-report") return validateFinalOutputPayload(payload, context);
-  if (role === "judge-reproduction-report") return validateJudgeOutputPayload(payload);
+  if (role === "judge-reproduction-report") return validateJudgeOutputPayload(payload, context);
   reject("OUTPUT_PAYLOAD_SCHEMA");
 }
 
