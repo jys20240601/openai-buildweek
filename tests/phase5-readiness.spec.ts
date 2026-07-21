@@ -51,7 +51,7 @@ function exactTaskXml(input: {
 }) {
   const uri = `${input.taskPath}${input.taskName}`;
   const argumentsValue = `-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${input.launcherPath}" -ExpectedPort ${input.port}`;
-  return `<?xml version="1.0" encoding="UTF-16"?>
+  return `<?xml version="1.0" encoding="UTF-8"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><URI>${xml(uri)}</URI><Description>Exact one-shot WeDig production ensure task</Description></RegistrationInfo>
   <Triggers>
@@ -188,7 +188,7 @@ test("task install status remove is exact idempotent and preserves unrelated fix
   for (const contract of [
     "StartWhenAvailable",
     "IgnoreNew",
-    "RestartCount",
+    "RestartOnFailure",
     "Startup",
     "Logon",
     "PT1M",
@@ -283,7 +283,7 @@ test("task install status remove is exact idempotent and preserves unrelated fix
     port: 43128,
   });
   const xmlCommon = [...taskArguments, "-FixtureTaskXmlPath", xmlPath, "-Json"];
-  writeFileSync(xmlPath, exactXml, "utf16le");
+  writeFileSync(xmlPath, exactXml);
   expect(parseJson(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]))).toMatchObject({ exact: true });
   const rejectedXml = [
     exactXml.replace("<BootTrigger><Enabled>true</Enabled>", "<BootTrigger><Enabled>false</Enabled>"),
@@ -294,7 +294,7 @@ test("task install status remove is exact idempotent and preserves unrelated fix
     exactXml.replace(`<URI>${xml(`${taskPath}${taskName}`)}</URI>`, `<URI>${xml(`\\Other-Folder\\${taskName}`)}</URI>`),
   ];
   for (const candidate of rejectedXml) {
-    writeFileSync(xmlPath, candidate, "utf16le");
+    writeFileSync(xmlPath, candidate);
     expect(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]).status).not.toBe(0);
   }
 

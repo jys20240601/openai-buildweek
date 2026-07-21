@@ -4,6 +4,7 @@ param(
   [ValidateSet("Install", "Status", "Remove")]
   [string]$Mode,
   [string]$TaskName = "WeDig Production",
+  [string]$TaskPath = "\",
   [string]$ProjectRoot = (Split-Path $PSScriptRoot -Parent),
   [string]$LauncherPath = (Join-Path $PSScriptRoot "start-wedig-production.ps1"),
   [string]$PowerShellPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe",
@@ -12,6 +13,7 @@ param(
   [string]$PrincipalUser = "$env:USERDOMAIN\$env:USERNAME",
   [PSCredential]$Credential,
   [string]$FixtureStatePath,
+  [string]$FixtureTaskXmlPath,
   [switch]$Json
 )
 
@@ -23,6 +25,17 @@ function Resolve-LiteralPath {
   return [IO.Path]::GetFullPath($Value)
 }
 
+function Normalize-TaskPath {
+  param([string]$Value)
+  $normalized = $Value.Replace("/", "\")
+  if ([string]::IsNullOrWhiteSpace($normalized) -or -not $normalized.StartsWith("\") -or -not $normalized.EndsWith("\") -or $normalized.Contains("..")) {
+    throw "The Scheduled Task path must be an absolute exact folder path."
+  }
+  return $normalized
+}
+
+$TaskPath = Normalize-TaskPath $TaskPath
+if ([string]::IsNullOrWhiteSpace($TaskName) -or $TaskName.Contains("\") -or $TaskName.Contains("/")) { throw "The Scheduled Task name is invalid." }
 $ProjectRoot = Resolve-LiteralPath $ProjectRoot
 $LauncherPath = Resolve-LiteralPath $LauncherPath
 $PowerShellPath = Resolve-LiteralPath $PowerShellPath
@@ -30,11 +43,13 @@ if (-not (Test-Path -LiteralPath $LauncherPath -PathType Leaf)) {
   throw "The WeDig launcher is missing."
 }
 
-if ($FixtureStatePath) {
+if ($FixtureStatePath -and $FixtureTaskXmlPath) { throw "Choose one task fixture source." }
+if ($FixtureStatePath -or $FixtureTaskXmlPath) {
   if ($TaskName -eq "WeDig Production" -or $Port -eq 3108) {
     throw "Fixture task operations require a nonproduction task name and port."
   }
-  $FixtureStatePath = Resolve-LiteralPath $FixtureStatePath
+  if ($FixtureStatePath) { $FixtureStatePath = Resolve-LiteralPath $FixtureStatePath }
+  if ($FixtureTaskXmlPath) { $FixtureTaskXmlPath = Resolve-LiteralPath $FixtureTaskXmlPath }
 }
 if ($Credential) { $PrincipalUser = $Credential.UserName }
 
@@ -42,6 +57,7 @@ function Get-ExpectedDefinition {
   $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$LauncherPath`" -ExpectedPort $Port"
   return [ordered]@{
     taskName = $TaskName
+    taskPath = $TaskPath
     projectRoot = $ProjectRoot
     port = $Port
     actions = @(
@@ -134,96 +150,193 @@ function Write-FixtureState {
   }
 }
 
-function Get-RegisteredDefinition {
-  $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-  if (-not $task) { return $null }
-  $actions = @()
-  foreach ($action in @($task.Actions)) {
-    $class = [string]$action.CimClass.CimClassName
-    if ($class -like "*ExecAction") {
-      try {
-        $actions += [ordered]@{
-          type = "Execute"
-          execute = Resolve-LiteralPath ([string]$action.Execute)
-          arguments = [string]$action.Arguments
-          workingDirectory = Resolve-LiteralPath ([string]$action.WorkingDirectory)
-        }
-      } catch {
-        $actions += [ordered]@{ type = "Unknown"; class = $class }
-      }
-    } else {
-      $actions += [ordered]@{ type = "Unknown"; class = $class }
-    }
-  }
-  $triggers = @()
-  foreach ($trigger in @($task.Triggers)) {
-    $class = [string]$trigger.CimClass.CimClassName
-    if ($class -like "*BootTrigger") {
-      $triggers += [ordered]@{ type = "Startup" }
-    } elseif ($class -like "*LogonTrigger") {
-      $triggers += [ordered]@{ type = "Logon"; userId = [string]$trigger.UserId }
-    } elseif ($class -like "*TimeTrigger" -and $trigger.Repetition) {
-      $triggers += [ordered]@{
-        type = "Repetition"
-        interval = [string]$trigger.Repetition.Interval
-        duration = [string]$trigger.Repetition.Duration
-      }
-    } else {
-      $triggers += [ordered]@{ type = "Unknown"; class = $class }
-    }
-  }
-  $orderedTriggers = @()
-  foreach ($type in @("Startup", "Logon", "Repetition", "Unknown")) {
-    $orderedTriggers += @($triggers | Where-Object { $_.type -eq $type })
-  }
-  return [ordered]@{
-    taskName = $TaskName
-    projectRoot = $ProjectRoot
-    port = $Port
-    actions = $actions
-    principal = [ordered]@{
-      userId = [string]$task.Principal.UserId
-      logonType = [string]$task.Principal.LogonType
-      runLevel = [string]$task.Principal.RunLevel
-    }
-    triggers = $orderedTriggers
-    settings = [ordered]@{
-      startWhenAvailable = [bool]$task.Settings.StartWhenAvailable
-      multipleInstances = [string]$task.Settings.MultipleInstances
-      restartCount = [int]$task.Settings.RestartCount
-      restartInterval = [string]$task.Settings.RestartInterval
-      executionTimeLimit = [string]$task.Settings.ExecutionTimeLimit
-    }
-  }
+function Add-TaskXmlElement {
+  param([xml]$Document, $Parent, [string]$Name, [string]$Value = $null)
+  $element = $Document.CreateElement($Name, "http://schemas.microsoft.com/windows/2004/02/mit/task")
+  if ($null -ne $Value) { $element.InnerText = $Value }
+  [void]$Parent.AppendChild($element)
+  return $element
+}
+
+function New-ExactTaskXml {
+  $document = [xml]::new()
+  $task = $document.CreateElement("Task", "http://schemas.microsoft.com/windows/2004/02/mit/task")
+  $task.SetAttribute("version", "1.4")
+  [void]$document.AppendChild($task)
+  $registration = Add-TaskXmlElement $document $task "RegistrationInfo"
+  [void](Add-TaskXmlElement $document $registration "URI" "$TaskPath$TaskName")
+  [void](Add-TaskXmlElement $document $registration "Description" "Exact one-shot WeDig production ensure task")
+  $triggers = Add-TaskXmlElement $document $task "Triggers"
+  $boot = Add-TaskXmlElement $document $triggers "BootTrigger"
+  [void](Add-TaskXmlElement $document $boot "Enabled" "true")
+  $logon = Add-TaskXmlElement $document $triggers "LogonTrigger"
+  [void](Add-TaskXmlElement $document $logon "Enabled" "true")
+  [void](Add-TaskXmlElement $document $logon "UserId" $PrincipalUser)
+  $time = Add-TaskXmlElement $document $triggers "TimeTrigger"
+  $repetition = Add-TaskXmlElement $document $time "Repetition"
+  [void](Add-TaskXmlElement $document $repetition "Interval" "PT1M")
+  [void](Add-TaskXmlElement $document $repetition "Duration" "P3650D")
+  [void](Add-TaskXmlElement $document $repetition "StopAtDurationEnd" "false")
+  [void](Add-TaskXmlElement $document $time "StartBoundary" ((Get-Date).AddMinutes(1).ToString("yyyy-MM-ddTHH:mm:ss")))
+  [void](Add-TaskXmlElement $document $time "Enabled" "true")
+  $principals = Add-TaskXmlElement $document $task "Principals"
+  $principal = Add-TaskXmlElement $document $principals "Principal"
+  $principal.SetAttribute("id", "Author")
+  [void](Add-TaskXmlElement $document $principal "UserId" $PrincipalUser)
+  [void](Add-TaskXmlElement $document $principal "LogonType" "Password")
+  [void](Add-TaskXmlElement $document $principal "RunLevel" "LeastPrivilege")
+  $settings = Add-TaskXmlElement $document $task "Settings"
+  foreach ($entry in @(
+    @("MultipleInstancesPolicy", "IgnoreNew"), @("DisallowStartIfOnBatteries", "false"), @("StopIfGoingOnBatteries", "false"),
+    @("AllowHardTerminate", "true"), @("StartWhenAvailable", "true"), @("RunOnlyIfNetworkAvailable", "false")
+  )) { [void](Add-TaskXmlElement $document $settings $entry[0] $entry[1]) }
+  $idle = Add-TaskXmlElement $document $settings "IdleSettings"
+  [void](Add-TaskXmlElement $document $idle "StopOnIdleEnd" "true")
+  [void](Add-TaskXmlElement $document $idle "RestartOnIdle" "false")
+  foreach ($entry in @(
+    @("AllowStartOnDemand", "true"), @("Enabled", "true"), @("Hidden", "false"), @("RunOnlyIfIdle", "false"),
+    @("WakeToRun", "false"), @("ExecutionTimeLimit", "PT5M"), @("Priority", "7")
+  )) { [void](Add-TaskXmlElement $document $settings $entry[0] $entry[1]) }
+  $restart = Add-TaskXmlElement $document $settings "RestartOnFailure"
+  [void](Add-TaskXmlElement $document $restart "Interval" "PT1M")
+  [void](Add-TaskXmlElement $document $restart "Count" "3")
+  $actions = Add-TaskXmlElement $document $task "Actions"
+  $actions.SetAttribute("Context", "Author")
+  $execute = Add-TaskXmlElement $document $actions "Exec"
+  [void](Add-TaskXmlElement $document $execute "Command" $PowerShellPath)
+  [void](Add-TaskXmlElement $document $execute "Arguments" "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$LauncherPath`" -ExpectedPort $Port")
+  [void](Add-TaskXmlElement $document $execute "WorkingDirectory" $ProjectRoot)
+  return $document.OuterXml
+}
+
+function Get-ElementChildren {
+  param($Node)
+  return @($Node.ChildNodes | Where-Object { $_.NodeType -eq [Xml.XmlNodeType]::Element })
+}
+
+function Test-ExactChildNames {
+  param($Node, [string[]]$Expected)
+  $actual = @(Get-ElementChildren $Node | ForEach-Object { $_.LocalName } | Sort-Object)
+  $wanted = @($Expected | Sort-Object)
+  return $actual.Count -eq $wanted.Count -and ($actual -join "|") -ceq ($wanted -join "|")
+}
+
+function Get-OnlyChild {
+  param($Node, [string]$Name)
+  $matches = @(Get-ElementChildren $Node | Where-Object { $_.LocalName -ceq $Name })
+  if ($matches.Count -ne 1) { return $null }
+  return $matches[0]
+}
+
+function Test-ExactAttributes {
+  param($Node, [string[]]$Expected)
+  $actual = @($Node.Attributes | Where-Object { $_.Name -cne "xmlns" -and $_.Prefix -cne "xmlns" } | ForEach-Object { $_.Name } | Sort-Object)
+  $wanted = @($Expected | Sort-Object)
+  return $actual.Count -eq $wanted.Count -and ($actual -join "|") -ceq ($wanted -join "|")
+}
+
+function Test-ChildText {
+  param($Node, [string]$Name, [string]$Expected)
+  $child = Get-OnlyChild $Node $Name
+  return $null -ne $child -and [string]$child.InnerText -ceq $Expected -and (Test-ExactAttributes $child @()) -and (Get-ElementChildren $child).Count -eq 0
+}
+
+function Test-ExactTaskXml {
+  param([string]$XmlText)
+  if ([string]::IsNullOrWhiteSpace($XmlText)) { return $false }
+  try {
+    $document = [xml]$XmlText
+    $task = $document.DocumentElement
+    $namespace = "http://schemas.microsoft.com/windows/2004/02/mit/task"
+    if (-not $task -or $task.LocalName -cne "Task" -or $task.NamespaceURI -cne $namespace -or
+        -not (Test-ExactAttributes $task @("version")) -or [string]$task.GetAttribute("version") -cne "1.4" -or
+        -not (Test-ExactChildNames $task @("RegistrationInfo", "Triggers", "Principals", "Settings", "Actions"))) { return $false }
+    foreach ($element in @($document.SelectNodes("//*"))) { if ($element.NamespaceURI -cne $namespace) { return $false } }
+
+    $registration = Get-OnlyChild $task "RegistrationInfo"
+    if (-not (Test-ExactAttributes $registration @()) -or -not (Test-ExactChildNames $registration @("URI", "Description")) -or
+        -not (Test-ChildText $registration "URI" "$TaskPath$TaskName") -or
+        -not (Test-ChildText $registration "Description" "Exact one-shot WeDig production ensure task")) { return $false }
+
+    $triggers = Get-OnlyChild $task "Triggers"
+    if (-not (Test-ExactAttributes $triggers @()) -or -not (Test-ExactChildNames $triggers @("BootTrigger", "LogonTrigger", "TimeTrigger"))) { return $false }
+    $boot = Get-OnlyChild $triggers "BootTrigger"
+    $logon = Get-OnlyChild $triggers "LogonTrigger"
+    $time = Get-OnlyChild $triggers "TimeTrigger"
+    if (-not (Test-ExactAttributes $boot @()) -or -not (Test-ExactChildNames $boot @("Enabled")) -or -not (Test-ChildText $boot "Enabled" "true") -or
+        -not (Test-ExactAttributes $logon @()) -or -not (Test-ExactChildNames $logon @("Enabled", "UserId")) -or
+        -not (Test-ChildText $logon "Enabled" "true") -or -not (Test-ChildText $logon "UserId" $PrincipalUser) -or
+        -not (Test-ExactAttributes $time @()) -or -not (Test-ExactChildNames $time @("Repetition", "StartBoundary", "Enabled")) -or
+        -not (Test-ChildText $time "Enabled" "true")) { return $false }
+    $boundary = Get-OnlyChild $time "StartBoundary"
+    $parsedBoundary = [DateTime]::MinValue
+    if (-not $boundary -or -not (Test-ExactAttributes $boundary @()) -or (Get-ElementChildren $boundary).Count -ne 0 -or
+        [string]$boundary.InnerText -notmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$' -or
+        -not [DateTime]::TryParse([string]$boundary.InnerText, [ref]$parsedBoundary)) { return $false }
+    $repetition = Get-OnlyChild $time "Repetition"
+    if (-not (Test-ExactAttributes $repetition @()) -or -not (Test-ExactChildNames $repetition @("Interval", "Duration", "StopAtDurationEnd")) -or
+        -not (Test-ChildText $repetition "Interval" "PT1M") -or -not (Test-ChildText $repetition "Duration" "P3650D") -or
+        -not (Test-ChildText $repetition "StopAtDurationEnd" "false")) { return $false }
+
+    $principals = Get-OnlyChild $task "Principals"
+    if (-not (Test-ExactAttributes $principals @()) -or -not (Test-ExactChildNames $principals @("Principal"))) { return $false }
+    $principal = Get-OnlyChild $principals "Principal"
+    if (-not (Test-ExactAttributes $principal @("id")) -or [string]$principal.GetAttribute("id") -cne "Author" -or
+        -not (Test-ExactChildNames $principal @("UserId", "LogonType", "RunLevel")) -or
+        -not (Test-ChildText $principal "UserId" $PrincipalUser) -or -not (Test-ChildText $principal "LogonType" "Password") -or
+        -not (Test-ChildText $principal "RunLevel" "LeastPrivilege")) { return $false }
+
+    $settings = Get-OnlyChild $task "Settings"
+    $settingNames = @("MultipleInstancesPolicy", "DisallowStartIfOnBatteries", "StopIfGoingOnBatteries", "AllowHardTerminate", "StartWhenAvailable", "RunOnlyIfNetworkAvailable", "IdleSettings", "AllowStartOnDemand", "Enabled", "Hidden", "RunOnlyIfIdle", "WakeToRun", "ExecutionTimeLimit", "Priority", "RestartOnFailure")
+    if (-not (Test-ExactAttributes $settings @()) -or -not (Test-ExactChildNames $settings $settingNames)) { return $false }
+    $expectedSettings = [ordered]@{ MultipleInstancesPolicy = "IgnoreNew"; DisallowStartIfOnBatteries = "false"; StopIfGoingOnBatteries = "false"; AllowHardTerminate = "true"; StartWhenAvailable = "true"; RunOnlyIfNetworkAvailable = "false"; AllowStartOnDemand = "true"; Enabled = "true"; Hidden = "false"; RunOnlyIfIdle = "false"; WakeToRun = "false"; ExecutionTimeLimit = "PT5M"; Priority = "7" }
+    foreach ($name in $expectedSettings.Keys) { if (-not (Test-ChildText $settings $name $expectedSettings[$name])) { return $false } }
+    $idle = Get-OnlyChild $settings "IdleSettings"
+    $restart = Get-OnlyChild $settings "RestartOnFailure"
+    if (-not (Test-ExactAttributes $idle @()) -or -not (Test-ExactChildNames $idle @("StopOnIdleEnd", "RestartOnIdle")) -or
+        -not (Test-ChildText $idle "StopOnIdleEnd" "true") -or -not (Test-ChildText $idle "RestartOnIdle" "false") -or
+        -not (Test-ExactAttributes $restart @()) -or -not (Test-ExactChildNames $restart @("Interval", "Count")) -or
+        -not (Test-ChildText $restart "Interval" "PT1M") -or -not (Test-ChildText $restart "Count" "3")) { return $false }
+
+    $actions = Get-OnlyChild $task "Actions"
+    if (-not (Test-ExactAttributes $actions @("Context")) -or [string]$actions.GetAttribute("Context") -cne "Author" -or
+        -not (Test-ExactChildNames $actions @("Exec"))) { return $false }
+    $execute = Get-OnlyChild $actions "Exec"
+    if (-not (Test-ExactAttributes $execute @()) -or -not (Test-ExactChildNames $execute @("Command", "Arguments", "WorkingDirectory")) -or
+        -not (Test-ChildText $execute "Command" $PowerShellPath) -or
+        -not (Test-ChildText $execute "Arguments" "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$LauncherPath`" -ExpectedPort $Port") -or
+        -not (Test-ChildText $execute "WorkingDirectory" $ProjectRoot)) { return $false }
+    return $true
+  } catch { return $false }
+}
+
+function Get-RegisteredTaskXml {
+  $tasks = @(Get-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction SilentlyContinue)
+  if ($tasks.Count -ne 1) { return $null }
+  try { return [string](Export-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction Stop) } catch { return $null }
 }
 
 function Register-ExactTask {
   if (-not $Credential) {
     throw "Install requires -Credential (Get-Credential) so Windows stores noninteractive task authority."
   }
-  $action = New-ScheduledTaskAction -Execute $PowerShellPath `
-    -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$LauncherPath`" -ExpectedPort $Port" `
-    -WorkingDirectory $ProjectRoot
-  $startup = New-ScheduledTaskTrigger -AtStartup
-  $logon = New-ScheduledTaskTrigger -AtLogOn -User $PrincipalUser
-  $repetition = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
-    -RepetitionInterval (New-TimeSpan -Minutes 1) `
-    -RepetitionDuration (New-TimeSpan -Days 3650)
-  $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `
-    -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
-    -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
-  $principal = New-ScheduledTaskPrincipal -UserId $PrincipalUser -LogonType Password -RunLevel Limited
-  $definition = New-ScheduledTask -Action $action -Trigger @($startup, $logon, $repetition) `
-    -Settings $settings -Principal $principal -Description "Exact one-shot WeDig production ensure task"
   $secret = $Credential.GetNetworkCredential().Password
   try {
-    Register-ScheduledTask -TaskName $TaskName -InputObject $definition -User $PrincipalUser -Password $secret -Force | Out-Null
+    Register-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Xml (New-ExactTaskXml) -User $PrincipalUser -Password $secret -Force | Out-Null
   } finally {
     $secret = $null
   }
 }
 
 $expected = Get-ExpectedDefinition
+if ($FixtureTaskXmlPath) {
+  if ($Mode -ne "Status") { throw "The XML task fixture supports Status only." }
+  $fixtureXml = if (Test-Path -LiteralPath $FixtureTaskXmlPath -PathType Leaf) { [IO.File]::ReadAllText($FixtureTaskXmlPath) } else { $null }
+  $exact = Test-ExactTaskXml $fixtureXml
+  Write-Result $exact $false
+  if (-not $exact) { exit 2 }
+  exit 0
+}
 if ($FixtureStatePath) {
   $state = Read-FixtureState
   $actual = $state.tasks[$TaskName]
@@ -250,24 +363,24 @@ if ($FixtureStatePath) {
 }
 
 if ($Mode -eq "Status") {
-  $exact = Test-ExactDefinition (Get-RegisteredDefinition)
+  $exact = Test-ExactTaskXml (Get-RegisteredTaskXml)
   Write-Result $exact $false
   if (-not $exact) { exit 2 }
   exit 0
 }
 if ($Mode -eq "Remove") {
-  $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-  if ($existing) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
+  $existing = Get-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction SilentlyContinue
+  if ($existing) { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Confirm:$false }
   Write-Result $true ([bool]$existing)
   exit 0
 }
 
-$current = Get-RegisteredDefinition
-if (Test-ExactDefinition $current) {
+$current = Get-RegisteredTaskXml
+if (Test-ExactTaskXml $current) {
   Write-Result $true $false
   exit 0
 }
 Register-ExactTask
-$exact = Test-ExactDefinition (Get-RegisteredDefinition)
+$exact = Test-ExactTaskXml (Get-RegisteredTaskXml)
 Write-Result $exact $true
 if (-not $exact) { exit 2 }
