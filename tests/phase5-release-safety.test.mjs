@@ -484,7 +484,9 @@ test("phase5 core gate always includes release safety contracts", () => {
   assert.match(scripts["test:phase5-core"] ?? "", /tests\/phase5-release-safety\.test\.mjs/);
   const workflow = readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
   assert.doesNotMatch(workflow, /artifactExpiresAt\s*=/, "raw CI receipt must not self-assert GitHub retention expiry");
+  assert.match(workflow, /nodeExecutableSha256/, "raw Windows CI receipt must bind the setup-node executable bytes");
   const controllerSource = readFileSync(controllerPath, "utf8");
+  assert.match(controllerSource, /ciReceiptSha256/, "canonical ingest must retain a receipt binding for later authentication");
   assert.match(controllerSource, /actions\/artifacts\/.*\/zip/, "controller must download the verified artifact ID via the artifact API");
   assert.doesNotMatch(controllerSource, /\["run",\s*"download"/, "controller must not reselect a same-name artifact at download time");
 });
@@ -521,6 +523,15 @@ test("authenticated CI ingest downloads one exact nonexpired Windows artifact in
     "--run-attempt", String(wrongNode.runAttempt),
   ], ghEnvironment(ghScript, wrongNode, expiresAt));
   assert.notEqual(rejected.status, 0, "non-exact Node evidence passed");
+});
+
+test("self-authored canonical-shape CI evidence cannot become a release evidence commit", () => {
+  const cwd = initializeRepository(), prepared = prepare(cwd);
+  writeJson(path.join(cwd, ciRelative), sanitizedCiEvidence(prepared.sourceCommit));
+  git(cwd, "add", "-f", manifestRelative, `${manifestRelative}.sha256`, ciRelative);
+  git(cwd, "commit", "-m", "self-authored candidate evidence");
+  const forged = controller(cwd, "record-evidence-commit", ["--evidence-commit", git(cwd, "rev-parse", "HEAD")]);
+  assert.notEqual(forged.status, 0, "locally forged valid-shape CI evidence passed without authenticated API ingest");
 });
 
 test("evidenceCommit rejects every descendant source path outside the exact evidence allowlist", () => {
