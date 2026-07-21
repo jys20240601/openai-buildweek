@@ -26,7 +26,7 @@ key-files:
   modified: []
 key-decisions:
   - "The advertised envelope is exactly classroom-v1; command-line numeric overrides are rejected before side effects."
-  - "Every claimable attempt requires exactly 474 requests, all ten exact workload fields, and 208 distinct accepted receipts."
+  - "Every claimable attempt requires exactly 475 requests, all eleven exact workload fields, 208 distinct canonical effects, and a 1/1 identical-command retry proof."
   - "Attempt status is recomputed from complete redacted evidence instead of trusting a caller-provided passing label."
 patterns-established:
   - "Isolated candidate: reject port 3108, wedig.dev, live .data paths, workspace-root outputs, and extra target fields."
@@ -39,6 +39,9 @@ coverage:
     verification:
       - kind: integration
         ref: "tests/phase5-classroom-load.spec.ts#classroom-v1 locks the exact finite operation totals and release thresholds"
+        status: pass
+      - kind: integration
+        ref: "tests/phase5-classroom-load.spec.ts#SSE handshake and candidate build have bounded owned-only timeout cleanup"
         status: pass
       - kind: security
         ref: "tests/phase5-classroom-load.spec.ts#classroom-v1 refuses production origin port paths and release-profile CLI overrides before mutation"
@@ -54,6 +57,9 @@ coverage:
       - kind: integration
         ref: "tests/phase5-classroom-load.spec.ts#classroom-v1 real isolated HTTP SSE protocol continuity checksum and receipt uniqueness pass twice"
         status: pass
+      - kind: integration
+        ref: "tests/phase5-classroom-load.spec.ts#receipt evidence records canonical effect cardinality and deterministic identical-command replay"
+        status: pass
     human_judgment: false
   - id: D3
     description: "JSON and Markdown retain the two-run denominator, deterministic p50/p95/max, every failure, integrity outcomes, units, and privacy canaries."
@@ -65,35 +71,40 @@ coverage:
       - kind: integration
         ref: "tests/phase5-classroom-load.spec.ts#claimability requires the exact complete latency sample denominator for every measured class"
         status: pass
+      - kind: integration
+        ref: "tests/phase5-classroom-load.spec.ts#per-attempt JSON and Markdown preserve exact safe artifact SHA-256 evidence"
+        status: pass
       - kind: security
         ref: "tests/phase5-classroom-load.spec.ts#Markdown evidence reports the measured envelope units thresholds and every redacted failure without averages"
         status: pass
     human_judgment: false
-duration: 92min
+duration: 119min
 completed: 2026-07-22
 status: complete
 ---
 
 # Phase 5 Plan 05: Classroom Load Evidence Summary
 
-**The locked classroom-v1 envelope now passes twice on isolated state with exact operations, continuous SSE history, unique receipts, byte-identical artifacts, and publishable tail-latency evidence.**
+**The locked classroom-v1 envelope now passes twice on isolated state with bounded execution, exact operations, continuous SSE history, canonical idempotent effects, inspectable SHA-256 values, and publishable tail-latency evidence.**
 
 ## Performance
 
-- **Duration:** 92 min
+- **Duration:** 119 min
 - **Started:** 2026-07-21T23:02:46+09:00
-- **Completed:** 2026-07-22T00:35:00+09:00
-- **Tasks:** 3 implementation tasks + 6 audit remediations
+- **Completed:** 2026-07-22T01:02:00+09:00
+- **Tasks:** 3 implementation tasks + 9 audit remediations
 - **Files created/modified:** 3
 
 ## Accomplishments
 
 - Locked 12 members, 12 SSE readers, 2 protocol connector sessions, 120 messages, 200 authenticated snapshots, 48 tasks, 12 64-KiB artifacts, bounded presence, health, public-page, and two-attempt counts.
 - Exercised the real Next.js route, SQLite, durable SSE, MCP JSON-RPC, command-receipt, artifact-write, and authenticated artifact-download paths on unique loopback ports and disposable roots.
-- Recorded 948/948 successful HTTP operations across the final two attempts, 416/416 unique accepted receipts, 24/24 byte-and-SHA-256 artifact matches, and zero gaps, timeouts, unexpected 5xx responses, or failed operations.
+- Recorded 950/950 successful HTTP operations across the final two attempts, 416/416 unique canonical effects, 2/2 identical-command replays with the same receipts/effects and zero duplicates, 24/24 byte-and-SHA-256 artifact matches, and zero gaps, timeouts, unexpected 5xx responses, or failed operations.
 - Emitted exact-key JSON and Markdown with p50/p95/max, sample counts, explicit UTF-8/code-point/raw-byte/monotonic-time units, fixed thresholds, both attempt outcomes, and every redacted failure.
-- Made claimability exact and fact-derived: each attempt must carry the complete classroom-v1 profile, all ten workload fields, exactly 474/474 operations, exactly 208 distinct receipts, explicit zero failure counters, and every other integrity/latency gate.
-- Required exact latency denominators for every claimable attempt: 20 health, 200 snapshot, 192 mutation, and 5 public-page samples; omitted, failed, extra, or unknown samples fail closed.
+- Made claimability exact and fact-derived: each attempt must carry the complete classroom-v1 profile, all eleven workload fields, exactly 475/475 operations, exactly 208 distinct receipt IDs and canonical effect IDs, a 1/1 replay proof, explicit zero failure counters, and every other integrity/latency gate.
+- Required exact latency denominators for every claimable attempt: 20 health, 200 snapshot, 193 mutation, and 5 public-page samples; omitted, failed, extra, or unknown samples fail closed.
+- Bounded SSE handshakes at 10 seconds and candidate builds at 5 minutes; timeout termination targets only the child owned by the runner and outer cleanup remains authoritative.
+- Published all 12 expected, metadata, and downloaded SHA-256 values per attempt in fixed-key JSON and a 24-row Markdown table without file paths, bodies, credentials, or private content.
 - Canonicalized the complete output/build/dist/database/artifact/report layout and rejected junction/reparse aliases before the first filesystem or child-process mutation, including adversarial aliases to protected `.data` and a controlled external target.
 - Put the first write inside the guarded lifecycle and made child, attempt, build, dist, and metadata cleanup independent and best-effort while preserving and separately reporting the original failure.
 
@@ -113,6 +124,9 @@ Audit remediations were also committed atomically:
 4. **R2-F01: Require the exact latency sample denominator for every measured class** - `0d4d4d8` (fix)
 5. **R2-F02: Canonicalize the complete layout before the first mutation** - `bbdce87` (fix)
 6. **R2-F03: Preserve primary failures through independent best-effort cleanup** - `9edd33e` (fix)
+7. **R3-F01: Bound SSE handshakes and owned candidate builds** - `e7a3ca3` (fix)
+8. **R3-F02: Publish exact safe artifact SHA-256 evidence** - `0f584f9` (fix)
+9. **R3-F03: Prove identical-command replay and canonical effect cardinality** - `b7f9a1b` (fix)
 
 ## Files Created/Modified
 
@@ -170,9 +184,9 @@ Audit remediations were also committed atomically:
 **5. [Audit F-01 - Critical] Rejected incomplete and non-exact attempt evidence**
 - **Found during:** Pre-merge audit
 - **Issue:** A synthetic 441-operation attempt with no profile or workload fields could still be counted as passed, and receipt evidence only checked self-consistency rather than the exact expected count.
-- **Fix:** Required exact attempt/profile/workload/total/size/latency/integrity/failure schemas, exactly 474 operations, exactly 208 nonempty unique receipt IDs, matching receipt counts, and explicit zero 5xx/timeouts. Every malformed or omitted fact now adds a fixed gate failure.
+- **Fix:** Required exact attempt/profile/workload/total/size/latency/integrity/failure schemas, the complete operation denominator, exactly 208 nonempty unique receipt IDs, matching receipt counts, and explicit zero 5xx/timeouts. Every malformed or omitted fact now adds a fixed gate failure.
 - **Files modified:** `scripts/phase5-load.mjs`, `tests/phase5-classroom-load.spec.ts`
-- **Verification:** Exhaustive mutations cover every profile field, every workload field and counter, every total counter, extras, empty/duplicate receipts, and omitted/unknown failure fields; a complete 948/948 control remains claimable.
+- **Verification:** Exhaustive mutations cover every profile field, every workload field and counter, every total counter, extras, empty/duplicate receipts and effects, and omitted/unknown failure fields; a complete 950/950 control remains claimable.
 - **Committed in:** `e3f238b`
 
 **6. [Audit F-02 - Critical] Closed junction/reparse containment aliases**
@@ -194,9 +208,9 @@ Audit remediations were also committed atomically:
 **8. [Re-audit R2-F01 - Critical] Required exact latency samples rather than merely nonempty arrays**
 - **Found during:** Second pre-merge audit
 - **Issue:** Claimability accepted undersampled latency arrays and therefore could publish percentiles from fewer observations than the locked workload promised.
-- **Fix:** Derived exact per-attempt denominators from classroom-v1—health 20, snapshot 200, mutation 192, public page 5—and rejected missing, extra, failed/non-positive, and unknown samples or classes.
+- **Fix:** Derived exact per-attempt denominators from classroom-v1—health 20, snapshot 200, mutation 193 including the retry, public page 5—and rejected missing, extra, failed/non-positive, and unknown samples or classes.
 - **Files modified:** `scripts/phase5-load.mjs`, `tests/phase5-classroom-load.spec.ts`
-- **Verification:** Seventeen negative variants cover omission, one missing, one extra, invalid samples, and unknown classes; aggregate counts are exactly 40/400/384/10 across two passing attempts.
+- **Verification:** Seventeen negative variants cover omission, one missing, one extra, invalid samples, and unknown classes; aggregate counts are exactly 40/400/386/10 across two passing attempts.
 - **Committed in:** `0d4d4d8`
 
 **9. [Re-audit R2-F02 - Critical] Moved complete canonical layout validation before every mutation**
@@ -215,9 +229,33 @@ Audit remediations were also committed atomically:
 - **Verification:** An actual blocked report mkdir still attempts and removes both attempt roots, build, and dist; an injected attempt-1 removal failure retains the original post-start failure while attempt-2, build, dist, and the owned server are cleaned.
 - **Committed in:** `9edd33e`
 
+**11. [Independent audit R3-F01 - Critical] Bounded SSE handshakes and candidate builds**
+- **Found during:** Independent final audit
+- **Issue:** The SSE opening fetch used an indefinitely live abort controller, and the candidate `next build` child had no execution deadline.
+- **Fix:** Raced SSE response headers against a 10-second abort deadline and candidate builds against a 5-minute deadline; only the child registered in the runner-owned set is terminated, with the outer lifecycle retaining its independent cleanup sweep.
+- **Files modified:** `scripts/phase5-load.mjs`, `tests/phase5-classroom-load.spec.ts`
+- **Verification:** A hanging fake handshake aborts promptly, a hanging owned Node child is terminated and removed from the ownership set, and an unowned sibling process remains alive until the test explicitly removes it.
+- **Committed in:** `e7a3ca3`
+
+**12. [Independent audit R3-F02 - Critical] Preserved exact public SHA-256 evidence**
+- **Found during:** Independent final audit
+- **Issue:** Per-attempt evidence retained only artifact match counts, so reviewers could not inspect the exact expected, stored-metadata, and downloaded-byte digests.
+- **Fix:** Added 12 fixed-shape checksum records per attempt, validated lowercase 64-hex digests and exact equality, preserved them in JSON, and rendered all 24 attempt/artifact rows in Markdown without paths, names, bodies, credentials, or private content.
+- **Files modified:** `scripts/phase5-load.mjs`, `tests/phase5-classroom-load.spec.ts`
+- **Verification:** Exact values survive JSON/Markdown normalization; omitted, truncated, malformed, and mismatched digest evidence fails claimability; the real run publishes 24/24 matched rows.
+- **Committed in:** `0f584f9`
+
+**13. [Independent audit R3-F03 - Critical] Proved identical-command idempotency and canonical effect cardinality**
+- **Found during:** Independent final audit
+- **Issue:** Distinct receipt IDs alone did not demonstrate server replay semantics or prove that one repeated command created no duplicate accepted effect.
+- **Fix:** Added one measured identical-message retry per attempt, required HTTP replay status, `replayed: true`, the same receipt ID, the same message ID, exactly one canonical snapshot effect, and zero retry duplicates. Canonical effect IDs are counted independently from receipt IDs at 208/208.
+- **Files modified:** `scripts/phase5-load.mjs`, `tests/phase5-classroom-load.spec.ts`
+- **Verification:** Both real attempts record 1/1 retries, 208/208 canonical effects, zero canonical/retry duplicates, and exact numerator/denominator evidence; negative mutations of every proof field fail closed.
+- **Committed in:** `b7f9a1b`
+
 ---
 
-**Total deviations:** 10 auto-fixed (2 bugs, 1 blocking workspace-integrity fix, 1 missing critical report guard, 3 first-audit findings, 3 second-audit findings)
+**Total deviations:** 13 auto-fixed (2 bugs, 1 blocking workspace-integrity fix, 1 missing critical report guard, and 9 audit findings across three passes)
 **Impact on plan:** All fixes preserve the exact planned envelope and strengthen isolation, metric correctness, and evidence honesty. No larger capacity claim or production mutation was added.
 
 ## Issues Encountered
@@ -227,6 +265,7 @@ Audit remediations were also committed atomically:
 - The shared test environment briefly reported that Playwright's configured port 3107 was already in use while reusing the available managed test server. Both full commands exited zero; the load candidates themselves used fresh dynamic loopback ports and never contacted port 3108 or the public origin.
 - The pre-merge audit found that factual gates were not yet schema-complete, lexical containment did not defeat junction aliases, and success-path cleanup was too narrow. All three findings received failing adversarial tests before their fixes and separate traceable commits.
 - The second audit found undersampled latency evidence, a preflight ordering gap at the generated run root, and cleanup error masking. Each received a failing regression first, an atomic fix commit carrying its R2 finding ID, and a fresh full-suite verification.
+- The independent final audit found two unbounded waits, count-only SHA evidence, and receipt-only uniqueness evidence. All three received RED-first behavioral/report contracts, atomic R3 commits, and a new isolated two-attempt report; the unrelated sibling worktree server already using port 3107 was observed and left untouched.
 
 ## User Setup Required
 
@@ -242,18 +281,18 @@ None. The runner creates and removes only its isolated build/database/artifact r
 
 - RED contract: 8 discovered, 7 passed, 1 intended `PHASE5_RED_LOAD_EXPECTED` failure, 0 skipped.
 - Targeted plan gate: `npx playwright test tests/phase5-classroom-load.spec.ts --grep "classroom-v1|continuity|checksum"` - 4 passed.
-- Full twice-remediated gate: `npx playwright test tests/phase5-classroom-load.spec.ts` - 15 passed using one serialized worker in 1.1 minutes.
+- Full final gate: `$env:PLAYWRIGHT_BASE_URL='http://127.0.0.1:1'; node node_modules/@playwright/test/cli.js test tests/phase5-classroom-load.spec.ts --reporter=line` - 18 passed using one serialized worker in 59.5 seconds. The dummy base URL disables the unrelated managed server; this specification exercises only runner-owned dynamic loopback candidates.
 - Static gate: `npm run typecheck` - passed.
-- Latest report inspection: attempt denominator 2, passed attempts 2, failed attempts 0, claimable true, 948/948 operations, 208/208 unique receipts in each attempt, per-attempt latency samples exactly 20/200/192/5, aggregate samples exactly 40/400/384/10, JSON and Markdown both present, and privacy canaries absent.
+- Latest report inspection: attempt denominator 2, passed attempts 2, failed attempts 0, claimable true, 950/950 operations, 208/208 unique receipts and 208/208 canonical effects in each attempt, 1/1 identical-command retries with zero duplicate effects, per-attempt latency samples exactly 20/200/193/5, aggregate samples exactly 40/400/386/10, 24/24 exact SHA rows, JSON and Markdown both present, and privacy canaries absent.
 - Preflight/cleanup inspection: the controlled junction target stayed empty, the blocked-mkdir case attempted all four root cleanups, the injected removal failure did not skip later roots, the retained normal run root contains only `reports`, and zero active load-runner or candidate-server children remain.
 
 ## Self-Check: PASSED
 
 - Created paths verified: `scripts/phase5-load.mjs`, `tests/phase5-classroom-load.spec.ts`, and `.planning/phases/05-durable-deployment-onboarding-and-release-freeze/05-05-SUMMARY.md`.
-- Task commits verified: `f662bca`, `4ebf446`, and `c1a4ee3`; remediation commits verified: `e3f238b`, `503bbf4`, `85e3847`, `0d4d4d8`, `bbdce87`, and `9edd33e`.
+- Task commits verified: `f662bca`, `4ebf446`, and `c1a4ee3`; remediation commits verified: `e3f238b`, `503bbf4`, `85e3847`, `0d4d4d8`, `bbdce87`, `9edd33e`, `e7a3ca3`, `0f584f9`, and `b7f9a1b`.
 - Branch verified: `worktree-agent-phase5-05` in `C:/Workspace/02. Projects/01. openai-buildweek-worktrees/phase5-05`.
 - Base ancestry verified: `d89013c183becd31d93c5546fbefddb5fa30cb96` is the unchanged plan base.
-- No production request, port 3108 process, live database/artifact content, account secret, room capability, or resident process was used or mutated; both reparse adversarial tests resolved filesystem metadata only and left their controlled/protected mutation targets untouched.
+- No production request, port 3108 process, live database/artifact content, account secret, room capability, or resident process was used or mutated; both reparse adversarial tests resolved filesystem metadata only and left their controlled/protected mutation targets untouched, and the unrelated 3107 sibling-worktree server was not terminated or changed.
 - The negative self-check marker is absent.
 
 ---
