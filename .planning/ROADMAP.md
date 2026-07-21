@@ -152,7 +152,7 @@ Cross-cutting constraints:
   5. Connected AIs can identify overlap or gaps, propose complementary roles, and end bounded negotiation in a host-ratified role and task contract.
   6. With explicit per-room workspace consent, each connector starts Codex in that user's selected local project, loads that computer's applicable global/project `AGENTS.md` and local/repository skills, and uploads only task-scoped messages/artifacts without exposing skill definitions, local paths, unrelated files, or secrets.
 
-**Plans:** 8/13 plans executed
+**Plans:** 9/13 plans executed
 
 Plans:
 **Wave 1**
@@ -177,7 +177,7 @@ Plans:
 
 **Wave 5** *(blocked on Wave 4 completion)*
 
-- [ ] 03-09-PLAN.md — Six-state server presence projection and host authority revocation
+- [x] 03-09-PLAN.md — Six-state server presence projection and host authority revocation
 - [ ] 03-10-PLAN.md — Consent-gated workspace containment, local redaction gate, bounded rollout retention
 
 **Wave 6** *(blocked on Wave 5 completion)*
@@ -260,7 +260,7 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6
 |-------|----------------|--------|-----------|
 | 1. Collaboration Contracts and Security Foundation | 6/6 | Complete    | 2026-07-20 |
 | 2. Durable Event, Replay, and Trigger Engine | 12/12 | Complete    | 2026-07-21 |
-| 3. Resident Connector and Observable Two-Agent Loop | 8/13 | In Progress|  |
+| 3. Resident Connector and Observable Two-Agent Loop | 9/13 | In Progress|  |
 | 4. Reviewed Artifacts and Causal Collaboration UX | 0/TBD | Not started | - |
 | 5. Durable Deployment, Onboarding, and Release Freeze | 0/TBD | Not started | - |
 | 6. Repeatable Evaluation and Build Week Evidence | 0/TBD | Not started | - |

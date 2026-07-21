@@ -5,15 +5,15 @@ milestone_name: milestone
 current_phase: 03
 current_phase_name: Resident Connector and Observable Two-Agent Loop
 status: executing
-stopped_at: Completed 03-08; starting 03-09 authoritative presence and revocation
-last_updated: "2026-07-21T03:32:40.916Z"
+stopped_at: Completed 03-09; starting 03-10 consent-bound workspace execution
+last_updated: "2026-07-21T03:50:59.256Z"
 last_activity: 2026-07-21
-last_activity_desc: Plan 03-08 completed; Plan 03-09 authoritative presence and revocation started
+last_activity_desc: Plan 03-09 completed; Plan 03-10 consent-bound workspace execution started
 progress:
   total_phases: 3
   completed_phases: 2
   total_plans: 31
-  completed_plans: 26
+  completed_plans: 27
 ---
 
 # Project State
@@ -28,11 +28,11 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 ## Current Position
 
 Phase: 03 (Resident Connector and Observable Two-Agent Loop) — EXECUTING
-Plan: 9 of 13
-Status: Executing Plan 03-09
-Last activity: 2026-07-21 — Plan 03-08 completed; Plan 03-09 authoritative presence and revocation started
+Plan: 10 of 13
+Status: Executing Plan 03-10
+Last activity: 2026-07-21 — Plan 03-09 completed; Plan 03-10 consent-bound workspace execution started
 
-Progress: [████████░░] 84%
+Progress: [█████████░] 87%
 
 ## Performance Metrics
 
@@ -82,6 +82,7 @@ Progress: [████████░░] 84%
 | Phase 03 P07 | 11min | 3 tasks | 6 files |
 | Phase 03 P06 | 26min | 3 tasks | 9 files |
 | Phase 03 P08 | 12min | 3 tasks | 5 files |
+| Phase 03 P09 | 17min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -131,6 +132,7 @@ Recent decisions affecting current work:
 - [Phase 03]: Resume only a server-recorded explicit Codex thread id — Local last-session discovery is ambiguous when independent connectors share a host.
 - [Phase 03]: Refuse unsafe lifecycle speech before any durable write — Local paths, environment references, credentials, API keys, and tool logs must leave no message, event, or receipt.
 - [Phase 03]: Link lifecycle speech to the owning active run — Readers get causal attribution while retired or cross-member authority cannot speak for another execution.
+- [Phase 03]: Presence uses a fixed order: disconnected, actively leased working, server-stale, failed terminal, completed terminal, then waiting. — This keeps client clocks and transient presence claims outside the participant-visible state while preserving real leased work as the only source of working.
 
 ### Pending Todos
 
@@ -153,6 +155,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-21T03:32:40.907Z
-Stopped at: Completed 03-08; starting 03-09 authoritative presence and revocation
+Last session: 2026-07-21T03:50:43.656Z
+Stopped at: Completed 03-09; starting 03-10 consent-bound workspace execution
 Resume file: None
