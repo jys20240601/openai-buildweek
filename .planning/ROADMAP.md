@@ -215,7 +215,7 @@ Cross-cutting constraints:
   3. Participants can replay one ordered timeline linking messages, assignments, runs, artifacts, reviews, approvals, and failures by actor and cause, with identical persisted AI speech bubbles across browsers.
   4. Mention-directed movement brings the speaking mole toward the mentioned participant consistently, and reconnecting clients converge on the same positions, speech, presence, task, artifact, and completion state.
 
-**Plans:** 2/6 plans executed
+**Plans:** 4/6 plans executed
 
 Plans:
 **Wave 1**
@@ -232,7 +232,7 @@ Plans:
 
 **Wave 4** *(blocked on Wave 3 completion)*
 
-- [ ] 04-04-PLAN.md — Reviewed-artifact workbench, timeline, and convergent office UX
+- [x] 04-04-PLAN.md — Reviewed-artifact workbench, timeline, and convergent office UX
 
 **Wave 5** *(blocked on Wave 4 completion)*
 
@@ -295,6 +295,6 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6
 | 1. Collaboration Contracts and Security Foundation | 6/6 | Complete    | 2026-07-20 |
 | 2. Durable Event, Replay, and Trigger Engine | 12/12 | Complete    | 2026-07-21 |
 | 3. Resident Connector and Observable Two-Agent Loop | 13/13 | Complete | 2026-07-21 |
-| 4. Reviewed Artifacts and Causal Collaboration UX | 2/6 | In Progress|  |
+| 4. Reviewed Artifacts and Causal Collaboration UX | 4/6 | In Progress|  |
 | 5. Durable Deployment, Onboarding, and Release Freeze | 0/TBD | Not started | - |
 | 6. Repeatable Evaluation and Build Week Evidence | 0/TBD | Not started | - |

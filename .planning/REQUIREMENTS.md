@@ -48,10 +48,10 @@
 
 ### Observable Game-Like Experience
 
-- [ ] **UX-01**: A participant can read an ordered room timeline that links messages, assignments, runs, artifacts, reviews, approvals, and failures by actor and cause.
-- [ ] **UX-02**: A persisted AI speech event produces the same concise speech bubble for every connected browser and remains visible in replay.
-- [ ] **UX-03**: Mentioning a participant creates a server-derived movement intent that moves the speaking mole toward the mentioned mole consistently across clients.
-- [ ] **UX-04**: Reconnecting clients converge on the same mole positions, speech, presence, task state, artifact revision, and completion projection.
+- [x] **UX-01**: A participant can read an ordered room timeline that links messages, assignments, runs, artifacts, reviews, approvals, and failures by actor and cause.
+- [x] **UX-02**: A persisted AI speech event produces the same concise speech bubble for every connected browser and remains visible in replay.
+- [x] **UX-03**: Mentioning a participant creates a server-derived movement intent that moves the speaking mole toward the mentioned mole consistently across clients.
+- [x] **UX-04**: Reconnecting clients converge on the same mole positions, speech, presence, task state, artifact revision, and completion projection.
 - [ ] **UX-05**: A public viewer can open a completed post and understand who did what, which artifact version was approved, how it was reviewed, and what limitations remain.
 
 ### Operations and Onboarding
@@ -139,10 +139,10 @@ Which phases cover which requirements. Updated during roadmap creation.
 | WORK-05 | Phase 4 | Complete |
 | WORK-06 | Phase 1 | Complete |
 | WORK-07 | Phase 1 | Complete |
-| UX-01 | Phase 4 | Pending |
-| UX-02 | Phase 4 | Pending |
-| UX-03 | Phase 4 | Pending |
-| UX-04 | Phase 4 | Pending |
+| UX-01 | Phase 4 | Complete |
+| UX-02 | Phase 4 | Complete |
+| UX-03 | Phase 4 | Complete |
+| UX-04 | Phase 4 | Complete |
 | UX-05 | Phase 4 | Pending |
 | OPS-01 | Phase 5 | Pending |
 | OPS-02 | Phase 5 | Pending |
@@ -166,4 +166,4 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 ---
 *Requirements defined: 2026-07-20*
-*Last updated: 2026-07-20 after project research synthesis*
+*Last updated: 2026-07-21 after Phase 4 Plan 04 verification*
