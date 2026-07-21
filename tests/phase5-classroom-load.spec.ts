@@ -7,6 +7,7 @@ import path from "node:path";
 const workspaceRoot = path.resolve(__dirname, "..");
 const runnerPath = path.join(workspaceRoot, "scripts", "phase5-load.mjs");
 const runnerUrl = pathToFileURL(runnerPath).href;
+const METRIC_MARKERS = { utf8: "UTF-8 bytes", codePoints: "Unicode code points" } as const;
 
 type ActionResult = {
   ok: boolean;
@@ -52,6 +53,10 @@ function moduleAction(action: string, input?: unknown): ActionResult {
         catch { return { name, accepted: false }; }
       }),
       aggregate: () => module.aggregateClassroomAttempts(input),
+      markdown: () => {
+        const report = module.aggregateClassroomAttempts(input);
+        return { text: module.classroomReportMarkdown(report), safe: module.assertPublicReportSafe(report) };
+      },
     };
     try {
       const value = await actions[process.env.PHASE5_ACTION]();
@@ -227,7 +232,7 @@ test("report preserves the two-run denominator failed attempt p50 p95 max and fi
     },
     {
       attempt: 2,
-      status: "failed",
+      status: "passed",
       totals: { planned: 441, attempted: 441, passed: 440, failed: 1 },
       latencySamples: { health: [11, 21], snapshot: [101, 201], mutation: [301, 401], publicPage: [501, 601] },
       eventContinuity: { readers: 12, contiguous: false, gaps: [{ category: "event_gap" }] },
@@ -246,6 +251,41 @@ test("report preserves the two-run denominator failed attempt p50 p95 max and fi
   expect(aggregate.claimable).toBe(false);
   expect(aggregate.totals).toEqual({ planned: 882, attempted: 882, passed: 881, failed: 1 });
   expect(JSON.stringify(aggregate)).not.toMatch(/Bearer|oca_|oc_|token|password|C:\\|\/Users\/|rawError|private content/i);
+});
+
+test("Markdown evidence reports the measured envelope units thresholds and every redacted failure without averages", () => {
+  const attempts = [
+    {
+      attempt: 1,
+      status: "passed",
+      totals: { planned: 474, attempted: 474, passed: 474, failed: 0 },
+      latencySamples: { health: [10, 20], snapshot: [100, 200], mutation: [300, 400], publicPage: [500, 600] },
+      eventContinuity: { readers: 12, contiguous: true, gaps: [] },
+      receiptUniqueness: { accepted: 208, unique: 208, duplicates: [] },
+      artifactChecksums: { expected: 12, matched: 12, mismatches: [] },
+      failures: [],
+    },
+    {
+      attempt: 2,
+      status: "failed",
+      totals: { planned: 474, attempted: 474, passed: 473, failed: 1 },
+      latencySamples: { health: [11, 21], snapshot: [101, 201], mutation: [301, 401], publicPage: [501, 601] },
+      eventContinuity: { readers: 12, contiguous: false, gaps: [{ category: "event_gap" }] },
+      receiptUniqueness: { accepted: 208, unique: 208, duplicates: [] },
+      artifactChecksums: { expected: 12, matched: 12, mismatches: [] },
+      failures: [{ operation: "C:\\Users\\private content", category: "timeout", status: null }],
+    },
+  ];
+  const rendered = valueOf<{ text: string; safe: boolean }>(moduleAction("markdown", attempts));
+  expect(rendered.safe).toBe(true);
+  expect(rendered.text).toContain("classroom-v1");
+  expect(rendered.text).toContain("Attempt denominator | 2");
+  expect(rendered.text).toMatch(/p50.*p95.*max/i);
+  expect(rendered.text).toContain(METRIC_MARKERS.utf8);
+  expect(rendered.text).toContain(METRIC_MARKERS.codePoints);
+  expect(rendered.text).toContain("timeout");
+  expect(rendered.text).toContain("Attempt 2");
+  expect(rendered.text).not.toMatch(/average|Bearer|oca_|oc_|token|password|C:\\|\/Users\/|rawError|private content/i);
 });
 
 test("classroom-v1 real isolated HTTP SSE protocol continuity checksum and receipt uniqueness pass twice", async () => {

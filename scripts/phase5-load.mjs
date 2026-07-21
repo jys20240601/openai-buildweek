@@ -71,6 +71,18 @@ const TARGET_KEYS = Object.freeze([
   "reportRoot",
 ]);
 const LATENCY_CLASSES = Object.freeze(["health", "snapshot", "mutation", "publicPage"]);
+const WORKLOAD_KEYS = Object.freeze([
+  "members",
+  "sseReaders",
+  "protocolConnectors",
+  "messages",
+  "snapshots",
+  "tasks",
+  "artifacts",
+  "presenceWrites",
+  "healthChecks",
+  "publicPages",
+]);
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const WORKSPACE_ROOT = path.resolve(path.dirname(SCRIPT_PATH), "..");
 const NEXT_CLI = path.join(WORKSPACE_ROOT, "node_modules", "next", "dist", "bin", "next");
@@ -161,36 +173,90 @@ function summarizeMaybe(samples) {
   return samples.length > 0 ? { ...latencySummary(samples), sampleCount: samples.length } : { p50: null, p95: null, max: null, sampleCount: 0 };
 }
 
-function safeAttempt(attempt) {
+function safeCount(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function safeLabel(value, fallback) {
+  return typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value) ? value : fallback;
+}
+
+function safeCounts(value) {
   return {
-    attempt: attempt.attempt,
-    status: attempt.status,
-    target: attempt.target || { scope: "loopback", port: null, dist: "isolated", database: "isolated", artifacts: "isolated" },
-    totals: attempt.totals,
-    workload: attempt.workload || {},
-    sizes: attempt.sizes || { requestBytes: 0, responseBytes: 0, payloadBytes: 0, userTextCodePoints: 0, artifactBytes: 0 },
+    planned: safeCount(value?.planned),
+    attempted: safeCount(value?.attempted),
+    passed: safeCount(value?.passed),
+    failed: safeCount(value?.failed),
+  };
+}
+
+function safeAttempt(attempt) {
+  const targetPort = Number.isSafeInteger(attempt.target?.port) && attempt.target.port >= 1024 && attempt.target.port <= 65_535 && attempt.target.port !== 3108
+    ? attempt.target.port
+    : null;
+  const normalized = {
+    attempt: safeCount(attempt.attempt),
+    status: "failed",
+    target: { scope: "loopback", port: targetPort, dist: "isolated", database: "isolated", artifacts: "isolated" },
+    totals: safeCounts(attempt.totals),
+    workload: Object.fromEntries(WORKLOAD_KEYS.filter((name) => attempt.workload?.[name]).map((name) => [name, safeCounts(attempt.workload[name])])),
+    sizes: {
+      requestBytes: safeCount(attempt.sizes?.requestBytes),
+      responseBytes: safeCount(attempt.sizes?.responseBytes),
+      payloadBytes: safeCount(attempt.sizes?.payloadBytes),
+      userTextCodePoints: safeCount(attempt.sizes?.userTextCodePoints),
+      artifactBytes: safeCount(attempt.sizes?.artifactBytes),
+    },
     latency: Object.fromEntries(LATENCY_CLASSES.map((name) => [name, summarizeMaybe(attempt.latencySamples?.[name] || [])])),
     eventContinuity: {
-      readers: Number(attempt.eventContinuity?.readers || 0),
+      readers: safeCount(attempt.eventContinuity?.readers),
       contiguous: attempt.eventContinuity?.contiguous === true,
       gapCount: Array.isArray(attempt.eventContinuity?.gaps) ? attempt.eventContinuity.gaps.length : 0,
     },
     receiptUniqueness: {
-      accepted: Number(attempt.receiptUniqueness?.accepted || 0),
-      unique: Number(attempt.receiptUniqueness?.unique || 0),
+      accepted: safeCount(attempt.receiptUniqueness?.accepted),
+      unique: safeCount(attempt.receiptUniqueness?.unique),
       duplicateCount: Array.isArray(attempt.receiptUniqueness?.duplicates) ? attempt.receiptUniqueness.duplicates.length : 0,
     },
     artifactChecksums: {
-      expected: Number(attempt.artifactChecksums?.expected || 0),
-      matched: Number(attempt.artifactChecksums?.matched || 0),
+      expected: safeCount(attempt.artifactChecksums?.expected),
+      matched: safeCount(attempt.artifactChecksums?.matched),
       mismatchCount: Array.isArray(attempt.artifactChecksums?.mismatches) ? attempt.artifactChecksums.mismatches.length : 0,
     },
     failures: (attempt.failures || []).map((failure) => ({
-      operation: String(failure.operation || "unknown"),
-      category: String(failure.category || "request_failed"),
+      operation: safeLabel(failure.operation, "redacted"),
+      category: safeLabel(failure.category, "redacted"),
       status: Number.isInteger(failure.status) ? failure.status : null,
     })),
   };
+  const workload = Object.values(normalized.workload);
+  const latencyWithinThresholds = normalized.latency.health.sampleCount > 0
+    && normalized.latency.snapshot.sampleCount > 0
+    && normalized.latency.mutation.sampleCount > 0
+    && normalized.latency.publicPage.sampleCount > 0
+    && normalized.latency.health.p95 <= RELEASE_THRESHOLDS.healthP95Ms
+    && normalized.latency.snapshot.p95 <= RELEASE_THRESHOLDS.snapshotP95Ms
+    && normalized.latency.mutation.p95 <= RELEASE_THRESHOLDS.mutationP95Ms
+    && normalized.latency.publicPage.p95 <= RELEASE_THRESHOLDS.publicPageP95Ms;
+  const factsPass = attempt.status === "passed"
+    && normalized.totals.planned > 0
+    && normalized.totals.attempted === normalized.totals.planned
+    && normalized.totals.passed === normalized.totals.planned
+    && normalized.totals.failed === 0
+    && (workload.length === 0 || workload.every((counts) => counts.attempted === counts.planned && counts.passed === counts.planned && counts.failed === 0))
+    && normalized.eventContinuity.readers === CLASSROOM_PROFILE.sseReaders
+    && normalized.eventContinuity.contiguous
+    && normalized.eventContinuity.gapCount === 0
+    && normalized.receiptUniqueness.accepted === normalized.receiptUniqueness.unique
+    && normalized.receiptUniqueness.duplicateCount === 0
+    && normalized.artifactChecksums.expected === CLASSROOM_PROFILE.artifacts
+    && normalized.artifactChecksums.matched === normalized.artifactChecksums.expected
+    && normalized.artifactChecksums.mismatchCount === 0
+    && normalized.failures.length === 0
+    && latencyWithinThresholds;
+  normalized.status = factsPass ? "passed" : "failed";
+  if (!factsPass && normalized.failures.length === 0) normalized.failures.push({ operation: "attempt_gate", category: "facts_failed", status: null });
+  return normalized;
 }
 
 export function aggregateClassroomAttempts(attempts) {
@@ -227,6 +293,86 @@ export function aggregateClassroomAttempts(attempts) {
     failures,
     attempts: normalized,
   };
+}
+
+export function assertPublicReportSafe(value) {
+  const serialized = typeof value === "string" ? value : JSON.stringify(value);
+  const forbidden = /(?:\bBearer\b|oca_|oc_|\btoken\b|password|credential|secret|rawError|rawBody|private content|[A-Za-z]:[\\/]|\/Users\/|\/home\/|wedig\.dev|:3108)/i;
+  if (forbidden.test(serialized)) throw new Error("UNSAFE_PUBLIC_REPORT");
+  return true;
+}
+
+function markdownNumber(value) {
+  return value === null ? "n/a" : String(Number(value.toFixed(3)));
+}
+
+export function classroomReportMarkdown(report) {
+  if (!report || Object.keys(report).length !== REPORT_KEYS.length || REPORT_KEYS.some((key, index) => Object.keys(report)[index] !== key)) {
+    throw new Error("INVALID_REPORT_SHAPE");
+  }
+  const lines = [
+    `# Phase 5 ${report.profile.version} load evidence`,
+    "",
+    "This evidence describes only the exact isolated profile executed below. It is not an extrapolated capacity claim.",
+    "",
+    "## Outcome",
+    "",
+    "| Metric | Value |",
+    "| --- | ---: |",
+    `| Attempt denominator | ${report.attemptDenominator} |`,
+    `| Passed attempts | ${report.passedAttempts} |`,
+    `| Failed attempts | ${report.failedAttempts} |`,
+    `| Claimable | ${report.claimable ? "yes" : "no"} |`,
+    `| Planned operations | ${report.totals.planned} |`,
+    `| Attempted operations | ${report.totals.attempted} |`,
+    `| Passed operations | ${report.totals.passed} |`,
+    `| Failed operations | ${report.totals.failed} |`,
+    "",
+    "## Fixed profile",
+    "",
+    "| Field | Value |",
+    "| --- | ---: |",
+    ...Object.entries(report.profile).map(([name, value]) => `| ${name} | ${value} |`),
+    "",
+    "## Latency in monotonic milliseconds",
+    "",
+    "| Class | p50 (ms) | p95 (ms) | max (ms) | Samples |",
+    "| --- | ---: | ---: | ---: | ---: |",
+    ...LATENCY_CLASSES.map((name) => {
+      const value = report.latency[name];
+      return `| ${name} | ${markdownNumber(value.p50)} | ${markdownNumber(value.p95)} | ${markdownNumber(value.max)} | ${value.sampleCount} |`;
+    }),
+    "",
+    "## Metric definitions",
+    "",
+    ...Object.entries(report.metricDefinitions).map(([name, definition]) => `- ${name}: ${definition}`),
+    "",
+    "## Release thresholds",
+    "",
+    "| Gate | Limit |",
+    "| --- | ---: |",
+    ...Object.entries(report.thresholds).map(([name, value]) => `| ${name} | ${value} |`),
+    "",
+    "## Integrity",
+    "",
+    `- Event continuity: ${report.integrity.eventContinuity ? "pass" : "fail"}`,
+    `- Receipt uniqueness: ${report.integrity.receiptUniqueness ? "pass" : "fail"}`,
+    `- Artifact checksums: ${report.integrity.artifactChecksums ? "pass" : "fail"}`,
+    "",
+    "## Attempts",
+    "",
+    ...report.attempts.map((attempt) => `- Attempt ${attempt.attempt}: ${attempt.status}; ${attempt.totals.passed}/${attempt.totals.attempted} operations passed; event continuity ${attempt.eventContinuity.contiguous ? "pass" : "fail"}; receipt uniqueness ${attempt.receiptUniqueness.duplicateCount === 0 ? "pass" : "fail"}; artifact checksums ${attempt.artifactChecksums.matched}/${attempt.artifactChecksums.expected}.`),
+    "",
+    "## Every failure",
+    "",
+    ...(report.failures.length > 0
+      ? report.failures.map((failure) => `- Attempt ${failure.attempt}: ${failure.operation} / ${failure.category} / status ${failure.status ?? "none"}`)
+      : ["- None."]),
+    "",
+  ];
+  const markdown = lines.join("\n");
+  assertPublicReportSafe(markdown);
+  return markdown;
 }
 
 function plannedOperations() {
@@ -877,7 +1023,13 @@ function buildFailureAttempt(attempt, port, category) {
 
 function persistJson(reportRoot, name, value) {
   mkdirSync(reportRoot, { recursive: true });
+  assertPublicReportSafe(value);
   writeFileSync(path.join(reportRoot, `${name}.json`), `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+}
+
+function persistMarkdown(reportRoot, name, report) {
+  const markdown = classroomReportMarkdown(report);
+  writeFileSync(path.join(reportRoot, `${name}.md`), markdown, { encoding: "utf8", mode: 0o600 });
 }
 
 function safeGeneratedRoot(root) {
@@ -932,6 +1084,7 @@ async function executeLoad() {
   }
   const aggregate = aggregateClassroomAttempts(attempts);
   persistJson(reportRoot, CLASSROOM_PROFILE.version, aggregate);
+  persistMarkdown(reportRoot, CLASSROOM_PROFILE.version, aggregate);
   rmSync(path.join(runRoot, "build"), { recursive: true, force: true });
   rmSync(distRoot, { recursive: true, force: true });
   process.stdout.write(JSON.stringify(aggregate));
