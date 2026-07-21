@@ -15,6 +15,7 @@ const CLASSROOM_PROFILE_FIXTURE = {
   sseReaders: 12,
   protocolConnectors: 2,
   messages: 120,
+  idempotencyRetries: 1,
   snapshots: 200,
   tasks: 48,
   artifacts: 12,
@@ -29,6 +30,7 @@ const WORKLOAD_FIXTURE = {
   sseReaders: 12,
   protocolConnectors: 2,
   messages: 120,
+  idempotencyRetries: 1,
   snapshots: 200,
   tasks: 48,
   artifacts: 12,
@@ -36,9 +38,9 @@ const WORKLOAD_FIXTURE = {
   healthChecks: 20,
   publicPages: 5,
 } as const;
-const EXPECTED_OPERATIONS_PER_ATTEMPT = 474;
+const EXPECTED_OPERATIONS_PER_ATTEMPT = 475;
 const EXPECTED_RECEIPTS_PER_ATTEMPT = 208;
-const EXPECTED_LATENCY_SAMPLES = { health: 20, snapshot: 200, mutation: 192, publicPage: 5 } as const;
+const EXPECTED_LATENCY_SAMPLES = { health: 20, snapshot: 200, mutation: 193, publicPage: 5 } as const;
 test.describe.configure({ mode: "serial" });
 
 function latencyFixture(count: number, floor: number) {
@@ -72,7 +74,21 @@ function passingAttempt(attempt: number) {
     unexpected5xx: 0,
     timeouts: 0,
     eventContinuity: { readers: 12, contiguous: true, gaps: [] as Array<{ category: string }> },
-    receiptUniqueness: { accepted: EXPECTED_RECEIPTS_PER_ATTEMPT, unique: EXPECTED_RECEIPTS_PER_ATTEMPT, duplicates: [] },
+    receiptUniqueness: {
+      accepted: EXPECTED_RECEIPTS_PER_ATTEMPT,
+      unique: EXPECTED_RECEIPTS_PER_ATTEMPT,
+      duplicates: [],
+      canonicalEffects: { numerator: EXPECTED_RECEIPTS_PER_ATTEMPT, denominator: EXPECTED_RECEIPTS_PER_ATTEMPT, duplicateCount: 0 },
+      idempotencyRetries: {
+        numerator: 1,
+        denominator: 1,
+        replayed: true,
+        sameReceipt: true,
+        sameEffect: true,
+        canonicalEffectCount: 1,
+        duplicateEffectCount: 0,
+      },
+    },
     artifactChecksums: {
       expected: 12,
       matched: 12,
@@ -84,6 +100,7 @@ function passingAttempt(attempt: number) {
     },
     failures: [] as Array<{ operation: string; category: string; status: number | null }>,
     receiptIds: Array.from({ length: EXPECTED_RECEIPTS_PER_ATTEMPT }, (_, index) => `r${attempt}-${index}`),
+    canonicalEffectIds: Array.from({ length: EXPECTED_RECEIPTS_PER_ATTEMPT }, (_, index) => `effect:${String(attempt * 1000 + index).padStart(8, "0")}`),
   };
 }
 
@@ -429,7 +446,7 @@ test("report preserves the two-run denominator failed attempt p50 p95 max and fi
   expect(aggregate.passedAttempts).toBe(1);
   expect(aggregate.failedAttempts).toBe(1);
   expect(aggregate.claimable).toBe(false);
-  expect(aggregate.totals).toEqual({ planned: 948, attempted: 948, passed: 947, failed: 1 });
+  expect(aggregate.totals).toEqual({ planned: 950, attempted: 950, passed: 949, failed: 1 });
   expect(JSON.stringify(aggregate)).not.toMatch(/Bearer|oca_|oc_|token|password|C:\\|\/Users\/|rawError|private content/i);
 });
 
@@ -446,6 +463,32 @@ test("per-attempt JSON and Markdown preserve exact safe artifact SHA-256 evidenc
   }
   expect(rendered.safe).toBe(true);
   expect(rendered.text).not.toMatch(/classroom-\d+-\d+\.bin|Bearer|token|password|private content|[A-Za-z]:[\\/]|\/Users\//i);
+});
+
+test("receipt evidence records canonical effect cardinality and deterministic identical-command replay", () => {
+  const attempts = [passingAttempt(1), passingAttempt(2)];
+  const aggregate = valueOf<{ claimable: boolean; attempts: Array<{ receiptUniqueness: Record<string, unknown> }> }>(moduleAction("aggregate", attempts));
+  const rendered = valueOf<{ text: string; safe: boolean }>(moduleAction("markdown", attempts));
+  expect(aggregate.claimable).toBe(true);
+  for (const attempt of aggregate.attempts) {
+    expect(attempt.receiptUniqueness).toEqual({
+      accepted: EXPECTED_RECEIPTS_PER_ATTEMPT,
+      unique: EXPECTED_RECEIPTS_PER_ATTEMPT,
+      duplicateCount: 0,
+      canonicalEffects: { numerator: EXPECTED_RECEIPTS_PER_ATTEMPT, denominator: EXPECTED_RECEIPTS_PER_ATTEMPT, duplicateCount: 0 },
+      idempotencyRetries: {
+        numerator: 1,
+        denominator: 1,
+        replayed: true,
+        sameReceipt: true,
+        sameEffect: true,
+        canonicalEffectCount: 1,
+        duplicateEffectCount: 0,
+      },
+    });
+  }
+  expect(rendered.text.match(/canonical accepted effects 208\/208; duplicate accepted effects 0; identical-command retries 1\/1; replayed yes; same receipt yes; same effect yes; canonical retry effects 1; duplicate retry effects 0/g)).toHaveLength(2);
+  expect(rendered.safe).toBe(true);
 });
 
 test("claimability rejects every missing extra or altered classroom profile workload count and failure field", () => {
@@ -473,6 +516,15 @@ test("claimability rejects every missing extra or altered classroom profile work
     { name: "empty receipt counts", path: ["receiptUniqueness"], action: "set", value: { accepted: 0, unique: 0, duplicates: [] } },
     { name: "receipt count below expected", path: ["receiptUniqueness", "accepted"], action: "set", value: EXPECTED_RECEIPTS_PER_ATTEMPT - 1 },
     { name: "receipt duplicate", path: ["receiptIds", String(EXPECTED_RECEIPTS_PER_ATTEMPT - 1)], action: "set", value: "r1-0" },
+    { name: "canonical accepted effect duplicate", path: ["canonicalEffectIds", String(EXPECTED_RECEIPTS_PER_ATTEMPT - 1)], action: "set", value: "effect:00001000" },
+    { name: "canonical effect numerator below expected", path: ["receiptUniqueness", "canonicalEffects", "numerator"], action: "set", value: EXPECTED_RECEIPTS_PER_ATTEMPT - 1 },
+    { name: "canonical effect duplicate", path: ["receiptUniqueness", "canonicalEffects", "duplicateCount"], action: "set", value: 1 },
+    { name: "idempotency retry numerator missing", path: ["receiptUniqueness", "idempotencyRetries", "numerator"], action: "set", value: 0 },
+    { name: "idempotency retry not replayed", path: ["receiptUniqueness", "idempotencyRetries", "replayed"], action: "set", value: false },
+    { name: "idempotency retry receipt changed", path: ["receiptUniqueness", "idempotencyRetries", "sameReceipt"], action: "set", value: false },
+    { name: "idempotency retry effect changed", path: ["receiptUniqueness", "idempotencyRetries", "sameEffect"], action: "set", value: false },
+    { name: "idempotency retry duplicated canonical effect", path: ["receiptUniqueness", "idempotencyRetries", "canonicalEffectCount"], action: "set", value: 2 },
+    { name: "idempotency retry duplicate effect count", path: ["receiptUniqueness", "idempotencyRetries", "duplicateEffectCount"], action: "set", value: 1 },
     { name: "artifact SHA checks omitted", path: ["artifactChecksums", "checks"], action: "delete" },
     { name: "artifact SHA check missing", path: ["artifactChecksums", "checks"], action: "set", value: base.artifactChecksums.checks.slice(0, -1) },
     { name: "artifact SHA invalid", path: ["artifactChecksums", "checks", "0", "downloadedSha256"], action: "set", value: "not-a-sha256" },
@@ -490,7 +542,7 @@ test("claimability rejects every missing extra or altered classroom profile work
 
   const passing = valueOf<Record<string, unknown>>(moduleAction("aggregate", [base, control]));
   expect(passing.claimable).toBe(true);
-  expect(passing.totals).toEqual({ planned: 948, attempted: 948, passed: 948, failed: 0 });
+  expect(passing.totals).toEqual({ planned: 950, attempted: 950, passed: 950, failed: 0 });
 });
 
 test("claimability requires the exact complete latency sample denominator for every measured class", () => {
@@ -515,7 +567,7 @@ test("claimability requires the exact complete latency sample denominator for ev
   expect(passing.latency).toEqual({
     health: { p50: 14, p95: 17, max: 17, sampleCount: 40 },
     snapshot: { p50: 104, p95: 107, max: 107, sampleCount: 400 },
-    mutation: { p50: 304, p95: 307, max: 307, sampleCount: 384 },
+    mutation: { p50: 304, p95: 307, max: 307, sampleCount: 386 },
     publicPage: { p50: 503, p95: 505, max: 505, sampleCount: 10 },
   });
 });
@@ -664,5 +716,27 @@ test("classroom-v1 real isolated HTTP SSE protocol continuity checksum and recei
   expect(report.claimable).toBe(true);
   expect(report.failures).toEqual([]);
   expect(report.integrity).toEqual({ eventContinuity: true, receiptUniqueness: true, artifactChecksums: true });
+  const attempts = report.attempts as Array<{
+    receiptUniqueness: {
+      canonicalEffects: Record<string, unknown>;
+      idempotencyRetries: Record<string, unknown>;
+    };
+    artifactChecksums: { checks: Array<{ matched: boolean }> };
+  }>;
+  expect(attempts).toHaveLength(2);
+  for (const attempt of attempts) {
+    expect(attempt.receiptUniqueness.canonicalEffects).toEqual({ numerator: 208, denominator: 208, duplicateCount: 0 });
+    expect(attempt.receiptUniqueness.idempotencyRetries).toEqual({
+      numerator: 1,
+      denominator: 1,
+      replayed: true,
+      sameReceipt: true,
+      sameEffect: true,
+      canonicalEffectCount: 1,
+      duplicateEffectCount: 0,
+    });
+    expect(attempt.artifactChecksums.checks).toHaveLength(12);
+    expect(attempt.artifactChecksums.checks.every((check) => check.matched)).toBe(true);
+  }
   expect(JSON.stringify(report)).not.toMatch(/wedig\.dev|:3108|Bearer|oca_|oc_|token|password|C:\\|\/Users\/|rawError/i);
 });

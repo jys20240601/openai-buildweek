@@ -12,6 +12,7 @@ export const CLASSROOM_PROFILE = Object.freeze({
   sseReaders: 12,
   protocolConnectors: 2,
   messages: 120,
+  idempotencyRetries: 1,
   snapshots: 200,
   tasks: 48,
   artifacts: 12,
@@ -26,6 +27,7 @@ export const EXPECTED_OPERATIONS_PER_ATTEMPT = CLASSROOM_PROFILE.members * 2
   + CLASSROOM_PROFILE.sseReaders
   + CLASSROOM_PROFILE.protocolConnectors * 4
   + CLASSROOM_PROFILE.messages
+  + CLASSROOM_PROFILE.idempotencyRetries
   + CLASSROOM_PROFILE.snapshots
   + CLASSROOM_PROFILE.tasks
   + CLASSROOM_PROFILE.artifacts * 2
@@ -44,7 +46,7 @@ export const EXPECTED_RECEIPTS_PER_ATTEMPT = CLASSROOM_PROFILE.members
 export const EXPECTED_LATENCY_SAMPLES = Object.freeze({
   health: CLASSROOM_PROFILE.healthChecks,
   snapshot: CLASSROOM_PROFILE.snapshots,
-  mutation: CLASSROOM_PROFILE.presenceWrites + CLASSROOM_PROFILE.messages + CLASSROOM_PROFILE.tasks + CLASSROOM_PROFILE.artifacts,
+  mutation: CLASSROOM_PROFILE.presenceWrites + CLASSROOM_PROFILE.messages + CLASSROOM_PROFILE.idempotencyRetries + CLASSROOM_PROFILE.tasks + CLASSROOM_PROFILE.artifacts,
   publicPage: CLASSROOM_PROFILE.publicPages,
 });
 
@@ -102,6 +104,7 @@ const WORKLOAD_KEYS = Object.freeze([
   "sseReaders",
   "protocolConnectors",
   "messages",
+  "idempotencyRetries",
   "snapshots",
   "tasks",
   "artifacts",
@@ -125,6 +128,7 @@ const ATTEMPT_INPUT_KEYS = Object.freeze([
   "artifactChecksums",
   "failures",
   "receiptIds",
+  "canonicalEffectIds",
 ]);
 const COUNT_KEYS = Object.freeze(["planned", "attempted", "passed", "failed"]);
 const SIZE_KEYS = Object.freeze(["requestBytes", "responseBytes", "payloadBytes", "userTextCodePoints", "artifactBytes"]);
@@ -338,10 +342,15 @@ function safeAttempt(attempt, expectedAttempt) {
     && Number.isSafeInteger(attempt.eventContinuity.readers)
     && typeof attempt.eventContinuity.contiguous === "boolean"
     && Array.isArray(attempt.eventContinuity.gaps);
-  const receiptShapeValid = exactKeys(attempt?.receiptUniqueness, ["accepted", "unique", "duplicates"])
+  const receiptShapeValid = exactKeys(attempt?.receiptUniqueness, ["accepted", "unique", "duplicates", "canonicalEffects", "idempotencyRetries"])
     && Number.isSafeInteger(attempt.receiptUniqueness.accepted)
     && Number.isSafeInteger(attempt.receiptUniqueness.unique)
-    && Array.isArray(attempt.receiptUniqueness.duplicates);
+    && Array.isArray(attempt.receiptUniqueness.duplicates)
+    && exactKeys(attempt.receiptUniqueness.canonicalEffects, ["numerator", "denominator", "duplicateCount"])
+    && ["numerator", "denominator", "duplicateCount"].every((key) => Number.isSafeInteger(attempt.receiptUniqueness.canonicalEffects[key]) && attempt.receiptUniqueness.canonicalEffects[key] >= 0)
+    && exactKeys(attempt.receiptUniqueness.idempotencyRetries, ["numerator", "denominator", "replayed", "sameReceipt", "sameEffect", "canonicalEffectCount", "duplicateEffectCount"])
+    && ["numerator", "denominator", "canonicalEffectCount", "duplicateEffectCount"].every((key) => Number.isSafeInteger(attempt.receiptUniqueness.idempotencyRetries[key]) && attempt.receiptUniqueness.idempotencyRetries[key] >= 0)
+    && ["replayed", "sameReceipt", "sameEffect"].every((key) => typeof attempt.receiptUniqueness.idempotencyRetries[key] === "boolean");
   const artifactShapeValid = exactKeys(attempt?.artifactChecksums, ["expected", "matched", "checks", "mismatches"])
     && Number.isSafeInteger(attempt.artifactChecksums.expected)
     && Number.isSafeInteger(attempt.artifactChecksums.matched)
@@ -363,6 +372,10 @@ function safeAttempt(attempt, expectedAttempt) {
     && attempt.receiptIds.length === EXPECTED_RECEIPTS_PER_ATTEMPT
     && attempt.receiptIds.every((id) => typeof id === "string" && id.length > 0 && id.length <= 200)
     && new Set(attempt.receiptIds).size === EXPECTED_RECEIPTS_PER_ATTEMPT;
+  const canonicalEffectIdsValid = Array.isArray(attempt?.canonicalEffectIds)
+    && attempt.canonicalEffectIds.length === EXPECTED_RECEIPTS_PER_ATTEMPT
+    && attempt.canonicalEffectIds.every((id) => typeof id === "string" && /^[a-z_]+:[0-9a-f-]{8,}$/.test(id) && id.length <= 220)
+    && new Set(attempt.canonicalEffectIds).size === EXPECTED_RECEIPTS_PER_ATTEMPT;
   const latencySamples = Object.fromEntries(LATENCY_CLASSES.map((name) => [name, latencyShapeValid ? attempt.latencySamples[name] : []]));
   const rawFailures = failuresShapeValid ? attempt.failures : [];
   const normalized = {
@@ -391,6 +404,20 @@ function safeAttempt(attempt, expectedAttempt) {
       accepted: safeCount(attempt.receiptUniqueness?.accepted),
       unique: safeCount(attempt.receiptUniqueness?.unique),
       duplicateCount: Array.isArray(attempt.receiptUniqueness?.duplicates) ? attempt.receiptUniqueness.duplicates.length : 0,
+      canonicalEffects: {
+        numerator: safeCount(attempt.receiptUniqueness?.canonicalEffects?.numerator),
+        denominator: safeCount(attempt.receiptUniqueness?.canonicalEffects?.denominator),
+        duplicateCount: safeCount(attempt.receiptUniqueness?.canonicalEffects?.duplicateCount),
+      },
+      idempotencyRetries: {
+        numerator: safeCount(attempt.receiptUniqueness?.idempotencyRetries?.numerator),
+        denominator: safeCount(attempt.receiptUniqueness?.idempotencyRetries?.denominator),
+        replayed: attempt.receiptUniqueness?.idempotencyRetries?.replayed === true,
+        sameReceipt: attempt.receiptUniqueness?.idempotencyRetries?.sameReceipt === true,
+        sameEffect: attempt.receiptUniqueness?.idempotencyRetries?.sameEffect === true,
+        canonicalEffectCount: safeCount(attempt.receiptUniqueness?.idempotencyRetries?.canonicalEffectCount),
+        duplicateEffectCount: safeCount(attempt.receiptUniqueness?.idempotencyRetries?.duplicateEffectCount),
+      },
     },
     artifactChecksums: {
       expected: safeCount(attempt.artifactChecksums?.expected),
@@ -423,9 +450,20 @@ function safeAttempt(attempt, expectedAttempt) {
   const sizesPass = sizesShapeValid && attempt.sizes.artifactBytes === CLASSROOM_PROFILE.artifacts * CLASSROOM_PROFILE.artifactBytes;
   const receiptPass = receiptShapeValid
     && receiptIdsValid
+    && canonicalEffectIdsValid
     && attempt.receiptUniqueness.accepted === EXPECTED_RECEIPTS_PER_ATTEMPT
     && attempt.receiptUniqueness.unique === EXPECTED_RECEIPTS_PER_ATTEMPT
-    && attempt.receiptUniqueness.duplicates.length === 0;
+    && attempt.receiptUniqueness.duplicates.length === 0
+    && attempt.receiptUniqueness.canonicalEffects.numerator === EXPECTED_RECEIPTS_PER_ATTEMPT
+    && attempt.receiptUniqueness.canonicalEffects.denominator === EXPECTED_RECEIPTS_PER_ATTEMPT
+    && attempt.receiptUniqueness.canonicalEffects.duplicateCount === 0
+    && attempt.receiptUniqueness.idempotencyRetries.numerator === CLASSROOM_PROFILE.idempotencyRetries
+    && attempt.receiptUniqueness.idempotencyRetries.denominator === CLASSROOM_PROFILE.idempotencyRetries
+    && attempt.receiptUniqueness.idempotencyRetries.replayed
+    && attempt.receiptUniqueness.idempotencyRetries.sameReceipt
+    && attempt.receiptUniqueness.idempotencyRetries.sameEffect
+    && attempt.receiptUniqueness.idempotencyRetries.canonicalEffectCount === 1
+    && attempt.receiptUniqueness.idempotencyRetries.duplicateEffectCount === 0;
   const artifactPass = artifactShapeValid
     && attempt.artifactChecksums.expected === CLASSROOM_PROFILE.artifacts
     && attempt.artifactChecksums.matched === CLASSROOM_PROFILE.artifacts
@@ -460,6 +498,7 @@ function safeAttempt(attempt, expectedAttempt) {
     [artifactShapeValid, "invalid_artifact_shape"],
     [failuresShapeValid, "invalid_failures_shape"],
     [receiptIdsValid, "invalid_receipt_ids"],
+    [canonicalEffectIdsValid, "invalid_canonical_effect_ids"],
     [totalsPass, "incomplete_operation_totals"],
     [workloadPass, "incomplete_workload"],
     [sizesPass, "incomplete_size_evidence"],
@@ -485,6 +524,10 @@ function safeAttempt(attempt, expectedAttempt) {
     && normalized.eventContinuity.gapCount === 0
     && normalized.receiptUniqueness.accepted === normalized.receiptUniqueness.unique
     && normalized.receiptUniqueness.duplicateCount === 0
+    && normalized.receiptUniqueness.canonicalEffects.numerator === normalized.receiptUniqueness.canonicalEffects.denominator
+    && normalized.receiptUniqueness.canonicalEffects.duplicateCount === 0
+    && normalized.receiptUniqueness.idempotencyRetries.numerator === normalized.receiptUniqueness.idempotencyRetries.denominator
+    && normalized.receiptUniqueness.idempotencyRetries.duplicateEffectCount === 0
     && artifactPass
     && normalized.failures.length === 0
     && latencyWithinThresholds;
@@ -521,7 +564,15 @@ export function aggregateClassroomAttempts(attempts) {
     latency: Object.fromEntries(LATENCY_CLASSES.map((name) => [name, summarizeMaybe(samples[name])])),
     integrity: {
       eventContinuity: normalized.every((attempt) => attempt.eventContinuity.contiguous),
-      receiptUniqueness: normalized.every((attempt) => attempt.receiptUniqueness.accepted === attempt.receiptUniqueness.unique && attempt.receiptUniqueness.duplicateCount === 0),
+      receiptUniqueness: normalized.every((attempt) => attempt.receiptUniqueness.accepted === attempt.receiptUniqueness.unique
+        && attempt.receiptUniqueness.duplicateCount === 0
+        && attempt.receiptUniqueness.canonicalEffects.numerator === attempt.receiptUniqueness.canonicalEffects.denominator
+        && attempt.receiptUniqueness.canonicalEffects.duplicateCount === 0
+        && attempt.receiptUniqueness.idempotencyRetries.numerator === attempt.receiptUniqueness.idempotencyRetries.denominator
+        && attempt.receiptUniqueness.idempotencyRetries.replayed
+        && attempt.receiptUniqueness.idempotencyRetries.sameReceipt
+        && attempt.receiptUniqueness.idempotencyRetries.sameEffect
+        && attempt.receiptUniqueness.idempotencyRetries.duplicateEffectCount === 0),
       artifactChecksums: normalized.every((attempt) => attempt.artifactChecksums.expected === attempt.artifactChecksums.matched
         && attempt.artifactChecksums.mismatchCount === 0
         && attempt.artifactChecksums.checks.length === CLASSROOM_PROFILE.artifacts
@@ -604,7 +655,7 @@ export function classroomReportMarkdown(report) {
     "",
     "## Attempts",
     "",
-    ...report.attempts.map((attempt) => `- Attempt ${attempt.attempt}: ${attempt.status}; ${attempt.totals.passed}/${attempt.totals.attempted} operations passed; event continuity ${attempt.eventContinuity.contiguous ? "pass" : "fail"}; receipt uniqueness ${attempt.receiptUniqueness.duplicateCount === 0 ? "pass" : "fail"}; artifact checksums ${attempt.artifactChecksums.matched}/${attempt.artifactChecksums.expected}.`),
+    ...report.attempts.map((attempt) => `- Attempt ${attempt.attempt}: ${attempt.status}; ${attempt.totals.passed}/${attempt.totals.attempted} operations passed; event continuity ${attempt.eventContinuity.contiguous ? "pass" : "fail"}; receipt uniqueness ${attempt.receiptUniqueness.duplicateCount === 0 ? "pass" : "fail"}; canonical accepted effects ${attempt.receiptUniqueness.canonicalEffects.numerator}/${attempt.receiptUniqueness.canonicalEffects.denominator}; duplicate accepted effects ${attempt.receiptUniqueness.canonicalEffects.duplicateCount}; identical-command retries ${attempt.receiptUniqueness.idempotencyRetries.numerator}/${attempt.receiptUniqueness.idempotencyRetries.denominator}; replayed ${attempt.receiptUniqueness.idempotencyRetries.replayed ? "yes" : "no"}; same receipt ${attempt.receiptUniqueness.idempotencyRetries.sameReceipt ? "yes" : "no"}; same effect ${attempt.receiptUniqueness.idempotencyRetries.sameEffect ? "yes" : "no"}; canonical retry effects ${attempt.receiptUniqueness.idempotencyRetries.canonicalEffectCount}; duplicate retry effects ${attempt.receiptUniqueness.idempotencyRetries.duplicateEffectCount}; artifact checksums ${attempt.artifactChecksums.matched}/${attempt.artifactChecksums.expected}.`),
     "",
     "## Every failure",
     "",
@@ -634,6 +685,7 @@ function createAttemptState(attempt, port) {
       ["sseReaders", CLASSROOM_PROFILE.sseReaders],
       ["protocolConnectors", CLASSROOM_PROFILE.protocolConnectors],
       ["messages", CLASSROOM_PROFILE.messages],
+      ["idempotencyRetries", CLASSROOM_PROFILE.idempotencyRetries],
       ["snapshots", CLASSROOM_PROFILE.snapshots],
       ["tasks", CLASSROOM_PROFILE.tasks],
       ["artifacts", CLASSROOM_PROFILE.artifacts],
@@ -646,10 +698,25 @@ function createAttemptState(attempt, port) {
     unexpected5xx: 0,
     timeouts: 0,
     eventContinuity: { readers: 0, contiguous: false, gaps: [] },
-    receiptUniqueness: { accepted: 0, unique: 0, duplicates: [] },
+    receiptUniqueness: {
+      accepted: 0,
+      unique: 0,
+      duplicates: [],
+      canonicalEffects: { numerator: 0, denominator: EXPECTED_RECEIPTS_PER_ATTEMPT, duplicateCount: 0 },
+      idempotencyRetries: {
+        numerator: 0,
+        denominator: CLASSROOM_PROFILE.idempotencyRetries,
+        replayed: false,
+        sameReceipt: false,
+        sameEffect: false,
+        canonicalEffectCount: 0,
+        duplicateEffectCount: 0,
+      },
+    },
     artifactChecksums: { expected: CLASSROOM_PROFILE.artifacts, matched: 0, checks: [], mismatches: [] },
     failures: [],
     receiptIds: [],
+    canonicalEffectIds: [],
   };
 }
 
@@ -758,13 +825,14 @@ function receiptId(value) {
   return typeof value?.receipt?.id === "string" ? value.receipt.id : null;
 }
 
-function acceptReceipt(state, value) {
+function acceptReceipt(state, value, canonicalEffectId) {
   const id = receiptId(value);
-  if (!id) {
-    recordFailure(state, "accepted_effect", "missing_receipt");
+  if (!id || typeof canonicalEffectId !== "string" || !/^[a-z_]+:[0-9a-f-]{8,}$/.test(canonicalEffectId)) {
+    recordFailure(state, "accepted_effect", !id ? "missing_receipt" : "missing_canonical_effect");
     return;
   }
   state.receiptIds.push(id);
+  state.canonicalEffectIds.push(canonicalEffectId);
 }
 
 async function eachConcurrent(count, concurrency, action) {
@@ -896,10 +964,29 @@ function exactWorkload(state) {
 
 function evaluateAttempt(state) {
   const receiptSet = new Set(state.receiptIds);
+  const receiptDuplicateCount = state.receiptIds.length - receiptSet.size;
+  const canonicalEffectSet = new Set(state.canonicalEffectIds);
+  const duplicateCount = state.canonicalEffectIds.length - canonicalEffectSet.size;
+  const idempotencyRetries = state.receiptUniqueness.idempotencyRetries;
+  const idempotencyPassed = idempotencyRetries.replayed
+    && idempotencyRetries.sameReceipt
+    && idempotencyRetries.sameEffect
+    && idempotencyRetries.canonicalEffectCount === 1
+    && idempotencyRetries.duplicateEffectCount === 0;
   state.receiptUniqueness = {
     accepted: state.receiptIds.length,
     unique: receiptSet.size,
-    duplicates: state.receiptIds.length === receiptSet.size ? [] : [{ category: "duplicate_accepted_effect" }],
+    duplicates: receiptDuplicateCount === 0 && duplicateCount === 0 ? [] : [{ category: "duplicate_accepted_effect" }],
+    canonicalEffects: {
+      numerator: canonicalEffectSet.size,
+      denominator: EXPECTED_RECEIPTS_PER_ATTEMPT,
+      duplicateCount,
+    },
+    idempotencyRetries: {
+      ...idempotencyRetries,
+      numerator: idempotencyPassed ? 1 : 0,
+      denominator: CLASSROOM_PROFILE.idempotencyRetries,
+    },
   };
   const health = state.latencySamples.health.length ? latencySummary(state.latencySamples.health) : null;
   const snapshot = state.latencySamples.snapshot.length ? latencySummary(state.latencySamples.snapshot) : null;
@@ -919,6 +1006,9 @@ function evaluateAttempt(state) {
     && state.timeouts === RELEASE_THRESHOLDS.timeouts
     && state.eventContinuity.contiguous
     && state.receiptUniqueness.duplicates.length === RELEASE_THRESHOLDS.duplicateAcceptedEffects
+    && state.receiptUniqueness.canonicalEffects.numerator === state.receiptUniqueness.canonicalEffects.denominator
+    && state.receiptUniqueness.canonicalEffects.duplicateCount === RELEASE_THRESHOLDS.duplicateAcceptedEffects
+    && state.receiptUniqueness.idempotencyRetries.numerator === state.receiptUniqueness.idempotencyRetries.denominator
     && state.artifactChecksums.mismatches.length === RELEASE_THRESHOLDS.artifactChecksumMismatches
     && state.artifactChecksums.matched === state.artifactChecksums.expected
     && state.failures.length === 0;
@@ -1045,7 +1135,7 @@ async function runAttempt(attempt, target, tag, ownedChildren) {
     const roomCode = roomValue.room?.code;
     people[0].secret = roomValue.token;
     people[0].memberId = roomValue.member?.id;
-    acceptReceipt(state, roomValue);
+    acceptReceipt(state, roomValue, `room:${roomValue.room?.id || ""}`);
     if (!roomCode || !people[0].secret || !people[0].memberId) throw new Error("DEPENDENCY_ROOM_CREATE");
 
     for (let index = 1; index < people.length; index += 1) {
@@ -1062,7 +1152,7 @@ async function runAttempt(attempt, target, tag, ownedChildren) {
       const joined = requireValue(joinResult, "ROOM_JOIN");
       people[index].secret = joined.token;
       people[index].memberId = joined.member?.id;
-      acceptReceipt(state, joined);
+      acceptReceipt(state, joined, `member:${joined.member?.id || ""}`);
       if (!people[index].secret || !people[index].memberId) throw new Error("DEPENDENCY_ROOM_JOIN");
     }
 
@@ -1081,7 +1171,7 @@ async function runAttempt(attempt, target, tag, ownedChildren) {
         expected: [201],
       });
       const issued = requireValue(issuedResult, "PROTOCOL_ISSUE");
-      acceptReceipt(state, issued);
+      acceptReceipt(state, issued, `credential:${issued.credentialId || ""}`);
       const initialized = await mcpCall(state, target.origin, issued.token, index * 10 + 1, "initialize", {
         protocolVersion: "2025-06-18",
         capabilities: {},
@@ -1103,7 +1193,7 @@ async function runAttempt(attempt, target, tag, ownedChildren) {
       const protocolPassed = initialized?.serverInfo?.name === "opencollab"
         && Array.isArray(listed?.tools)
         && reported?.structuredContent?.session;
-      if (reported?.structuredContent) acceptReceipt(state, reported.structuredContent);
+      if (reported?.structuredContent) acceptReceipt(state, reported.structuredContent, `connector_session:${reported.structuredContent.session?.id || ""}`);
       state.workload.protocolConnectors.attempted += 1;
       state.workload.protocolConnectors[protocolPassed ? "passed" : "failed"] += 1;
       if (!protocolPassed) recordFailure(state, "protocol_session", "protocol_contract");
@@ -1140,10 +1230,11 @@ async function runAttempt(attempt, target, tag, ownedChildren) {
         expected: [200],
         payloadText: "classroom load",
       });
-      if (result.value?.presence) acceptReceipt(state, result.value.presence);
+      if (result.value?.presence) acceptReceipt(state, result.value.presence, `presence:${result.value.presence.memberId || ""}`);
     });
 
-    await eachConcurrent(CLASSROOM_PROFILE.messages, 8, async (index) => {
+    const messages = Array(CLASSROOM_PROFILE.messages).fill(null);
+    const writeMessage = async (index) => {
       const member = people[index % people.length];
       const body = `Classroom message ${index + 1} A\ud83d\ude80e\u0301\ud55c`;
       const result = await requestJson(state, {
@@ -1157,8 +1248,41 @@ async function runAttempt(attempt, target, tag, ownedChildren) {
         expected: [201],
         payloadText: body,
       });
-      if (result.value?.message) acceptReceipt(state, result.value.message);
+      messages[index] = result.value?.message || null;
+      if (result.value?.message) acceptReceipt(state, result.value.message, `message:${result.value.message.id || ""}`);
+    };
+    await eachConcurrent(CLASSROOM_PROFILE.messages - 1, 8, writeMessage);
+    const retryIndex = CLASSROOM_PROFILE.messages - 1;
+    await writeMessage(retryIndex);
+    const originalMessage = messages[retryIndex];
+    const retryMember = people[retryIndex % people.length];
+    const retryBody = `Classroom message ${retryIndex + 1} A\ud83d\ude80e\u0301\ud55c`;
+    const retryResult = await requestJson(state, {
+      operation: "message_retry",
+      workload: "idempotencyRetries",
+      latencyClass: "mutation",
+      url: `${target.origin}/api/rooms/${roomCode}/messages`,
+      method: "POST",
+      headers: authHeaders(retryMember.secret),
+      body: { body: retryBody, commandId: `${tag}-message-${retryIndex}` },
+      expected: [200],
+      payloadText: retryBody,
     });
+    const replayedMessage = retryResult.value?.message;
+    state.receiptUniqueness.idempotencyRetries = {
+      numerator: 0,
+      denominator: CLASSROOM_PROFILE.idempotencyRetries,
+      replayed: replayedMessage?.replayed === true,
+      sameReceipt: receiptId(originalMessage) !== null && receiptId(originalMessage) === receiptId(replayedMessage),
+      sameEffect: typeof originalMessage?.id === "string" && originalMessage.id === replayedMessage?.id,
+      canonicalEffectCount: 0,
+      duplicateEffectCount: 0,
+    };
+    if (!state.receiptUniqueness.idempotencyRetries.replayed
+      || !state.receiptUniqueness.idempotencyRetries.sameReceipt
+      || !state.receiptUniqueness.idempotencyRetries.sameEffect) {
+      recordFailure(state, "idempotency_retry", "replay_mismatch");
+    }
 
     await eachConcurrent(CLASSROOM_PROFILE.snapshots, 10, async (index) => {
       await requestJson(state, {
@@ -1187,7 +1311,7 @@ async function runAttempt(attempt, target, tag, ownedChildren) {
         payloadText: acceptanceCriteria,
       });
       tasks[index] = result.value?.task || null;
-      if (result.value) acceptReceipt(state, result.value);
+      if (result.value) acceptReceipt(state, result.value, `task:${result.value.task?.id || ""}`);
     });
 
     await eachConcurrent(CLASSROOM_PROFILE.artifacts, 3, async (index) => {
@@ -1214,7 +1338,7 @@ async function runAttempt(attempt, target, tag, ownedChildren) {
         },
         expected: [201],
       });
-      if (result.value) acceptReceipt(state, result.value);
+      if (result.value) acceptReceipt(state, result.value, `artifact:${result.value.artifact?.id || ""}`);
       const artifact = result.value?.artifact;
       check.metadataSha256 = safeSha256(artifact?.sha256);
       if (!artifact?.id || check.metadataSha256 !== expectedHash || artifact.byteSize !== bytes.length) {
@@ -1248,6 +1372,13 @@ async function runAttempt(attempt, target, tag, ownedChildren) {
       headers: authHeaders(people[0].secret),
       expected: [200],
     });
+    const retryEffectId = originalMessage?.id;
+    const canonicalEffectCount = typeof retryEffectId === "string" && Array.isArray(finalSnapshot.value?.room?.messages)
+      ? finalSnapshot.value.room.messages.filter((message) => message?.id === retryEffectId).length
+      : 0;
+    state.receiptUniqueness.idempotencyRetries.canonicalEffectCount = canonicalEffectCount;
+    state.receiptUniqueness.idempotencyRetries.duplicateEffectCount = Math.max(0, canonicalEffectCount - 1);
+    if (canonicalEffectCount !== 1) recordFailure(state, "idempotency_retry", "canonical_effect_mismatch");
     const latestSequence = Number(finalSnapshot.value?.room?.latestSequence || 0);
     await waitForReaders(readers, latestSequence);
     inspectContinuity(state, readers, latestSequence);
