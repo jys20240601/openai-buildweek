@@ -18,6 +18,13 @@ const publicationKeys: Record<PublicationDecision, "artifactPublish" | "artifact
   reject: "artifactReject",
   request_revision: "artifactRequestRevision",
 };
+const terminalKeys = {
+  done: "runStateDone",
+  cancelled: "runStateCancelled",
+  failed: "runStateFailed",
+  expired: "runStateExpired",
+  offline: "runStateOffline",
+} as const;
 
 export function PostArtifacts({ postSlug, projection }: { postSlug: string; projection: CollaborationProjection }) {
   const { t, locale } = useLocale();
@@ -83,13 +90,13 @@ export function PostArtifacts({ postSlug, projection }: { postSlug: string; proj
           <div><dt>{t("publicRevision")}</dt><dd>r{artifact.revisionNumber} · {artifact.previousRevisionNumber === null ? t("publicPreviousNone") : `${t("artifactPreviousRevision")} r${artifact.previousRevisionNumber}`}</dd></div>
           <div><dt>{t("publicMedia")}</dt><dd>{artifact.mediaType}</dd></div>
           <div><dt>{t("publicSize")}</dt><dd>{new Intl.NumberFormat(locale).format(artifact.byteSize)} B</dd></div>
-          <div className="public-checksum"><dt>{t("artifactChecksum")}</dt><dd><code>{artifact.sha256}</code><button type="button" onClick={() => void copyChecksum(artifact)}>{copied === artifact.id ? t("publicChecksumCopied") : t("publicChecksumCopy")}</button></dd></div>
+          <div className="public-checksum"><dt>{t("artifactChecksum")}</dt><dd><code>{artifact.sha256}</code><button type="button" aria-live="polite" onClick={() => void copyChecksum(artifact)}>{copied === artifact.id ? t("publicChecksumCopied") : t("publicChecksumCopy")}</button></dd></div>
         </dl>
         <div className="public-result-columns">
           <section><h4>{t("artifactTask")}</h4>{artifact.task ? <><strong>{artifact.task.title}</strong><p>{artifact.task.acceptanceCriteria}</p></> : <p>{t("artifactNoTask")}</p>}</section>
-          <section><h4>{t("publicRun")}</h4>{artifact.run ? <><p>{artifact.run.runtime ? `${artifact.run.runtime.name} ${artifact.run.runtime.version}` : artifact.run.modelPolicyLabel}</p><p>{t("publicTerminalStatus")} · {artifact.run.terminalStatus || t("publicUnknown")}</p></> : <p>{t(artifact.runAvailability === "legacy_unavailable" ? "publicRunLegacy" : "publicRunBrowser")}</p>}</section>
-          <section><h4>{t("publicReviewEvidence")}</h4>{artifact.independentReviews.length ? <ol>{artifact.independentReviews.map((review, index) => <li key={`${review.reviewerName}-${review.createdAt}-${index}`}><strong>{review.reviewerName} · {t(reviewKeys[review.decision])}</strong><p>{review.evidence}</p><time>{formatDate(review.createdAt)}</time></li>)}</ol> : <p>{t(artifact.independentReviewAvailability === "legacy_unproven" ? "publicLegacyReviewUnavailable" : "publicNoIndependentReview")}</p>}</section>
-          <section><h4>{t("artifactPublicationHeading")}</h4>{artifact.publication.provenanceAvailability === "legacy_unavailable" ? <p>{t("publicLegacyPublicationUnavailable")}</p> : <><p><strong>{t("publicPublicationBy")}</strong> · {artifact.publication.hostName || t("publicUnknown")}</p><p>{artifact.publication.note || t("publicUnknown")}</p><time>{t("publicPublishedAt")} · {formatDate(artifact.publication.createdAt)}</time></>}<h4>{t("publicKnownLimitations")}</h4><p>{artifact.limitationsAvailability === "legacy_unavailable" ? t("publicLegacyLimitationsUnavailable") : artifact.limitations || t("publicNoLimitations")}</p></section>
+          <section><h4>{t("publicRun")}</h4>{artifact.run ? <><p>{artifact.run.runtime ? `${artifact.run.runtime.name} ${artifact.run.runtime.version}` : artifact.run.modelPolicyLabel}</p><p>{t("publicTerminalStatus")} · {artifact.run.terminalStatus ? t(terminalKeys[artifact.run.terminalStatus]) : t("publicUnknown")}</p></> : <p>{t(artifact.runAvailability === "legacy_unavailable" ? "publicRunLegacy" : "publicRunBrowser")}</p>}</section>
+          <section><h4>{t("publicReviewEvidence")}</h4>{artifact.independentReviews.length ? <ol>{artifact.independentReviews.map((review, index) => <li key={`${review.reviewerName}-${review.createdAt}-${index}`}><strong>{review.reviewerName} · {t(reviewKeys[review.decision])}</strong><p>{review.evidence}</p><time dateTime={review.createdAt}>{formatDate(review.createdAt)}</time></li>)}</ol> : <p>{t(artifact.independentReviewAvailability === "legacy_unproven" ? "publicLegacyReviewUnavailable" : "publicNoIndependentReview")}</p>}</section>
+          <section><h4>{t("artifactPublicationHeading")}</h4>{artifact.publication.provenanceAvailability === "legacy_unavailable" ? <p>{t("publicLegacyPublicationUnavailable")}</p> : <><p><strong>{t("publicPublicationBy")}</strong> · {artifact.publication.hostName || t("publicUnknown")}</p><p>{artifact.publication.note || t("publicUnknown")}</p><time dateTime={artifact.publication.createdAt || undefined}>{t("publicPublishedAt")} · {formatDate(artifact.publication.createdAt)}</time></>}<h4>{t("publicKnownLimitations")}</h4><p>{artifact.limitationsAvailability === "legacy_unavailable" ? t("publicLegacyLimitationsUnavailable") : artifact.limitations || t("publicNoLimitations")}</p></section>
         </div>
         {!!artifact.priorDecisions.length && <details className="public-decision-history"><summary>{t("publicPriorDecisions")}</summary><ol>{artifact.priorDecisions.map((decision, index) => <li key={`${decision.revisionNumber}-${decision.decisionVersion}-${index}`}><span>r{decision.revisionNumber} · d{decision.decisionVersion} · {t(publicationKeys[decision.decision])}</span>{decision.effective && <strong>{t("publicEffectiveDecision")}</strong>}<small>{decision.legacy ? t("artifactLegacy") : `${decision.hostName || t("publicUnknown")} · ${formatDate(decision.createdAt)}`}</small></li>)}</ol></details>}
       </article>)}
