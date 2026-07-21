@@ -272,6 +272,7 @@ test("package graph and candidate-only Windows CI contain every release blocker"
   const scripts = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).scripts;
   for (const name of ["test:phase5-ops", "test:phase5-ui", "test:phase5-load", "test:phase5"]) assert.match(scripts[name] ?? "", /&&|phase5-ops-fixtures/);
   assert.ok(scripts["test:release"].indexOf("test:phase5") < scripts["test:release"].indexOf("test:regression"));
+  assert.match(scripts["test:phase1"] ?? "", /--workers=1(?:\s|$)/, "PHASE5_RED_WINDOWS_BROWSER_CONCURRENCY_UNBOUNDED");
   const workflow = readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
   for (const value of ["windows-latest", "22.23.1", "phase5-candidate/", "npm ci", "npm ls --all", "playwright install chromium", "npm run test:release", "wedig-scheduler-roundtrip.ps1", "WEDIG_REQUIRE_SCHEDULER_PROOF", "phase5-node22-evidence"])
     assert.ok(workflow.includes(value), `missing CI contract: ${value}`);
