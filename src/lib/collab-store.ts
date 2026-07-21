@@ -27,6 +27,30 @@ export type ArtifactInput = {
   idempotencyKey: string;
 };
 export type ReviewArtifactInput = { decision: "approved"|"rejected"; expectedVersion: number; commandId: string; note?: string };
+export const REVIEW_DECISIONS = ["approved", "revision_requested", "dissent"] as const;
+export type ReviewDecision = typeof REVIEW_DECISIONS[number];
+export type ArtifactEvidenceRef = { type: "artifact" | "message" | "task"; id: string };
+export type ReviewArtifactRevisionInput = {
+  decision: ReviewDecision;
+  evidenceNote: string;
+  evidenceRefs?: ArtifactEvidenceRef[];
+  expectedVersion: number;
+  commandId: string;
+};
+export type ArtifactReviewView = {
+  id: string;
+  artifactId: string;
+  reviewerMemberId: string;
+  reviewerName: string | null;
+  artifactVersion: number;
+  decision: ReviewDecision;
+  evidenceNote: string;
+  evidenceRefs: ArtifactEvidenceRef[];
+  independent: boolean;
+  source: "live" | "legacy";
+  eventSequence: number | null;
+  createdAt: string;
+};
 export type MentionAssignmentInput = { body: string; commandId: string; assignments: Array<{ ownerMemberId: string; title: string; acceptanceCriteria: string }> };
 export type RoleContractTaskInput = { ownerMemberId: string; title: string; acceptanceCriteria: string };
 export const TASK_STATES = ["queued", "in_progress", "submitted", "approved", "rejected", "cancelled"] as const;
@@ -1073,6 +1097,89 @@ export function getPostArtifactFile(postSlug:string,artifactId:string,auth?:Room
   if(!artifact)return undefined;
   const path=artifactPath(asString(room.id),asString(artifact.stored_name));
   return {bytes:readFileSync(/*turbopackIgnore: true*/ path),fileName:asString(artifact.original_name),mediaType:asString(artifact.media_type),sha256:asString(artifact.sha256)};
+}
+
+function artifactReviewView(row:Row):ArtifactReviewView {
+  let evidenceRefs:ArtifactEvidenceRef[]=[];
+  try{evidenceRefs=JSON.parse(asString(row.evidence_refs_json)||"[]") as ArtifactEvidenceRef[];}catch{}
+  return {
+    id:asString(row.id),artifactId:asString(row.artifact_id),reviewerMemberId:asString(row.reviewer_member_id),reviewerName:asString(row.reviewer_name)||null,
+    artifactVersion:Number(row.artifact_version),decision:asString(row.decision) as ReviewDecision,evidenceNote:asString(row.evidence_note),evidenceRefs,
+    independent:Number(row.independent)===1,source:asString(row.source) as "live"|"legacy",
+    eventSequence:row.event_sequence===null?null:Number(row.event_sequence),createdAt:asString(row.created_at),
+  };
+}
+
+function normalizedEvidenceRefs(roomId:string,input:unknown,connection:DatabaseSync):ArtifactEvidenceRef[] {
+  if(input===undefined)return [];
+  if(!Array.isArray(input)||input.length>20)throw new Error("INVALID_INPUT");
+  const seen=new Set<string>(),refs=input.map((item)=>{
+    if(!item||typeof item!=="object"||Array.isArray(item))throw new Error("INVALID_INPUT");
+    const candidate=item as Record<string,unknown>,keys=Object.keys(candidate);
+    if(keys.length!==2||!keys.includes("type")||!keys.includes("id")||!["artifact","message","task"].includes(String(candidate.type)))throw new Error("INVALID_INPUT");
+    const type=String(candidate.type) as ArtifactEvidenceRef["type"],id=normalizedText(candidate.id,200),key=`${type}:${id}`;
+    if(seen.has(key))throw new Error("INVALID_INPUT");
+    seen.add(key);
+    const table=type==="artifact"?"artifacts":type==="message"?"messages":"tasks";
+    if(!connection.prepare(`SELECT 1 FROM ${table} WHERE id=? AND room_id=?`).get(id,roomId))throw new Error("INVALID_INPUT");
+    return {type,id};
+  });
+  return refs;
+}
+
+export function listArtifactReviews(auth:RoomAuth,artifactId:string) {
+  authorizeAction(auth,"room.read");
+  const artifact=db().prepare("SELECT member_id,status FROM artifacts WHERE id=? AND room_id=?").get(artifactId,auth.roomId) as Row|undefined;
+  if(!artifact||(auth.role!=="host"&&asString(artifact.member_id)!==auth.memberId&&asString(artifact.status)!=="approved"))return [];
+  return (db().prepare(`SELECT r.*,m.display_name reviewer_name FROM artifact_reviews r JOIN members m ON m.id=r.reviewer_member_id
+    WHERE r.artifact_id=? AND r.room_id=? ORDER BY COALESCE(r.event_sequence,9223372036854775807),r.created_at,r.id`).all(artifactId,auth.roomId) as Row[]).map(artifactReviewView);
+}
+
+export function reviewArtifactRevision(auth:RoomAuth,artifactId:string,input:ReviewArtifactRevisionInput) {
+  authorizeAction(auth,"artifact.review");
+  if(!REVIEW_DECISIONS.includes(input.decision)||!Number.isSafeInteger(input.expectedVersion)||input.expectedVersion<1)throw new Error("INVALID_INPUT");
+  const decision=input.decision,evidenceNote=normalizedText(input.evidenceNote,2000),commandId=normalizedText(input.commandId,400),createdAt=isoNow();
+  const connection=db(),key=receiptKey(auth,"artifact.review",commandId);
+  connection.exec("BEGIN IMMEDIATE");
+  try{
+    const artifact=connection.prepare("SELECT * FROM artifacts WHERE id=? AND room_id=?").get(artifactId,auth.roomId) as Row|undefined;
+    if(!artifact){connection.exec("ROLLBACK");return undefined;}
+    const reviewer=connection.prepare("SELECT display_name FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL")
+      .get(auth.memberId,auth.roomId) as Row|undefined;
+    if(!reviewer||auth.memberId===asString(artifact.member_id))throw new Error("FORBIDDEN");
+    if(Number(artifact.version||1)!==input.expectedVersion)throw new Error("STALE_VERSION");
+    const evidenceRefs=normalizedEvidenceRefs(auth.roomId,input.evidenceRefs,connection),fingerprint=commandFingerprint({artifactId,artifactVersion:input.expectedVersion,decision,evidenceNote,evidenceRefs});
+    const replay=findCommandReceipt(connection,key,fingerprint);
+    if(replay){
+      const row=connection.prepare(`SELECT r.*,m.display_name reviewer_name FROM artifact_reviews r JOIN members m ON m.id=r.reviewer_member_id
+        WHERE r.id=? AND r.room_id=?`).get(String(replay.result.reviewId||""),auth.roomId) as Row|undefined;
+      if(!row)throw new Error("COMMAND_RECEIPT_CORRUPT");
+      connection.exec("COMMIT");return {review:artifactReviewView(row),replayed:true,receipt:receiptView(replay)};
+    }
+    const existing=connection.prepare(`SELECT r.*,m.display_name reviewer_name FROM artifact_reviews r JOIN members m ON m.id=r.reviewer_member_id
+      WHERE r.artifact_id=? AND r.reviewer_member_id=? AND r.command_id=?`).get(artifactId,auth.memberId,commandId) as Row|undefined;
+    if(existing){
+      if(asString(existing.command_fingerprint)!==fingerprint)throw new Error("IDEMPOTENCY_CONFLICT");
+      connection.exec("COMMIT");return {review:artifactReviewView(existing),replayed:true};
+    }
+    const reviewId=randomUUID(),requestId=commandRequestId("artifact-review",commandId,artifactId,auth.memberId);
+    const audit=auditEvent(auth,{capability:"artifact.review",targetType:"artifact",targetId:artifactId,action:"artifact.review.recorded",
+      before:{artifactVersion:input.expectedVersion},after:{decision,independent:true,evidenceRefCount:evidenceRefs.length},requestId,createdAt});
+    const event=roomEvent({roomId:auth.roomId,type:"artifact.review_recorded",actorMemberId:auth.memberId,targetType:"artifact",targetId:artifactId,
+      targetMemberId:asString(artifact.member_id),correlationId:`artifact-lineage:${asString(artifact.lineage_id)||artifactId}`,commandId:requestId,auditEventId:audit.id,
+      payload:{lineageId:asString(artifact.lineage_id)||artifactId,revisionNumber:Number(artifact.revision_number||1),artifactVersion:input.expectedVersion,decision,evidenceRefCount:evidenceRefs.length},createdAt});
+    const suppressed=decision==="revision_requested"
+      ?routeWakeups(auth,{sourceEventId:event.id,origin:"artifact.rejected",candidateMemberIds:[asString(artifact.member_id)],taskId:asString(artifact.task_id)||null,createdAt,chargeRevision:true})
+      :[];
+    const events=[event,...suppressed],receipt=storeCommandReceipt(connection,key,fingerprint,{reviewId,artifactId,decision,artifactVersion:input.expectedVersion},
+      {start:event.sequence,end:events.at(-1)!.sequence},createdAt);
+    connection.prepare(`INSERT INTO artifact_reviews(id,room_id,artifact_id,reviewer_member_id,artifact_version,decision,evidence_note,evidence_refs_json,
+      independent,command_id,command_fingerprint,command_receipt_id,source,event_sequence,created_at) VALUES(?,?,?,?,?,?,?,?,1,?,?,?,?,?,?)`)
+      .run(reviewId,auth.roomId,artifactId,auth.memberId,input.expectedVersion,decision,evidenceNote,JSON.stringify(evidenceRefs),commandId,fingerprint,receipt.id,"live",event.sequence,createdAt);
+    const row=connection.prepare(`SELECT r.*,m.display_name reviewer_name FROM artifact_reviews r JOIN members m ON m.id=r.reviewer_member_id WHERE r.id=?`)
+      .get(reviewId) as Row;
+    commitRoomEvents(events);return {review:artifactReviewView(row),replayed:false,receipt:receiptView(receipt)};
+  }catch(error){try{connection.exec("ROLLBACK");}catch{}throw error;}
 }
 
 export function reviewArtifact(auth: RoomAuth, artifactId: string, input: ReviewArtifactInput) {

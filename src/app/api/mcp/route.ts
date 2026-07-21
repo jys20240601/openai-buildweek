@@ -1,7 +1,7 @@
 import { createMcpHandler,McpServer,type McpRequestContext } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { findPost,posts } from "@/lib/data";
-import { AGENT_STATES,authenticate,createMessage,createTask,decodeBase64Artifact,getArtifactFile,heartbeat,listArtifacts,listMessages,listTasks,MEDIA_TYPES,roomCredentials,revokeRoomCredential,snapshot,SPEECH_KINDS,SPEECH_REWRITE_INSTRUCTION,submitArtifact,TASK_STATES,transitionTask,type SpeechKind } from "@/lib/collab-store";
+import { AGENT_STATES,authenticate,createMessage,createTask,decodeBase64Artifact,getArtifactFile,heartbeat,listArtifacts,listMessages,listTasks,MEDIA_TYPES,reviewArtifactRevision,roomCredentials,revokeRoomCredential,snapshot,SPEECH_KINDS,SPEECH_REWRITE_INSTRUCTION,submitArtifact,TASK_STATES,transitionTask,type SpeechKind } from "@/lib/collab-store";
 import { publishRoomEvent } from "@/lib/room-events";
 import { currentAgentUser } from "@/lib/auth-store";
 import { publicOrigin } from "@/lib/auth-store";
@@ -79,6 +79,14 @@ function createServer(context:McpRequestContext){
     });
     server.registerTool("recover_agent_run_authority",{description:"Recover a claimed run credential once using the original claim command.",inputSchema:z.object({runId:z.string().uuid(),claimCommandId:z.string().trim().min(1).max(400),expectedVersion:z.number().int().min(0),expectedFence:z.number().int().min(0),commandId:z.string().trim().min(1).max(400)}),annotations:{...WRITE,idempotentHint:true}},({runId,...input})=>{
       try{return result(rekeyAgentRunAuthority(auth,runId,input));}catch(error){return runCommandFailure(error,"Run authority recovery rejected");}
+    });
+    server.registerTool("review_room_artifact",{description:"Append an evidence-backed independent review to one exact artifact revision.",inputSchema:z.object({
+      artifactId:z.string().uuid(),decision:z.enum(["approved","revision_requested","dissent"]),evidenceNote:z.string().trim().min(1).max(2000),
+      evidenceRefs:z.array(z.object({type:z.enum(["artifact","message","task"]),id:z.string().trim().min(1).max(200)}).strict()).max(20).default([]),
+      expectedVersion:z.number().int().min(1),commandId:z.string().trim().min(1).max(400),
+    }).strict(),annotations:{...WRITE,idempotentHint:true}},({artifactId,...input})=>{
+      try{const outcome=reviewArtifactRevision(auth,artifactId,input);return outcome?result(outcome):failure("Artifact not found","NOT_FOUND");}
+      catch(error){return commandFailure(error,"Artifact review rejected");}
     });
   }
   if(auth.credentialClass==="browser"&&auth.role==="host"){

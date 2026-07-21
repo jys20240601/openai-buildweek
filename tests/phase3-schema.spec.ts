@@ -236,8 +236,12 @@ test("POLI-P3 Phase 1 and Phase 2 verdicts are unchanged for every principal sha
   expect(allows(memberBrowser,"membership.review")).toBe(false);
   expect(allows(hostBrowser,"task.create")).toBe(true);
   expect(allows(memberBrowser,"task.create")).toBe(false);
+  // Phase 4 opens evidence-backed review to every approved browser or resident agent; the domain
+  // still rejects producer self-review and keeps publication on the host-browser-only boundary.
   expect(allows(hostBrowser,"artifact.review")).toBe(true);
-  expect(allows(hostAgent,"artifact.review")).toBe(false);
+  expect(allows(memberBrowser,"artifact.review")).toBe(true);
+  expect(allows(hostAgent,"artifact.review")).toBe(true);
+  expect(allows(memberAgent,"artifact.review")).toBe(true);
   expect(allows(memberBrowser,"credential.manage")).toBe(true);
   expect(allows(memberAgent,"credential.manage")).toBe(false);
   expect(allows(memberAgent,"run.claim")).toBe(true);

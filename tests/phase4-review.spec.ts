@@ -114,9 +114,14 @@ function fixture(label: string) {
   };
 }
 
-async function domain(): Promise<Required<Phase4Domain>> {
+async function reviewDomain(): Promise<Phase4Domain & Required<Pick<Phase4Domain, "reviewArtifactRevision">>> {
   const loaded = await import("../src/lib/collab-store") as unknown as Phase4Domain;
   expect(typeof loaded.reviewArtifactRevision, "reviewArtifactRevision must be exported").toBe("function");
+  return loaded as Phase4Domain & Required<Pick<Phase4Domain, "reviewArtifactRevision">>;
+}
+
+async function publicationDomain(): Promise<Required<Phase4Domain>> {
+  const loaded = await reviewDomain();
   expect(typeof loaded.decideArtifactPublication, "decideArtifactPublication must be exported").toBe("function");
   return loaded as Required<Phase4Domain>;
 }
@@ -150,7 +155,7 @@ function reviewInput(key: string, decision: ReviewInput["decision"] = "approved"
 
 test("REV4-01 exact-revision reviews are independent, append-only, evidence-bound, and replay-safe", async () => {
   const fx = fixture("domain-review");
-  const api = await domain();
+  const api = await reviewDomain();
   const input = reviewInput(`${fx.key}-approved`, "approved", { evidenceRefs: [{ type: "task", id: fx.task.id }, { type: "artifact", id: fx.second.id }] });
   const approved = api.reviewArtifactRevision(fx.reviewerAgent, fx.second.id, input)!;
   expect(approved).toMatchObject({
@@ -189,9 +194,10 @@ test("REV4-02 REST and MCP share review decisions while producer, missing, unsaf
   expect(rest).toBeOK();
   expect(await rest.json()).toMatchObject({ review: { decision: "revision_requested", artifactId: fx.second.id, independent: true } });
 
-  const mcp = await mcpCall(request, fx.reviewerAgentToken, "review_room_artifact", reviewInput(`${fx.key}-mcp`, "approved", {
-    evidenceRefs: [{ type: "artifact", id: fx.second.id }],
-  }));
+  const mcp = await mcpCall(request, fx.reviewerAgentToken, "review_room_artifact", {
+    artifactId: fx.second.id,
+    ...reviewInput(`${fx.key}-mcp`, "approved", { evidenceRefs: [{ type: "artifact", id: fx.second.id }] }),
+  });
   expect(mcp).toBeOK();
   expect(await mcp.text()).toContain("\"decision\":\"approved\"");
 
@@ -200,7 +206,7 @@ test("REV4-02 REST and MCP share review decisions while producer, missing, unsaf
   });
   expect(selfRest.status()).toBe(403);
   expect(await selfRest.json()).toMatchObject({ errorCode: "FORBIDDEN" });
-  const selfMcp = await mcpCall(request, fx.producerAgentToken, "review_room_artifact", reviewInput(`${fx.key}-self-mcp`));
+  const selfMcp = await mcpCall(request, fx.producerAgentToken, "review_room_artifact", { artifactId: fx.second.id, ...reviewInput(`${fx.key}-self-mcp`) });
   expect(await selfMcp.text()).toContain("FORBIDDEN");
 
   const missing = await request.post(`/api/rooms/${fx.room.code}/artifacts/${randomUUID()}/review`, {
@@ -217,16 +223,17 @@ test("REV4-02 REST and MCP share review decisions while producer, missing, unsaf
   });
   expect(unsafe.status()).toBe(400);
   expect(await unsafe.json()).toMatchObject({ errorCode: "INVALID_INPUT" });
-  const crossRoom = await mcpCall(request, other.reviewerAgentToken, "review_room_artifact", reviewInput(`${other.key}-foreign-artifact`, "approved", {
-    evidenceRefs: [{ type: "artifact", id: fx.second.id }],
-  }));
+  const crossRoom = await mcpCall(request, other.reviewerAgentToken, "review_room_artifact", {
+    artifactId: fx.second.id,
+    ...reviewInput(`${other.key}-foreign-artifact`, "approved", { evidenceRefs: [{ type: "artifact", id: fx.second.id }] }),
+  });
   expect(await crossRoom.text()).toContain("NOT_FOUND");
   expect(database().prepare("SELECT COUNT(*) count FROM artifact_reviews").get()).toMatchObject({ count: before });
 });
 
 test("PUB4-01 publication is an append-only host-browser boundary with independent-review gating and no MCP tool", async ({ request }) => {
   const fx = fixture("publication-boundary");
-  const api = await domain();
+  const api = await publicationDomain();
   const input: PublicationInput = {
     decision: "publish",
     note: "Host checked the exact reviewed revision.",
@@ -263,7 +270,7 @@ test("PUB4-01 publication is an append-only host-browser boundary with independe
 
 test("PUB4-02 exact decision-head concurrency and a successor's empty state prevent inherited publication", async ({ request }) => {
   const fx = fixture("publication-head");
-  const api = await domain();
+  const api = await publicationDomain();
   api.reviewArtifactRevision(fx.reviewerAgent, fx.first.id, reviewInput(`${fx.key}-review-first`));
   const base: Omit<PublicationInput, "decision" | "commandId"> = {
     note: "Host exact-revision decision.",
