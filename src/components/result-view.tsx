@@ -3,7 +3,6 @@
 import Link from "next/link";
 import type { ProjectedPost } from "@/lib/post-store";
 import { PostArtifacts } from "@/components/post-artifacts";
-import { ProjectionPanel } from "@/components/projection-panel";
 import { useLocale } from "@/components/locale-provider";
 
 export function ResultView({ post }: { post: ProjectedPost }) {
@@ -16,7 +15,6 @@ export function ResultView({ post }: { post: ProjectedPost }) {
         <h1>{post.title}</h1>
         <p>{t("resultIntro")}</p>
       </header>
-      <ProjectionPanel projection={post.projection} surface="results" />
       <section className="before-after">
         <article><span className="eyebrow">{t("resultTaskProgress")}</span><h2>{post.projection.progress}% {t("resultApproved")}</h2><p>{post.projection.task.approvedCount}/{post.projection.task.requiredCount} {t("resultRequiredTasks")}</p></article>
         <article><span className="eyebrow">{t("resultPublication")}</span><h2>{post.projection.publicationReady ? t("resultReady") : t("resultBlocked")}</h2><p>{post.projection.unmetGates.length ? `${post.projection.unmetGates.length}${t("resultGatesRemain")}` : t("resultGatesSatisfied")}</p></article>

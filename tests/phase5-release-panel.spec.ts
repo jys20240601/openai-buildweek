@@ -6,6 +6,7 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 import { migrateDatabase } from "../src/lib/db";
 
 const slug = "repair-public-notice-summary";
+const baseURL = process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:3107";
 const releaseUrl = `**/api/release?slug=${slug}`;
 const versionKeys = ["app", "connector", "node", "codex", "modelPolicy", "schema", "rubric"] as const;
 const checkKeys = ["application", "database", "artifactStorage", "connectorCompatibility", "publicOrigin"] as const;
@@ -273,7 +274,7 @@ test("visual-regression preserves Results hierarchy fixed order and artifact dos
 });
 
 test("semantic accessibility reduced motion and public destructive absence are enforced", async ({ browser }) => {
-  const context = await browser.newContext({ baseURL: process.env.PLAYWRIGHT_BASE_URL, reducedMotion: "reduce" });
+  const context = await browser.newContext({ baseURL, reducedMotion: "reduce" });
   const page = await context.newPage();
   try {
     await mockRelease(page, readyFixture());
