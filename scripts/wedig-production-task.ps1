@@ -10,6 +10,8 @@ param(
   [string]$PowerShellPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe",
   [ValidateRange(1, 65535)]
   [int]$Port = 3108,
+  [Parameter(Mandatory = $true)]
+  [string]$SettingsPath,
   [string]$PrincipalUser = "$env:USERDOMAIN\$env:USERNAME",
   [PSCredential]$Credential,
   [string]$FixtureStatePath,
@@ -46,6 +48,16 @@ $PowerShellPath = Resolve-LiteralPath $PowerShellPath
 if (-not (Test-Path -LiteralPath $LauncherPath -PathType Leaf)) {
   throw "The WeDig launcher is missing."
 }
+if ([string]::IsNullOrWhiteSpace($SettingsPath) -or $SettingsPath -match '["\r\n\x00]' -or
+    $SettingsPath -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+[\\/])') {
+  throw "The external settings path is invalid."
+}
+$SettingsPath = Resolve-LiteralPath $SettingsPath
+$projectBoundary = $ProjectRoot.TrimEnd([char[]]@('\', '/')) + [IO.Path]::DirectorySeparatorChar
+if ($SettingsPath -ieq $ProjectRoot -or $SettingsPath.StartsWith($projectBoundary, [StringComparison]::OrdinalIgnoreCase) -or
+    -not (Test-Path -LiteralPath $SettingsPath -PathType Leaf)) {
+  throw "The external settings path is invalid."
+}
 
 if ($FixtureStatePath -and $FixtureTaskXmlPath) { throw "Choose one task fixture source." }
 if ($FixtureStatePath -or $FixtureTaskXmlPath) {
@@ -58,12 +70,13 @@ if ($FixtureStatePath -or $FixtureTaskXmlPath) {
 if ($Credential) { $PrincipalUser = $Credential.UserName }
 
 function Get-ExpectedDefinition {
-  $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$LauncherPath`" -ExpectedPort $Port"
+  $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$LauncherPath`" -SettingsPath `"$SettingsPath`" -ExpectedPort $Port"
   return [ordered]@{
     taskName = $TaskName
     taskPath = $TaskPath
     projectRoot = $ProjectRoot
     port = $Port
+    settingsPath = $SettingsPath
     actions = @(
       [ordered]@{
         type = "Execute"
@@ -208,7 +221,7 @@ function New-ExactTaskXml {
   $actions.SetAttribute("Context", "Author")
   $execute = Add-TaskXmlElement $document $actions "Exec"
   [void](Add-TaskXmlElement $document $execute "Command" $PowerShellPath)
-  [void](Add-TaskXmlElement $document $execute "Arguments" "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$LauncherPath`" -ExpectedPort $Port")
+  [void](Add-TaskXmlElement $document $execute "Arguments" "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$LauncherPath`" -SettingsPath `"$SettingsPath`" -ExpectedPort $Port")
   [void](Add-TaskXmlElement $document $execute "WorkingDirectory" $ProjectRoot)
   return $document.OuterXml
 }
@@ -353,7 +366,7 @@ function Test-ExactTaskXml {
     $execute = Get-OnlyChild $actions "Exec"
     if (-not (Test-ExactAttributes $execute @()) -or -not (Test-ExactChildNames $execute @("Command", "Arguments", "WorkingDirectory")) -or
         -not (Test-ChildText $execute "Command" $PowerShellPath) -or
-        -not (Test-ChildText $execute "Arguments" "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$LauncherPath`" -ExpectedPort $Port") -or
+        -not (Test-ChildText $execute "Arguments" "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$LauncherPath`" -SettingsPath `"$SettingsPath`" -ExpectedPort $Port") -or
         -not (Test-ChildText $execute "WorkingDirectory" $ProjectRoot)) { return $false }
     return $true
   } catch { return $false }

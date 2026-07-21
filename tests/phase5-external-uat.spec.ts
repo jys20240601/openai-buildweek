@@ -412,15 +412,16 @@ function externalProof(testInfo: TestInfo, frozenAt = "2026-07-21T10:16:00.000Z"
   const digestPath = `${manifestPath}.sha256`;
   const candidateManifestPath = path.join(directory, "candidate-release.unfrozen.json");
   const candidateDigestPath = `${candidateManifestPath}.sha256`;
+  const baseManifest = releaseManifest("release-candidate-01", "build-candidate-01", "1.0.0-candidate", false);
   const preFreeze = writeCandidate(
     candidateManifestPath,
     candidateDigestPath,
-    releaseManifest("release-candidate-01", "build-candidate-01", "1.0.0-candidate", false),
+    baseManifest,
   );
   const frozen = writeCandidate(
     manifestPath,
     digestPath,
-    releaseManifest("release-candidate-01", "build-candidate-01", "1.0.0-candidate", true, frozenAt),
+    { ...baseManifest, frozen: true, frozenAt },
   );
   const candidate = { ...preFreeze, frozenManifestSha256: frozen.manifestSha256 };
   const tracePath = path.join(directory, "trace-proof.json");
@@ -644,6 +645,10 @@ function validator(
     "--manifest-sha256",
     mode === "validate-candidate" ? proof.candidateDigestPath! : proof.digestPath,
   ];
+  if (mode !== "validate-candidate") args.push(
+    "--candidate-manifest", proof.candidateManifestPath!,
+    "--candidate-manifest-sha256", proof.candidateDigestPath!,
+  );
   if (proof.tracePath) args.push("--trace-file", proof.tracePath);
   for (const footage of proof.footagePaths || []) args.push("--footage-file", `${footage.fileAlias}=${footage.path}`);
   return spawnSync(process.execPath, args, {
@@ -881,6 +886,8 @@ test("phase5 evidence privacy contract distinguishes rehearsal from external pro
     candidate: proof.candidate,
     manifestPath: proof.manifestPath,
     digestPath: proof.digestPath,
+    candidateManifestPath: proof.candidateManifestPath,
+    candidateDigestPath: proof.candidateDigestPath,
   };
   const external = externalEvidence(proof);
   const candidateStage = structuredClone(external);

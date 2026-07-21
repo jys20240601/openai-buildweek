@@ -662,6 +662,7 @@ test("readiness always emits five safe rows and atomically retains the last comp
   const candidateSnapshot = JSON.parse(readFileSync(snapshotPath, "utf8"));
   expect(candidateSnapshot.releaseId).toBe(releaseId);
   expect(Object.values(candidateSnapshot.checks).every((value) => JSON.stringify(value) === '{"state":"ready"}')).toBe(true);
+  const candidatePublished = readFileSync(snapshotPath, "utf8");
 
   const unsafeCanary = `${fixtureRoot}-must-not-leak`;
   const unsafeManifestSource = `${JSON.stringify({ ...manifest, releaseId: unsafeCanary }, null, 2)}\n`;
@@ -672,7 +673,7 @@ test("readiness always emits five safe rows and atomically retains the last comp
   const rejectedOutput = JSON.parse(rejected.stdout.trim());
   expect(rejectedOutput).toMatchObject({ releaseId: null, ready: false });
   expect(JSON.stringify(rejectedOutput)).not.toContain(unsafeCanary);
-  expect(readFileSync(snapshotPath, "utf8")).toBe(previous);
+  expect(readFileSync(snapshotPath, "utf8")).toBe(candidatePublished);
   writeFileSync(manifestPath, manifestSource);
   writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(manifestSource).digest("hex")}\n`);
 

@@ -15,9 +15,9 @@ const ROOT_KEYS = [
   "footage",
   "limitations",
 ];
-const CANDIDATE_KEYS = ["manifestSha256", "releaseId", "sourceCommit", "buildId", "schemaVersion", "versions"];
+const CANDIDATE_KEYS = ["manifestSha256", "frozenManifestSha256", "releaseId", "sourceCommit", "buildId", "schemaVersion", "versions"];
 const VERSION_KEYS = ["app", "connector", "node", "codex", "modelPolicy", "schema", "rubric"];
-const TIMING_KEYS = ["startedAt", "endedAt", "elapsedMs"];
+const TIMING_KEYS = ["startedAt", "endedAt", "rebootEndedAt", "elapsedMs"];
 const ACTOR_KEYS = [
   "hostAccountAlias",
   "producerAccountAlias",
@@ -265,17 +265,22 @@ function proofFileFact(path, maximum, code) {
   return { sha256: hash.digest("hex"), byteSize: stats.size };
 }
 
-function parseManifest(manifestPath, digestPath) {
+function parseManifest(manifestPath, digestPath, command) {
   const manifestBytes = readBounded(manifestPath, 256 * 1024, "candidate-manifest-input");
   const detached = readBounded(digestPath, 1024, "candidate-digest-input").toString("utf8").trim().toLowerCase();
   const computed = createHash("sha256").update(manifestBytes).digest("hex");
   if (!SHA256.test(detached) || detached !== computed) reject("manifest-digest-mismatch");
   const manifest = parseJson(manifestBytes.toString("utf8"), "invalid-candidate-manifest");
   exact(manifest, MANIFEST_KEYS, "candidate-manifest-fields");
-  if (manifest.schemaVersion !== 1 || manifest.frozen !== true) reject("candidate-manifest-state");
+  if (manifest.schemaVersion !== 1 || typeof manifest.frozen !== "boolean") reject("candidate-manifest-state");
   text(manifest.releaseId, MANIFEST_IDENTIFIER, "candidate-manifest-release");
   text(manifest.createdAt, ISO_UTC, "candidate-manifest-created");
-  text(manifest.frozenAt, ISO_UTC, "candidate-manifest-frozen");
+  if (command === "validate-candidate") {
+    if (manifest.frozen !== false || manifest.frozenAt !== null) reject("candidate-manifest-state");
+  } else {
+    if (manifest.frozen !== true) reject("candidate-manifest-state");
+    text(manifest.frozenAt, ISO_UTC, "candidate-manifest-frozen");
+  }
   text(manifest.sourceCommit, SOURCE_COMMIT, "candidate-manifest-commit");
   text(manifest.buildId, MANIFEST_IDENTIFIER, "candidate-manifest-build");
   const versions = record(manifest.versions, "candidate-manifest-versions");
@@ -322,13 +327,22 @@ function validate(raw, command, proofInputs) {
   exact(value, ROOT_KEYS, "root-fields");
   if (value.schemaVersion !== 1) reject("schema-version");
   if (value.executionMode !== "external" && value.executionMode !== "automated-rehearsal") reject("execution-mode");
-  const expectedMode = command === "validate" ? "external" : "automated-rehearsal";
+  const external = command !== "validate-rehearsal";
+  const expectedMode = external ? "external" : "automated-rehearsal";
   if (value.executionMode !== expectedMode) reject("mode-overclaim");
 
-  const manifestProof = parseManifest(proofInputs.manifestPath, proofInputs.digestPath);
+  const manifestProof = parseManifest(proofInputs.manifestPath, proofInputs.digestPath, command);
+  const candidateManifestProof = command === "validate-candidate"
+    ? manifestProof
+    : parseManifest(proofInputs.candidateManifestPath, proofInputs.candidateDigestPath, "validate-candidate");
   const candidate = record(value.candidate, "candidate");
   exact(candidate, CANDIDATE_KEYS, "candidate-fields");
   text(candidate.manifestSha256, SHA256, "candidate-manifest-sha256");
+  const frozenManifestSha256 = nullable(
+    candidate.frozenManifestSha256,
+    (entry, code) => text(entry, SHA256, code),
+    "candidate-frozen-manifest-sha256",
+  );
   text(candidate.releaseId, IDENTIFIER, "candidate-release");
   text(candidate.sourceCommit, SOURCE_COMMIT, "candidate-commit");
   text(candidate.buildId, IDENTIFIER, "candidate-build");
@@ -336,20 +350,37 @@ function validate(raw, command, proofInputs) {
   const versions = record(candidate.versions, "candidate-versions");
   exact(versions, VERSION_KEYS, "candidate-version-fields");
   for (const key of VERSION_KEYS) text(versions[key], MANIFEST_IDENTIFIER, "candidate-version");
-  if (candidate.manifestSha256 !== manifestProof.digest ||
-    candidate.releaseId !== manifestProof.manifest.releaseId ||
-    candidate.sourceCommit !== manifestProof.manifest.sourceCommit ||
-    candidate.buildId !== manifestProof.manifest.buildId ||
-    candidate.schemaVersion !== Number(manifestProof.versions.schema) ||
-    VERSION_KEYS.some((key) => versions[key] !== manifestProof.versions[key])) reject("candidate-manifest-mismatch");
+  if (candidate.manifestSha256 !== candidateManifestProof.digest ||
+    (command === "validate-candidate" && frozenManifestSha256 !== null) ||
+    (command !== "validate-candidate" && (frozenManifestSha256 !== manifestProof.digest || candidate.manifestSha256 === frozenManifestSha256)) ||
+    candidate.releaseId !== candidateManifestProof.manifest.releaseId ||
+    candidate.sourceCommit !== candidateManifestProof.manifest.sourceCommit ||
+    candidate.buildId !== candidateManifestProof.manifest.buildId ||
+    candidate.schemaVersion !== Number(candidateManifestProof.versions.schema) ||
+    VERSION_KEYS.some((key) => versions[key] !== candidateManifestProof.versions[key])) reject("candidate-manifest-mismatch");
+  if (command !== "validate-candidate" && (
+    candidateManifestProof.manifest.releaseId !== manifestProof.manifest.releaseId ||
+    candidateManifestProof.manifest.createdAt !== manifestProof.manifest.createdAt ||
+    candidateManifestProof.manifest.sourceCommit !== manifestProof.manifest.sourceCommit ||
+    candidateManifestProof.manifest.buildId !== manifestProof.manifest.buildId ||
+    JSON.stringify(candidateManifestProof.versions) !== JSON.stringify(manifestProof.versions) ||
+    JSON.stringify(candidateManifestProof.manifest.compatibility) !== JSON.stringify(manifestProof.manifest.compatibility)
+  )) reject("manifest-transition-mismatch");
 
   const timing = record(value.timing, "timing");
   exact(timing, TIMING_KEYS, "timing-fields");
   const startedAt = text(timing.startedAt, ISO_UTC, "timing-start");
   const endedAt = text(timing.endedAt, ISO_UTC, "timing-end");
+  const rebootEndedAt = nullable(timing.rebootEndedAt, (entry, code) => text(entry, ISO_UTC, code), "timing-reboot-end");
   const elapsedMs = integer(timing.elapsedMs, 1, "timing-elapsed");
   const calculatedElapsed = Date.parse(endedAt) - Date.parse(startedAt);
   if (!Number.isFinite(calculatedElapsed) || calculatedElapsed !== elapsedMs || elapsedMs > 24 * 60 * 60_000) reject("timing-mismatch");
+  if (external) {
+    if (rebootEndedAt === null || Date.parse(rebootEndedAt) < Date.parse(endedAt)) reject("reboot-timing");
+    if (command === "validate" && Date.parse(manifestProof.manifest.frozenAt) < Date.parse(rebootEndedAt)) reject("freeze-timing");
+  } else if (rebootEndedAt !== null) {
+    reject("rehearsal-reboot-overclaim");
+  }
 
   const actors = record(value.actors, "actors");
   exact(actors, ACTOR_KEYS, "actor-fields");
@@ -363,7 +394,7 @@ function validate(raw, command, proofInputs) {
   exact(separation, SEPARATION_KEYS, "separation-fields");
   for (const key of SEPARATION_KEYS.slice(0, 5)) boolean(separation[key], "separation-value");
   if (!separation.independentAccounts || !separation.reviewerIsNotProducer) reject("identity-separation");
-  if (command === "validate") {
+  if (external) {
     if (!separation.independentMachines || !separation.cleanBrowserAndMachine || !separation.githubIdentityNeverSeenBefore) reject("external-separation");
     if (new Set(machineAliases).size !== machineAliases.length) reject("machine-reuse");
     if (separation.machineSeparationAttestation !== "human-attested" || separation.freshIdentityAttestation !== "human-attested") reject("external-attestation");
@@ -402,7 +433,7 @@ function validate(raw, command, proofInputs) {
   exact(footage, FOOTAGE_KEYS, "footage-fields");
   if (!Array.isArray(footage.references) || footage.references.length > 12) reject("footage-references");
 
-  if (command === "validate") {
+  if (external) {
     if (trace.proofStatus !== "verified" || boolean(trace.claimable, "trace-claimable") !== true ||
       boolean(trace.exportPassed, "trace-export") !== true || boolean(trace.correlationComplete, "trace-correlation") !== true) reject("trace-incomplete");
     text(trace.fileAlias, TRACE_ALIAS, "trace-alias");
@@ -444,7 +475,7 @@ function validate(raw, command, proofInputs) {
   const limitations = record(value.limitations, "limitations");
   exact(limitations, LIMITATION_KEYS, "limitation-fields");
   for (const key of LIMITATION_KEYS) boolean(limitations[key], "limitation-value");
-  if (command === "validate") {
+  if (external) {
     if (limitations.rehearsalOnly || limitations.physicalMachineProofPending || limitations.githubOAuthProofPending) reject("external-proof-pending");
   } else if (!limitations.rehearsalOnly || !limitations.physicalMachineProofPending || !limitations.githubOAuthProofPending) {
     reject("rehearsal-limitations");
@@ -453,13 +484,15 @@ function validate(raw, command, proofInputs) {
   return {
     valid: true,
     executionMode: value.executionMode,
+    validationStage: command === "validate-candidate" ? "candidate" : "frozen",
     externalProofPending: command === "validate-rehearsal",
     trustBoundary: {
-      machineAndFreshAccountFacts: command === "validate" ? "human-attested-not-automated" : "pending-not-claimable",
-      traceAndFootageProof: command === "validate" ? "file-verified" : "pending-not-claimable",
+      machineAndFreshAccountFacts: external ? "human-attested-not-automated" : "pending-not-claimable",
+      traceAndFootageProof: external ? "file-verified" : "pending-not-claimable",
     },
     candidate: {
       manifestSha256: candidate.manifestSha256,
+      frozenManifestSha256,
       releaseId: candidate.releaseId,
       sourceCommit: candidate.sourceCommit,
       buildId: candidate.buildId,
@@ -493,18 +526,23 @@ function validate(raw, command, proofInputs) {
 
 try {
   const command = process.argv[2];
-  if (command !== "validate" && command !== "validate-rehearsal") reject("command");
+  if (command !== "validate" && command !== "validate-candidate" && command !== "validate-rehearsal") reject("command");
   const input = valueAfter("--input");
   const manifestPath = valueAfter("--manifest");
   const digestPath = valueAfter("--manifest-sha256");
+  const candidateManifestPath = valueAfter("--candidate-manifest");
+  const candidateDigestPath = valueAfter("--candidate-manifest-sha256");
   const tracePaths = valuesAfter("--trace-file");
   if (!input) reject("input");
   if (!manifestPath || !digestPath) reject("candidate-proof-input");
+  if (command !== "validate-candidate" && (!candidateManifestPath || !candidateDigestPath)) reject("candidate-proof-input");
   if (tracePaths.length > 1) reject("trace-proof-input");
   const raw = readBounded(input, 256 * 1024, "input-too-large").toString("utf8");
   const output = validate(raw, command, {
     manifestPath,
     digestPath,
+    candidateManifestPath,
+    candidateDigestPath,
     tracePath: tracePaths[0],
     footage: footageInputs(),
   });
