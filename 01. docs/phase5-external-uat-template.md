@@ -15,7 +15,9 @@
 
 `validate` requires `--manifest`, `--manifest-sha256`, `--trace-file`, and one `--footage-file alias=path` per footage reference. The validator hashes those files; file paths are never emitted.
 
-The trace file must be the alias-only `wedig.phase5.trace.v1` JSON exported by `phase5-trace-export`. Its task/run/artifact/review/publication chain and final checksum must match this evidence. Each footage path must end in `.webm` or `.mp4` and contain the corresponding EBML/WebM or ISO BMFF `ftyp` container structure, not renamed text or JSON.
+The trace file must be the alias-only `wedig.phase5.trace.v1` JSON exported by `phase5-trace-export`. Its event window must fall within the recorded UAT window with at most 60 seconds of clock skew. Actor roles are limited to `host` and `member`. Allowed receipt capabilities are `task.create`, `task.write`, `run.claim`, `run.rekey`, `run.transition`, `agent.run.claim`, `agent.run.renew`, `agent.run.transition`, `agent.run.release`, `agent.run.cancel`, `agent.run.retry`, `artifact.submit`, `artifact.write`, `artifact.review`, and `artifact.publish`. Review and publication rows must bind the same actor, artifact, receipt, event, audit, timestamp, and decision chain, and the final checksum must match this evidence.
+
+Each footage path must end in `.webm` or `.mp4` and contain parseable duration metadata plus a media track/block (WebM) or track/media-data boxes (MP4), not renamed text, JSON, or marker-only bytes. Parsed duration must be at least one second, and every declared timestamp must fit inside it with at most 0.5 seconds of container-rounding tolerance.
 
 `validate-rehearsal` accepts only the manifest inputs. Machine/fresh-GitHub, trace, and footage proof must remain explicitly pending and not claimable; rehearsal never closes OPS-05.
 
