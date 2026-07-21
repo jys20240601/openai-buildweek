@@ -41,10 +41,22 @@ if ($SettingsPath) {
   $ReleaseManifestPath = [string]$settings.releaseManifestPath
   $ReadinessPath = [string]$settings.readinessPath
   $TunnelMetricsUrl = [string]$settings.tunnelMetricsUrl
+  $NodeExecutable = [string]$settings.nodeExecutable
   $ObservedNodeVersion = [string]$settings.observedNodeVersion
   $ObservedCodexVersion = [string]$settings.observedCodexVersion
   $ObservedConnectorVersion = [string]$settings.observedConnectorVersion
 }
+
+if ([string]::IsNullOrWhiteSpace($NodeExecutable)) { throw "The readiness Node executable is invalid." }
+try {
+  if ($NodeExecutable -match '^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+[\\/])') {
+    $NodeExecutable = Full-Path $NodeExecutable
+  } else {
+    $nodeCommand = Get-Command -Name $NodeExecutable -CommandType Application -ErrorAction Stop
+    $NodeExecutable = Full-Path ([string]$nodeCommand.Source)
+  }
+  if (-not (Test-Path -LiteralPath $NodeExecutable -PathType Leaf)) { throw "invalid" }
+} catch { throw "The readiness Node executable is invalid." }
 
 $BaseUrl = $BaseUrl.TrimEnd("/")
 $PublicOrigin = $PublicOrigin.TrimEnd("/")
@@ -145,7 +157,7 @@ try {
   try {
     $priorProbe = $env:WEDIG_DB_PROBE
     $env:WEDIG_DB_PROBE = $probe
-    $result = & $NodeExecutable -e 'eval(process.env.WEDIG_DB_PROBE)' $DataPath 2>$null
+    $result = & $NodeExecutable --no-warnings -e 'eval(process.env.WEDIG_DB_PROBE)' $DataPath 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $result) { return $null }
     return ([string]$result | ConvertFrom-Json)
   } catch { return $null }
