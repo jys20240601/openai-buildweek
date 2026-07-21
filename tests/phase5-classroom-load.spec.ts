@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
@@ -481,36 +481,74 @@ test("runner rejects a canonical output-root junction before its first filesyste
   }
 });
 
-test("forced post-start failure removes owned build dist attempt roots and server child in finally", () => {
+test("an early report mkdir failure still attempts every bounded cleanup target", () => {
   test.setTimeout(10 * 60_000);
   const resultsRoot = path.join(workspaceRoot, "test-results");
-  mkdirSync(resultsRoot, { recursive: true });
-  const before = new Set(readdirSync(resultsRoot).filter((name) => name.startsWith("phase5-load-")));
-  let probeRoot: string | undefined;
+  const runRoot = path.join(resultsRoot, `phase5-load-mkdir-failure-${process.pid}-${Date.now()}`);
+  mkdirSync(runRoot, { recursive: true });
+  writeFileSync(path.join(runRoot, "reports"), "blocks mkdir", "utf8");
+  for (const name of ["attempt-1", "attempt-2", "build", "dist"]) mkdirSync(path.join(runRoot, name), { recursive: true });
   try {
     const result = spawnSync(process.execPath, [runnerPath], {
       cwd: workspaceRoot,
       encoding: "utf8",
-      env: { ...process.env, PHASE5_LOAD_TEST_RUN: "1", PHASE5_LOAD_TEST_FAILURE: "after_server_start" },
+      env: { ...process.env, PHASE5_LOAD_TEST_RUN: "1", PHASE5_LOAD_TEST_ROOT: runRoot },
       timeout: 9 * 60_000,
       maxBuffer: 8 * 1024 * 1024,
     });
     expect(result.status, result.stderr || result.stdout).not.toBe(0);
-    const created = readdirSync(resultsRoot)
-      .filter((name) => name.startsWith("phase5-load-") && !before.has(name))
-      .map((name) => path.join(resultsRoot, name));
-    const probes = created.filter((root) => existsSync(path.join(root, "reports", "cleanup-probe.json")));
-    expect(probes).toHaveLength(1);
-    probeRoot = probes[0];
-    const evidence = JSON.parse(readFileSync(path.join(probeRoot, "reports", "cleanup-probe.json"), "utf8")) as Record<string, unknown>;
-    expect(evidence).toEqual({ ownedChildren: 0, buildRemoved: true, distRemoved: true, attemptRootsRemoved: true });
-    expect(readdirSync(probeRoot).filter((name) => name === "build" || name === "dist" || name.startsWith("attempt-"))).toEqual([]);
+    const diagnostic = JSON.parse(result.stderr.trim().split(/\r?\n/).at(-1) || "{}") as Record<string, unknown>;
+    expect(diagnostic).toEqual({
+      originalFailure: "report_mkdir_failed",
+      childStopsAttempted: 0,
+      rootCleanupAttempted: ["attempt_1", "attempt_2", "build", "dist"],
+      cleanupFailures: [],
+      ownedChildrenRemaining: 0,
+    });
+    expect(readdirSync(runRoot)).toEqual(["reports"]);
   } finally {
-    if (probeRoot) {
-      const resolved = path.resolve(probeRoot), boundary = path.resolve(resultsRoot);
-      expect(resolved.startsWith(`${boundary}${path.sep}`) && path.basename(resolved).startsWith("phase5-load-")).toBe(true);
-      rmSync(resolved, { recursive: true, force: true });
-    }
+    const resolved = path.resolve(runRoot), boundary = path.resolve(resultsRoot);
+    expect(resolved.startsWith(`${boundary}${path.sep}`) && path.basename(resolved).startsWith("phase5-load-")).toBe(true);
+    rmSync(resolved, { recursive: true, force: true });
+  }
+});
+
+test("one cleanup failure preserves the post-start failure and does not skip later cleanup", () => {
+  test.setTimeout(10 * 60_000);
+  const resultsRoot = path.join(workspaceRoot, "test-results");
+  const runRoot = path.join(resultsRoot, `phase5-load-cleanup-failure-${process.pid}-${Date.now()}`);
+  mkdirSync(resultsRoot, { recursive: true });
+  try {
+    const result = spawnSync(process.execPath, [runnerPath], {
+      cwd: workspaceRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PHASE5_LOAD_TEST_RUN: "1",
+        PHASE5_LOAD_TEST_ROOT: runRoot,
+        PHASE5_LOAD_TEST_FAILURE: "after_server_start",
+        PHASE5_LOAD_TEST_CLEANUP_FAILURE: "attempt_1",
+      },
+      timeout: 9 * 60_000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    expect(result.status, result.stderr || result.stdout).not.toBe(0);
+    const evidence = JSON.parse(readFileSync(path.join(runRoot, "reports", "cleanup-probe.json"), "utf8")) as Record<string, unknown>;
+    expect(evidence).toEqual({
+      originalFailure: "test_failure_after_server_start",
+      childStopsAttempted: 0,
+      rootCleanupAttempted: ["attempt_1", "attempt_2", "build", "dist"],
+      cleanupFailures: [{ target: "attempt_1", category: "cleanup_failed" }],
+      ownedChildrenRemaining: 0,
+    });
+    expect(existsSync(path.join(runRoot, "attempt-1"))).toBe(true);
+    expect(existsSync(path.join(runRoot, "attempt-2"))).toBe(false);
+    expect(existsSync(path.join(runRoot, "build"))).toBe(false);
+    expect(existsSync(path.join(runRoot, "dist"))).toBe(false);
+  } finally {
+    const resolved = path.resolve(runRoot), boundary = path.resolve(resultsRoot);
+    expect(resolved.startsWith(`${boundary}${path.sep}`) && path.basename(resolved).startsWith("phase5-load-")).toBe(true);
+    rmSync(resolved, { recursive: true, force: true });
   }
 });
 

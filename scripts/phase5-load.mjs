@@ -1323,13 +1323,37 @@ function prepareLoad() {
   return assertGeneratedLayout(createLoadLayout(runRoot, path.basename(runRoot).slice("phase5-load-".length)));
 }
 
+function executionFailureCategory(error) {
+  if (!(error instanceof Error)) return "runner_failed";
+  if (error.message === "REPORT_MKDIR_FAILED") return "report_mkdir_failed";
+  if (error.message === "TEST_FAILURE_AFTER_SERVER_START") return "test_failure_after_server_start";
+  return "runner_failed";
+}
+
+function assertCleanupTarget(runRoot, target) {
+  const testResults = path.join(WORKSPACE_ROOT, "test-results");
+  if (!inside(runRoot, target) || hasReparseAncestor(testResults, target)) throw new Error("UNSAFE_GENERATED_ROOT");
+  const canonicalTestResults = canonicalExistingAncestors(testResults);
+  const canonicalRunRoot = canonicalExistingAncestors(runRoot);
+  const canonicalTarget = canonicalExistingAncestors(target);
+  const canonicalLiveData = canonicalExistingAncestors(path.join(WORKSPACE_ROOT, ".data"));
+  if (!sameOrInside(canonicalTestResults, canonicalTarget)
+    || !sameOrInside(canonicalRunRoot, canonicalTarget)
+    || sameOrInside(canonicalLiveData, canonicalTarget)) throw new Error("UNSAFE_GENERATED_ROOT");
+}
+
 async function executeLoad(layout) {
   const { tag, runRoot, distRoot, reportRoot, buildRoot, buildDatabase, buildArtifacts } = layout;
   const ownedChildren = new Set();
-  const attemptRoots = [];
   let aggregate;
-  mkdirSync(reportRoot, { recursive: true });
+  let primaryError;
+  const cleanup = { childStopsAttempted: 0, rootCleanupAttempted: [], failures: [] };
   try {
+    try {
+      mkdirSync(reportRoot, { recursive: true });
+    } catch {
+      throw new Error("REPORT_MKDIR_FAILED");
+    }
     mkdirSync(path.dirname(buildDatabase), { recursive: true });
     mkdirSync(buildArtifacts, { recursive: true });
     const relativeDist = path.relative(WORKSPACE_ROOT, distRoot).replaceAll(path.sep, "/");
@@ -1350,7 +1374,6 @@ async function executeLoad(layout) {
       const attempt = attemptLayout.attempt;
       const port = await availablePort();
       const attemptRoot = attemptLayout.root;
-      attemptRoots.push(attemptRoot);
       const target = {
         origin: `http://127.0.0.1:${port}`,
         port,
@@ -1368,25 +1391,60 @@ async function executeLoad(layout) {
     aggregate = aggregateClassroomAttempts(attempts);
     persistJson(reportRoot, CLASSROOM_PROFILE.version, aggregate);
     persistMarkdown(reportRoot, CLASSROOM_PROFILE.version, aggregate);
+  } catch (error) {
+    primaryError = error;
   } finally {
-    for (const child of [...ownedChildren]) if (await stopOwnedChild(child)) ownedChildren.delete(child);
-    for (const attemptRoot of attemptRoots) {
-      if (!inside(runRoot, attemptRoot) || !path.basename(attemptRoot).startsWith("attempt-")) throw new Error("UNSAFE_GENERATED_ROOT");
-      rmSync(attemptRoot, { recursive: true, force: true });
+    for (const child of [...ownedChildren]) {
+      cleanup.childStopsAttempted += 1;
+      try {
+        if (!await stopOwnedChild(child)) throw new Error("OWNED_CHILD_CLEANUP_FAILED");
+        ownedChildren.delete(child);
+      } catch {
+        cleanup.failures.push({ target: "owned_child", category: "cleanup_failed" });
+      }
     }
-    if (!inside(runRoot, buildRoot) || !inside(runRoot, distRoot)) throw new Error("UNSAFE_GENERATED_ROOT");
-    rmSync(buildRoot, { recursive: true, force: true });
-    rmSync(distRoot, { recursive: true, force: true });
-    if (process.env.PHASE5_LOAD_TEST_RUN === "1" && process.env.PHASE5_LOAD_TEST_FAILURE === "after_server_start") {
-      persistJson(reportRoot, "cleanup-probe", {
-        ownedChildren: ownedChildren.size,
-        buildRemoved: !existsSync(buildRoot),
-        distRemoved: !existsSync(distRoot),
-        attemptRootsRemoved: attemptRoots.every((attemptRoot) => !existsSync(attemptRoot)),
-      });
+    const cleanupTargets = [
+      ...layout.attempts.map((attempt) => ({ label: `attempt_${attempt.attempt}`, target: attempt.root })),
+      { label: "build", target: buildRoot },
+      { label: "dist", target: distRoot },
+    ];
+    for (const { label, target } of cleanupTargets) {
+      cleanup.rootCleanupAttempted.push(label);
+      try {
+        assertCleanupTarget(runRoot, target);
+        if (process.env.PHASE5_LOAD_TEST_RUN === "1" && process.env.PHASE5_LOAD_TEST_CLEANUP_FAILURE === label) {
+          throw new Error("TEST_CLEANUP_FAILURE");
+        }
+        rmSync(target, { recursive: true, force: true });
+      } catch {
+        cleanup.failures.push({ target: label, category: "cleanup_failed" });
+      }
     }
-    if (ownedChildren.size > 0) throw new Error("OWNED_CHILD_CLEANUP_FAILED");
+    const cleanupDiagnostic = () => ({
+      originalFailure: primaryError ? executionFailureCategory(primaryError) : null,
+      childStopsAttempted: cleanup.childStopsAttempted,
+      rootCleanupAttempted: cleanup.rootCleanupAttempted,
+      cleanupFailures: cleanup.failures,
+      ownedChildrenRemaining: ownedChildren.size,
+    });
+    if (process.env.PHASE5_LOAD_TEST_RUN === "1" && primaryError) {
+      try {
+        if (existsSync(reportRoot) && lstatSync(reportRoot).isDirectory()) {
+          assertCleanupTarget(runRoot, reportRoot);
+          persistJson(reportRoot, "cleanup-probe", cleanupDiagnostic());
+        }
+      } catch {
+        cleanup.failures.push({ target: "cleanup_probe", category: "report_failed" });
+      }
+    }
+    if (primaryError || cleanup.failures.length > 0) {
+      try {
+        process.stderr.write(`${JSON.stringify(cleanupDiagnostic())}\n`);
+      } catch {}
+    }
   }
+  if (primaryError) throw primaryError;
+  if (cleanup.failures.length > 0) throw new Error("CLEANUP_FAILED");
   process.stdout.write(JSON.stringify(aggregate));
   if (!aggregate.claimable) process.exitCode = 1;
 }
@@ -1397,11 +1455,31 @@ async function main() {
     const filePath = path.join(WORKSPACE_ROOT, name);
     return { filePath, content: readFileSync(filePath) };
   });
+  let primaryError;
+  const metadataCleanupFailures = [];
   try {
     await executeLoad(layout);
+  } catch (error) {
+    primaryError = error;
   } finally {
-    for (const file of generatedMetadata) writeFileSync(file.filePath, file.content);
+    for (const file of generatedMetadata) {
+      try {
+        writeFileSync(file.filePath, file.content);
+      } catch {
+        metadataCleanupFailures.push({ target: path.basename(file.filePath), category: "restore_failed" });
+      }
+    }
   }
+  if (metadataCleanupFailures.length > 0) {
+    try {
+      process.stderr.write(`${JSON.stringify({
+        originalFailure: primaryError ? executionFailureCategory(primaryError) : null,
+        metadataCleanupFailures,
+      })}\n`);
+    } catch {}
+  }
+  if (primaryError) throw primaryError;
+  if (metadataCleanupFailures.length > 0) throw new Error("METADATA_CLEANUP_FAILED");
 }
 
 if (path.resolve(process.argv[1] || "") === path.resolve(SCRIPT_PATH)) {
