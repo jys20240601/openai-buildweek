@@ -20,7 +20,7 @@ function legacyDatabase(target:string){
   const database=new DatabaseSync(target);database.exec("PRAGMA foreign_keys=ON");return database;
 }
 function freshDatabase(target:string){
-  const database=new DatabaseSync(target);database.exec("PRAGMA foreign_keys=ON");migrateDatabase(database);return database;
+  const database=new DatabaseSync(target);database.exec("PRAGMA foreign_keys=ON");migrateDatabase(database,MIGRATION_COUNT);return database;
 }
 function columnNames(database:DatabaseSync,table:string){
   return new Set((database.prepare(`PRAGMA table_info(${table})`).all() as Array<{name:string}>).map((row)=>row.name));
@@ -64,7 +64,7 @@ test("SCHM-01 migration 12 applies to a fresh database and declares every Phase 
 test("SCHM-01 migration 12 is idempotent and carries a legacy database forward without loss",async({},testInfo)=>{
   const target=testInfo.outputPath("legacy.sqlite"),database=legacyDatabase(target);
   try{
-    migrateDatabase(database);migrateDatabase(database);
+    migrateDatabase(database,MIGRATION_COUNT);migrateDatabase(database,MIGRATION_COUNT);
     expect(database.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({count:MIGRATION_COUNT});
     expect(database.prepare("SELECT id,display_name FROM members WHERE id='legacy-member'").get())
       .toMatchObject({id:"legacy-member",display_name:"Legacy User"});
