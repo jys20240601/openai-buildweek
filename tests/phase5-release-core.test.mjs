@@ -229,6 +229,27 @@ test("dispatcher accepts a child terminated by signal as fully stopped", async (
   assert.equal(dispatcher.childExited({ exitCode: null, signalCode: null }), false);
 });
 
+test("dispatcher keeps Playwright report metadata independent of CI provider decoration", () => {
+  const dispatcher = require(dispatcherPath);
+  assert.equal(typeof dispatcher.playwrightEnvironment, "function", "PHASE5_RED_CI_METADATA_ISOLATION_MISSING");
+  const source = {
+    CI: "1",
+    GITHUB_ACTIONS: "true",
+    GITLAB_CI: "true",
+    JENKINS_URL: "https://jenkins.invalid",
+    BUILD_URL: "https://jenkins.invalid/build/1",
+    GITHUB_SHA: "abc123",
+    KEEP: "value",
+  };
+  const isolated = dispatcher.playwrightEnvironment(source);
+  assert.equal(isolated.CI, "1");
+  assert.equal(isolated.GITHUB_SHA, "abc123");
+  assert.equal(isolated.KEEP, "value");
+  for (const key of ["GITHUB_ACTIONS", "GITLAB_CI", "JENKINS_URL", "BUILD_URL"])
+    assert.equal(isolated[key], undefined);
+  assert.equal(source.GITHUB_ACTIONS, "true", "source environment was mutated");
+});
+
 test("controller requires authenticated CI, strict task proof, resumable final freeze, and public artifact SHA", () => {
   assert.equal(existsSync(controllerPath), true, "PHASE5_RED_RELEASE_CONTROLLER_MISSING");
   const standaloneEnv = { ...process.env };
