@@ -22,6 +22,25 @@ export const CLASSROOM_PROFILE = Object.freeze({
   attempts: 2,
 });
 
+export const EXPECTED_OPERATIONS_PER_ATTEMPT = CLASSROOM_PROFILE.members * 2
+  + CLASSROOM_PROFILE.sseReaders
+  + CLASSROOM_PROFILE.protocolConnectors * 4
+  + CLASSROOM_PROFILE.messages
+  + CLASSROOM_PROFILE.snapshots
+  + CLASSROOM_PROFILE.tasks
+  + CLASSROOM_PROFILE.artifacts * 2
+  + CLASSROOM_PROFILE.presenceWrites
+  + CLASSROOM_PROFILE.healthChecks
+  + CLASSROOM_PROFILE.publicPages
+  + 1;
+
+export const EXPECTED_RECEIPTS_PER_ATTEMPT = CLASSROOM_PROFILE.members
+  + CLASSROOM_PROFILE.protocolConnectors * 2
+  + CLASSROOM_PROFILE.presenceWrites
+  + CLASSROOM_PROFILE.messages
+  + CLASSROOM_PROFILE.tasks
+  + CLASSROOM_PROFILE.artifacts;
+
 export const METRIC_DEFINITIONS = Object.freeze({
   requestBytes: "UTF-8 bytes via Buffer.byteLength(serialized request, utf8)",
   responseBytes: "UTF-8 bytes via Buffer.byteLength(serialized response, utf8)",
@@ -83,6 +102,26 @@ const WORKLOAD_KEYS = Object.freeze([
   "healthChecks",
   "publicPages",
 ]);
+const ATTEMPT_INPUT_KEYS = Object.freeze([
+  "attempt",
+  "profile",
+  "status",
+  "target",
+  "totals",
+  "workload",
+  "sizes",
+  "latencySamples",
+  "unexpected5xx",
+  "timeouts",
+  "eventContinuity",
+  "receiptUniqueness",
+  "artifactChecksums",
+  "failures",
+  "receiptIds",
+]);
+const COUNT_KEYS = Object.freeze(["planned", "attempted", "passed", "failed"]);
+const SIZE_KEYS = Object.freeze(["requestBytes", "responseBytes", "payloadBytes", "userTextCodePoints", "artifactBytes"]);
+const TARGET_SUMMARY_KEYS = Object.freeze(["scope", "port", "dist", "database", "artifacts"]);
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const WORKSPACE_ROOT = path.resolve(path.dirname(SCRIPT_PATH), "..");
 const NEXT_CLI = path.join(WORKSPACE_ROOT, "node_modules", "next", "dist", "bin", "next");
@@ -190,12 +229,78 @@ function safeCounts(value) {
   };
 }
 
-function safeAttempt(attempt) {
+function exactKeys(value, keys) {
+  return !!value && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(value).length === keys.length
+    && keys.every((key) => Object.hasOwn(value, key));
+}
+
+function exactProfile(value) {
+  try {
+    validateClassroomProfile(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeAttempt(attempt, expectedAttempt) {
+  const attemptShapeValid = exactKeys(attempt, ATTEMPT_INPUT_KEYS);
+  const profileValid = exactProfile(attempt?.profile);
+  const targetShapeValid = exactKeys(attempt?.target, TARGET_SUMMARY_KEYS)
+    && attempt.target.scope === "loopback"
+    && Number.isSafeInteger(attempt.target.port)
+    && attempt.target.port >= 1024
+    && attempt.target.port <= 65_535
+    && attempt.target.port !== 3108
+    && attempt.target.dist === "isolated"
+    && attempt.target.database === "isolated"
+    && attempt.target.artifacts === "isolated";
   const targetPort = Number.isSafeInteger(attempt.target?.port) && attempt.target.port >= 1024 && attempt.target.port <= 65_535 && attempt.target.port !== 3108
     ? attempt.target.port
     : null;
+  const totalsShapeValid = exactKeys(attempt?.totals, COUNT_KEYS)
+    && COUNT_KEYS.every((key) => Number.isSafeInteger(attempt.totals[key]) && attempt.totals[key] >= 0);
+  const workloadShapeValid = exactKeys(attempt?.workload, WORKLOAD_KEYS)
+    && WORKLOAD_KEYS.every((name) => exactKeys(attempt.workload[name], COUNT_KEYS)
+      && COUNT_KEYS.every((key) => Number.isSafeInteger(attempt.workload[name][key]) && attempt.workload[name][key] >= 0));
+  const sizesShapeValid = exactKeys(attempt?.sizes, SIZE_KEYS)
+    && SIZE_KEYS.every((key) => Number.isSafeInteger(attempt.sizes[key]) && attempt.sizes[key] >= 0);
+  const latencyShapeValid = exactKeys(attempt?.latencySamples, LATENCY_CLASSES)
+    && LATENCY_CLASSES.every((name) => {
+      try {
+        latencySummary(attempt.latencySamples[name]);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  const eventShapeValid = exactKeys(attempt?.eventContinuity, ["readers", "contiguous", "gaps"])
+    && Number.isSafeInteger(attempt.eventContinuity.readers)
+    && typeof attempt.eventContinuity.contiguous === "boolean"
+    && Array.isArray(attempt.eventContinuity.gaps);
+  const receiptShapeValid = exactKeys(attempt?.receiptUniqueness, ["accepted", "unique", "duplicates"])
+    && Number.isSafeInteger(attempt.receiptUniqueness.accepted)
+    && Number.isSafeInteger(attempt.receiptUniqueness.unique)
+    && Array.isArray(attempt.receiptUniqueness.duplicates);
+  const artifactShapeValid = exactKeys(attempt?.artifactChecksums, ["expected", "matched", "mismatches"])
+    && Number.isSafeInteger(attempt.artifactChecksums.expected)
+    && Number.isSafeInteger(attempt.artifactChecksums.matched)
+    && Array.isArray(attempt.artifactChecksums.mismatches);
+  const failuresShapeValid = Array.isArray(attempt?.failures)
+    && attempt.failures.every((failure) => exactKeys(failure, ["operation", "category", "status"])
+      && typeof failure.operation === "string"
+      && typeof failure.category === "string"
+      && (failure.status === null || Number.isInteger(failure.status)));
+  const receiptIdsValid = Array.isArray(attempt?.receiptIds)
+    && attempt.receiptIds.length === EXPECTED_RECEIPTS_PER_ATTEMPT
+    && attempt.receiptIds.every((id) => typeof id === "string" && id.length > 0 && id.length <= 200)
+    && new Set(attempt.receiptIds).size === EXPECTED_RECEIPTS_PER_ATTEMPT;
+  const latencySamples = Object.fromEntries(LATENCY_CLASSES.map((name) => [name, latencyShapeValid ? attempt.latencySamples[name] : []]));
+  const rawFailures = failuresShapeValid ? attempt.failures : [];
   const normalized = {
     attempt: safeCount(attempt.attempt),
+    profile: profileValid ? CLASSROOM_PROFILE : null,
     status: "failed",
     target: { scope: "loopback", port: targetPort, dist: "isolated", database: "isolated", artifacts: "isolated" },
     totals: safeCounts(attempt.totals),
@@ -207,7 +312,9 @@ function safeAttempt(attempt) {
       userTextCodePoints: safeCount(attempt.sizes?.userTextCodePoints),
       artifactBytes: safeCount(attempt.sizes?.artifactBytes),
     },
-    latency: Object.fromEntries(LATENCY_CLASSES.map((name) => [name, summarizeMaybe(attempt.latencySamples?.[name] || [])])),
+    unexpected5xx: safeCount(attempt.unexpected5xx),
+    timeouts: safeCount(attempt.timeouts),
+    latency: Object.fromEntries(LATENCY_CLASSES.map((name) => [name, summarizeMaybe(latencySamples[name])])),
     eventContinuity: {
       readers: safeCount(attempt.eventContinuity?.readers),
       contiguous: attempt.eventContinuity?.contiguous === true,
@@ -223,13 +330,32 @@ function safeAttempt(attempt) {
       matched: safeCount(attempt.artifactChecksums?.matched),
       mismatchCount: Array.isArray(attempt.artifactChecksums?.mismatches) ? attempt.artifactChecksums.mismatches.length : 0,
     },
-    failures: (attempt.failures || []).map((failure) => ({
+    failures: rawFailures.map((failure) => ({
       operation: safeLabel(failure.operation, "redacted"),
       category: safeLabel(failure.category, "redacted"),
       status: Number.isInteger(failure.status) ? failure.status : null,
     })),
   };
-  const workload = Object.values(normalized.workload);
+  const workloadPass = workloadShapeValid && WORKLOAD_KEYS.every((name) => {
+    const expected = CLASSROOM_PROFILE[name];
+    const counts = attempt.workload[name];
+    return counts.planned === expected && counts.attempted === expected && counts.passed === expected && counts.failed === 0;
+  });
+  const totalsPass = totalsShapeValid
+    && attempt.totals.planned === EXPECTED_OPERATIONS_PER_ATTEMPT
+    && attempt.totals.attempted === EXPECTED_OPERATIONS_PER_ATTEMPT
+    && attempt.totals.passed === EXPECTED_OPERATIONS_PER_ATTEMPT
+    && attempt.totals.failed === 0;
+  const sizesPass = sizesShapeValid && attempt.sizes.artifactBytes === CLASSROOM_PROFILE.artifacts * CLASSROOM_PROFILE.artifactBytes;
+  const receiptPass = receiptShapeValid
+    && receiptIdsValid
+    && attempt.receiptUniqueness.accepted === EXPECTED_RECEIPTS_PER_ATTEMPT
+    && attempt.receiptUniqueness.unique === EXPECTED_RECEIPTS_PER_ATTEMPT
+    && attempt.receiptUniqueness.duplicates.length === 0;
+  const noUnaccountedFailures = failuresShapeValid
+    && attempt.failures.length >= normalized.totals.failed
+    && attempt.unexpected5xx === 0
+    && attempt.timeouts === 0;
   const latencyWithinThresholds = normalized.latency.health.sampleCount > 0
     && normalized.latency.snapshot.sampleCount > 0
     && normalized.latency.mutation.sampleCount > 0
@@ -238,12 +364,39 @@ function safeAttempt(attempt) {
     && normalized.latency.snapshot.p95 <= RELEASE_THRESHOLDS.snapshotP95Ms
     && normalized.latency.mutation.p95 <= RELEASE_THRESHOLDS.mutationP95Ms
     && normalized.latency.publicPage.p95 <= RELEASE_THRESHOLDS.publicPageP95Ms;
+  const gates = [
+    [attemptShapeValid, "invalid_attempt_shape"],
+    [attempt.attempt === expectedAttempt, "invalid_attempt_number"],
+    [profileValid, "invalid_profile"],
+    [targetShapeValid, "invalid_target_summary"],
+    [totalsShapeValid, "invalid_totals_shape"],
+    [workloadShapeValid, "invalid_workload_shape"],
+    [sizesShapeValid, "invalid_sizes_shape"],
+    [latencyShapeValid, "invalid_latency_shape"],
+    [eventShapeValid, "invalid_event_shape"],
+    [receiptShapeValid, "invalid_receipt_shape"],
+    [artifactShapeValid, "invalid_artifact_shape"],
+    [failuresShapeValid, "invalid_failures_shape"],
+    [receiptIdsValid, "invalid_receipt_ids"],
+    [totalsPass, "incomplete_operation_totals"],
+    [workloadPass, "incomplete_workload"],
+    [sizesPass, "incomplete_size_evidence"],
+    [receiptPass, "incomplete_receipts"],
+    [noUnaccountedFailures, "unaccounted_failures"],
+  ];
+  for (const [valid, category] of gates) {
+    if (!valid) normalized.failures.push({ operation: "evidence_gate", category, status: null });
+  }
   const factsPass = attempt.status === "passed"
-    && normalized.totals.planned > 0
-    && normalized.totals.attempted === normalized.totals.planned
-    && normalized.totals.passed === normalized.totals.planned
-    && normalized.totals.failed === 0
-    && (workload.length === 0 || workload.every((counts) => counts.attempted === counts.planned && counts.passed === counts.planned && counts.failed === 0))
+    && attemptShapeValid
+    && attempt.attempt === expectedAttempt
+    && profileValid
+    && targetShapeValid
+    && totalsPass
+    && workloadPass
+    && sizesPass
+    && receiptPass
+    && noUnaccountedFailures
     && normalized.eventContinuity.readers === CLASSROOM_PROFILE.sseReaders
     && normalized.eventContinuity.contiguous
     && normalized.eventContinuity.gapCount === 0
@@ -261,7 +414,7 @@ function safeAttempt(attempt) {
 
 export function aggregateClassroomAttempts(attempts) {
   if (!Array.isArray(attempts) || attempts.length !== CLASSROOM_PROFILE.attempts) throw new Error("INVALID_ATTEMPT_DENOMINATOR");
-  const normalized = attempts.map(safeAttempt);
+  const normalized = attempts.map((attempt, index) => safeAttempt(attempt, index + 1));
   const samples = emptyLatencySamples();
   for (const attempt of attempts) {
     for (const name of LATENCY_CLASSES) samples[name].push(...(attempt.latencySamples?.[name] || []));
@@ -376,22 +529,13 @@ export function classroomReportMarkdown(report) {
 }
 
 function plannedOperations() {
-  return CLASSROOM_PROFILE.members * 2
-    + CLASSROOM_PROFILE.sseReaders
-    + CLASSROOM_PROFILE.protocolConnectors * 4
-    + CLASSROOM_PROFILE.messages
-    + CLASSROOM_PROFILE.snapshots
-    + CLASSROOM_PROFILE.tasks
-    + CLASSROOM_PROFILE.artifacts * 2
-    + CLASSROOM_PROFILE.presenceWrites
-    + CLASSROOM_PROFILE.healthChecks
-    + CLASSROOM_PROFILE.publicPages
-    + 1;
+  return EXPECTED_OPERATIONS_PER_ATTEMPT;
 }
 
 function createAttemptState(attempt, port) {
   return {
     attempt,
+    profile: CLASSROOM_PROFILE,
     status: "failed",
     target: { scope: "loopback", port, dist: "isolated", database: "isolated", artifacts: "isolated" },
     totals: emptyTotals(plannedOperations()),

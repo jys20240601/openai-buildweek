@@ -8,6 +8,60 @@ const workspaceRoot = path.resolve(__dirname, "..");
 const runnerPath = path.join(workspaceRoot, "scripts", "phase5-load.mjs");
 const runnerUrl = pathToFileURL(runnerPath).href;
 const METRIC_MARKERS = { utf8: "UTF-8 bytes", codePoints: "Unicode code points" } as const;
+const CLASSROOM_PROFILE_FIXTURE = {
+  version: "classroom-v1",
+  members: 12,
+  sseReaders: 12,
+  protocolConnectors: 2,
+  messages: 120,
+  snapshots: 200,
+  tasks: 48,
+  artifacts: 12,
+  artifactBytes: 64 * 1024,
+  presenceWrites: 12,
+  healthChecks: 20,
+  publicPages: 5,
+  attempts: 2,
+} as const;
+const WORKLOAD_FIXTURE = {
+  members: 12,
+  sseReaders: 12,
+  protocolConnectors: 2,
+  messages: 120,
+  snapshots: 200,
+  tasks: 48,
+  artifacts: 12,
+  presenceWrites: 12,
+  healthChecks: 20,
+  publicPages: 5,
+} as const;
+const EXPECTED_OPERATIONS_PER_ATTEMPT = 474;
+const EXPECTED_RECEIPTS_PER_ATTEMPT = 208;
+
+function passingAttempt(attempt: number) {
+  return {
+    attempt,
+    profile: { ...CLASSROOM_PROFILE_FIXTURE },
+    status: "passed",
+    target: { scope: "loopback", port: 43_100 + attempt, dist: "isolated", database: "isolated", artifacts: "isolated" },
+    totals: {
+      planned: EXPECTED_OPERATIONS_PER_ATTEMPT,
+      attempted: EXPECTED_OPERATIONS_PER_ATTEMPT,
+      passed: EXPECTED_OPERATIONS_PER_ATTEMPT,
+      failed: 0,
+    },
+    workload: Object.fromEntries(Object.entries(WORKLOAD_FIXTURE).map(([name, planned]) => [name, { planned, attempted: planned, passed: planned, failed: 0 }])),
+    sizes: { requestBytes: 1, responseBytes: 1, payloadBytes: 1, userTextCodePoints: 1, artifactBytes: 12 * 64 * 1024 },
+    latencySamples: { health: [10, 20], snapshot: [100, 200], mutation: [300, 400], publicPage: [500, 600] },
+    unexpected5xx: 0,
+    timeouts: 0,
+    eventContinuity: { readers: 12, contiguous: true, gaps: [] as Array<{ category: string }> },
+    receiptUniqueness: { accepted: EXPECTED_RECEIPTS_PER_ATTEMPT, unique: EXPECTED_RECEIPTS_PER_ATTEMPT, duplicates: [] },
+    artifactChecksums: { expected: 12, matched: 12, mismatches: [] },
+    failures: [] as Array<{ operation: string; category: string; status: number | null }>,
+    receiptIds: Array.from({ length: EXPECTED_RECEIPTS_PER_ATTEMPT }, (_, index) => `receipt-${attempt}-${index + 1}`),
+  };
+}
 
 type ActionResult = {
   ok: boolean;
@@ -25,6 +79,8 @@ function moduleAction(action: string, input?: unknown): ActionResult {
         metricDefinitions: module.METRIC_DEFINITIONS,
         thresholds: module.RELEASE_THRESHOLDS,
         reportKeys: module.REPORT_KEYS,
+        expectedOperationsPerAttempt: module.EXPECTED_OPERATIONS_PER_ATTEMPT,
+        expectedReceiptsPerAttempt: module.EXPECTED_RECEIPTS_PER_ATTEMPT,
       }),
       validateProfiles: () => input.map(({ name, patch }) => {
         const candidate = structuredClone(module.CLASSROOM_PROFILE);
@@ -53,6 +109,20 @@ function moduleAction(action: string, input?: unknown): ActionResult {
         catch { return { name, accepted: false }; }
       }),
       aggregate: () => module.aggregateClassroomAttempts(input),
+      claimMutations: () => input.mutations.map(({ name, path, action, value }) => {
+        const candidate = structuredClone(input.base);
+        let owner = candidate;
+        for (const segment of path.slice(0, -1)) owner = owner[segment];
+        const key = path.at(-1);
+        if (action === "delete") delete owner[key];
+        else owner[key] = value;
+        try {
+          const report = module.aggregateClassroomAttempts([candidate, structuredClone(input.control)]);
+          return { name, claimable: report.claimable, failedAttempts: report.failedAttempts, failures: report.failures.length };
+        } catch {
+          return { name, claimable: false, failedAttempts: 2, failures: 1 };
+        }
+      }),
       markdown: () => {
         const report = module.aggregateClassroomAttempts(input);
         return { text: module.classroomReportMarkdown(report), safe: module.assertPublicReportSafe(report) };
@@ -96,23 +166,13 @@ test("classroom-v1 locks the exact finite operation totals and release threshold
   const contract = valueOf<{
     profile: Record<string, unknown>;
     thresholds: Record<string, unknown>;
+    expectedOperationsPerAttempt: number;
+    expectedReceiptsPerAttempt: number;
   }>(moduleAction("contract"));
 
-  expect(contract.profile).toEqual({
-    version: "classroom-v1",
-    members: 12,
-    sseReaders: 12,
-    protocolConnectors: 2,
-    messages: 120,
-    snapshots: 200,
-    tasks: 48,
-    artifacts: 12,
-    artifactBytes: 64 * 1024,
-    presenceWrites: 12,
-    healthChecks: 20,
-    publicPages: 5,
-    attempts: 2,
-  });
+  expect(contract.profile).toEqual(CLASSROOM_PROFILE_FIXTURE);
+  expect(contract.expectedOperationsPerAttempt).toBe(EXPECTED_OPERATIONS_PER_ATTEMPT);
+  expect(contract.expectedReceiptsPerAttempt).toBe(EXPECTED_RECEIPTS_PER_ATTEMPT);
   expect(contract.thresholds).toEqual({
     unexpected5xx: 0,
     timeouts: 0,
@@ -219,28 +279,13 @@ test("p50 p95 max selection is deterministic and zero negative non-finite sample
 
 test("report preserves the two-run denominator failed attempt p50 p95 max and fixed redacted keys", () => {
   if (!existsSync(runnerPath)) return;
-  const aggregate = valueOf<Record<string, unknown>>(moduleAction("aggregate", [
-    {
-      attempt: 1,
-      status: "passed",
-      totals: { planned: 441, attempted: 441, passed: 441, failed: 0 },
-      latencySamples: { health: [10, 20], snapshot: [100, 200], mutation: [300, 400], publicPage: [500, 600] },
-      eventContinuity: { readers: 12, contiguous: true, gaps: [] },
-      receiptUniqueness: { accepted: 300, unique: 300, duplicates: [] },
-      artifactChecksums: { expected: 12, matched: 12, mismatches: [] },
-      failures: [],
-    },
-    {
-      attempt: 2,
-      status: "passed",
-      totals: { planned: 441, attempted: 441, passed: 440, failed: 1 },
-      latencySamples: { health: [11, 21], snapshot: [101, 201], mutation: [301, 401], publicPage: [501, 601] },
-      eventContinuity: { readers: 12, contiguous: false, gaps: [{ category: "event_gap" }] },
-      receiptUniqueness: { accepted: 300, unique: 300, duplicates: [] },
-      artifactChecksums: { expected: 12, matched: 12, mismatches: [] },
-      failures: [{ operation: "snapshot", category: "timeout", status: null }],
-    },
-  ]));
+  const first = passingAttempt(1), second = passingAttempt(2);
+  second.totals.passed -= 1;
+  second.totals.failed = 1;
+  second.eventContinuity.contiguous = false;
+  second.eventContinuity.gaps.push({ category: "event_gap" });
+  second.failures.push({ operation: "snapshot", category: "timeout", status: null });
+  const aggregate = valueOf<Record<string, unknown>>(moduleAction("aggregate", [first, second]));
   expect(Object.keys(aggregate)).toEqual([
     "schemaVersion", "profile", "metricDefinitions", "thresholds", "attemptDenominator", "passedAttempts",
     "failedAttempts", "claimable", "totals", "latency", "integrity", "failures", "attempts",
@@ -249,33 +294,60 @@ test("report preserves the two-run denominator failed attempt p50 p95 max and fi
   expect(aggregate.passedAttempts).toBe(1);
   expect(aggregate.failedAttempts).toBe(1);
   expect(aggregate.claimable).toBe(false);
-  expect(aggregate.totals).toEqual({ planned: 882, attempted: 882, passed: 881, failed: 1 });
+  expect(aggregate.totals).toEqual({ planned: 948, attempted: 948, passed: 947, failed: 1 });
   expect(JSON.stringify(aggregate)).not.toMatch(/Bearer|oca_|oc_|token|password|C:\\|\/Users\/|rawError|private content/i);
 });
 
+test("claimability rejects every missing extra or altered classroom profile workload count and failure field", () => {
+  const base = passingAttempt(1), control = passingAttempt(2);
+  const mutations: Array<{ name: string; path: Array<string>; action: "delete" | "set"; value?: unknown }> = [];
+  for (const [name, value] of Object.entries(CLASSROOM_PROFILE_FIXTURE)) {
+    mutations.push({ name: `profile missing ${name}`, path: ["profile", name], action: "delete" });
+    mutations.push({ name: `profile changed ${name}`, path: ["profile", name], action: "set", value: typeof value === "number" ? value + 1 : "classroom-v2" });
+  }
+  mutations.push({ name: "profile extra field", path: ["profile", "releaseOverride"], action: "set", value: 1 });
+  for (const [name, planned] of Object.entries(WORKLOAD_FIXTURE)) {
+    mutations.push({ name: `workload missing ${name}`, path: ["workload", name], action: "delete" });
+    for (const count of ["planned", "attempted", "passed", "failed"]) {
+      mutations.push({ name: `workload ${name} changed ${count}`, path: ["workload", name, count], action: "set", value: count === "failed" ? 1 : planned - 1 });
+    }
+  }
+  mutations.push({ name: "workload extra field", path: ["workload", "largerProfile"], action: "set", value: { planned: 1, attempted: 1, passed: 1, failed: 0 } });
+  for (const count of ["planned", "attempted", "passed", "failed"]) {
+    mutations.push({ name: `totals missing ${count}`, path: ["totals", count], action: "delete" });
+    mutations.push({ name: `totals changed ${count}`, path: ["totals", count], action: "set", value: count === "failed" ? 1 : EXPECTED_OPERATIONS_PER_ATTEMPT - 1 });
+  }
+  mutations.push(
+    { name: "totals extra field", path: ["totals", "omitted"], action: "set", value: 1 },
+    { name: "empty receipts", path: ["receiptIds"], action: "set", value: [] },
+    { name: "empty receipt counts", path: ["receiptUniqueness"], action: "set", value: { accepted: 0, unique: 0, duplicates: [] } },
+    { name: "receipt count below expected", path: ["receiptUniqueness", "accepted"], action: "set", value: EXPECTED_RECEIPTS_PER_ATTEMPT - 1 },
+    { name: "receipt duplicate", path: ["receiptIds", String(EXPECTED_RECEIPTS_PER_ATTEMPT - 1)], action: "set", value: "receipt-1-1" },
+    { name: "failures omitted", path: ["failures"], action: "delete" },
+    { name: "unexpected failures field", path: ["unknownFailures"], action: "set", value: 1 },
+    { name: "unexpected 5xx omitted", path: ["unexpected5xx"], action: "delete" },
+    { name: "timeouts omitted", path: ["timeouts"], action: "delete" },
+  );
+  const outcomes = valueOf<Array<{ name: string; claimable: boolean; failedAttempts: number; failures: number }>>(
+    moduleAction("claimMutations", { base, control, mutations }),
+  );
+  expect(outcomes).toHaveLength(mutations.length);
+  expect(outcomes.every((outcome) => !outcome.claimable && outcome.failedAttempts >= 1 && outcome.failures >= 1)).toBe(true);
+
+  const passing = valueOf<Record<string, unknown>>(moduleAction("aggregate", [base, control]));
+  expect(passing.claimable).toBe(true);
+  expect(passing.totals).toEqual({ planned: 948, attempted: 948, passed: 948, failed: 0 });
+});
+
 test("Markdown evidence reports the measured envelope units thresholds and every redacted failure without averages", () => {
-  const attempts = [
-    {
-      attempt: 1,
-      status: "passed",
-      totals: { planned: 474, attempted: 474, passed: 474, failed: 0 },
-      latencySamples: { health: [10, 20], snapshot: [100, 200], mutation: [300, 400], publicPage: [500, 600] },
-      eventContinuity: { readers: 12, contiguous: true, gaps: [] },
-      receiptUniqueness: { accepted: 208, unique: 208, duplicates: [] },
-      artifactChecksums: { expected: 12, matched: 12, mismatches: [] },
-      failures: [],
-    },
-    {
-      attempt: 2,
-      status: "failed",
-      totals: { planned: 474, attempted: 474, passed: 473, failed: 1 },
-      latencySamples: { health: [11, 21], snapshot: [101, 201], mutation: [301, 401], publicPage: [501, 601] },
-      eventContinuity: { readers: 12, contiguous: false, gaps: [{ category: "event_gap" }] },
-      receiptUniqueness: { accepted: 208, unique: 208, duplicates: [] },
-      artifactChecksums: { expected: 12, matched: 12, mismatches: [] },
-      failures: [{ operation: "C:\\Users\\private content", category: "timeout", status: null }],
-    },
-  ];
+  const first = passingAttempt(1), second = passingAttempt(2);
+  second.status = "failed";
+  second.totals.passed -= 1;
+  second.totals.failed = 1;
+  second.eventContinuity.contiguous = false;
+  second.eventContinuity.gaps.push({ category: "event_gap" });
+  second.failures.push({ operation: "C:\\Users\\private content", category: "timeout", status: null });
+  const attempts = [first, second];
   const rendered = valueOf<{ text: string; safe: boolean }>(moduleAction("markdown", attempts));
   expect(rendered.safe).toBe(true);
   expect(rendered.text).toContain("classroom-v1");
