@@ -1,7 +1,9 @@
 import path from "node:path";
 import { readFileSync, readdirSync } from "node:fs";
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
 import { expect, test } from "@playwright/test";
 
 // This suite asserts on the harness's own wiring — the fake Codex CLI, the recorded fixture
@@ -18,6 +20,53 @@ const argvLog = process.env.WEDIG_FAKE_CODEX_ARGV_LOG ?? path.resolve("test-resu
 const fixture = (name: string) => path.join(fixtureDir, name);
 
 type FakeRun = { code: number | null; chunks: string[]; lines: string[]; stderr: string };
+type ReducerState = {
+  threadId: string | null;
+  turn: string;
+  usage: Record<string, number> | null;
+  acceptedToolActions: number;
+  messages: string[];
+  errors: string[];
+  declined: Array<{ type: string; status: string }>;
+  eventCount: number;
+  outcome: string;
+};
+type ConnectorModule = {
+  buildExecArgs(input: { cwd: string; mcpUrl: string; reasoning: string }): string[];
+  buildResumeArgs(input: { threadId: string; mcpUrl: string; reasoning: string }): string[];
+  reduceCodexEvent(state: ReducerState, event: Record<string, unknown>): ReducerState;
+  runCodex(input: {
+    executable: string;
+    cwd: string;
+    prompt: string;
+    mcpUrl: string;
+    token: string;
+    reasoning?: string;
+    timeoutMs?: number;
+    stopGraceMs?: number;
+    env?: Record<string, string>;
+    onSpawn?: (handle: Record<string, unknown>) => void;
+  }): Promise<Record<string, unknown>>;
+  stopCodex(handle: Record<string, unknown>, reason: string): Promise<void>;
+};
+
+const connectorUrl = `${pathToFileURL(path.resolve("public", "wedig-agent.mjs")).href}?phase3-connector-test`;
+const loadConnector = () => import(connectorUrl) as Promise<ConnectorModule>;
+const emptyState = (): ReducerState => ({
+  threadId: null,
+  turn: "idle",
+  usage: null,
+  acceptedToolActions: 0,
+  messages: [],
+  errors: [],
+  declined: [],
+  eventCount: 0,
+  outcome: "pending",
+});
+const fixtureEvents = (name: string) => readFileSync(fixture(name), "utf8")
+  .split("\n")
+  .filter((line) => line.trim())
+  .map((line) => JSON.parse(line) as Record<string, unknown>);
 
 function runFakeCodex(args: string[], options: { env?: Record<string, string>; stdin?: string | null } = {}): Promise<FakeRun> {
   const child = spawn(process.execPath, [fakeCodex, ...args], {
@@ -127,4 +176,143 @@ test("an unended stdin pipe produces no stdout", async () => {
   expect(stdout, "codex must not emit before stdin closes").toBe("");
   expect(closed, "codex must still be blocked").toBe(false);
   child.kill();
+});
+
+test("connector builds separate shell-free exec and resume argument contracts", async () => {
+  const { buildExecArgs, buildResumeArgs } = await loadConnector();
+  const mcpUrl = "https://wedig.dev/api/mcp";
+  const cwd = process.cwd();
+  const prompt = "private prompt must stay on stdin";
+  const secret = "room-secret-must-not-enter-argv";
+  const fresh = buildExecArgs({ cwd, mcpUrl, reasoning: "medium" });
+  expect(fresh.slice(0, 3)).toEqual(["exec", "--json", "-"]);
+  expect(fresh).toContain("-C");
+  expect(fresh).toContain(cwd);
+  expect(fresh).toContain("--sandbox");
+  expect(fresh).toContain("read-only");
+  expect(fresh).toContain("--skip-git-repo-check");
+  expect(fresh).toContain("mcp_servers.wedig_room.default_tools_approval_mode='approve'");
+  expect(fresh).toContain("mcp_servers.wedig_room.bearer_token_env_var='WEDIG_ROOM_TOKEN'");
+  expect(fresh).toContain("mcp_servers.wedig_room.required=true");
+  expect(fresh).toContain("shell_environment_policy.exclude=['WEDIG_ROOM_TOKEN']");
+  expect(fresh.join(" ")).not.toContain(secret);
+  expect(fresh.join(" ")).not.toContain(prompt);
+  expect(fresh).not.toContain("--ephemeral");
+  expect(fresh).not.toContain("--dangerously-bypass-approvals-and-sandbox");
+
+  const threadId = "019f8208-3610-79a1-a77a-5fba6b0d7557";
+  const resume = buildResumeArgs({ threadId, mcpUrl, reasoning: "medium" });
+  expect(resume.slice(0, 5)).toEqual(["exec", "resume", threadId, "--json", "-"]);
+  expect(resume).toContain("sandbox_mode='read-only'");
+  for (const flag of ["--sandbox", "-C", "--cd", "--add-dir", "--color"]) expect(resume).not.toContain(flag);
+
+  const accepted = await runFakeCodex(resume, { env: { WEDIG_FAKE_CODEX_FIXTURE: fixture("resume.jsonl") }, stdin: prompt });
+  expect(accepted.code).toBe(0);
+  const rejected = await runFakeCodex(["exec", "resume", threadId, ...fresh.slice(1)], {
+    env: { WEDIG_FAKE_CODEX_FIXTURE: fixture("resume.jsonl") },
+    stdin: prompt,
+  });
+  expect(rejected.code).toBe(2);
+  expect(rejected.stderr).toContain("unexpected argument");
+});
+
+test("connector reducer counts completed MCP calls and ignores private reasoning", async () => {
+  const { reduceCodexEvent } = await loadConnector();
+  const reduce = (name: string) => fixtureEvents(name).reduce<ReducerState>((state, event) => reduceCodexEvent(state, event), emptyState());
+
+  const success = reduce("success.jsonl");
+  expect(success.threadId).toBe("019f8208-3610-79a1-a77a-5fba6b0d7557");
+  expect(success.turn).toBe("completed");
+  expect(success.usage?.input_tokens).toBe(35094);
+  expect(success.acceptedToolActions).toBe(3);
+
+  const denied = reduce("mcp-denied.jsonl");
+  expect(denied.acceptedToolActions).toBe(0);
+  expect(denied.errors).toContain("user cancelled MCP tool call");
+
+  const declined = reduce("sandbox-declined.jsonl");
+  expect(declined.declined).toContainEqual({ type: "command_execution", status: "declined" });
+
+  const unknown = reduce("unknown-vocabulary.jsonl");
+  expect(unknown.turn).toBe("failed");
+  expect(JSON.stringify(unknown)).not.toContain("諛??곹깭瑜?");
+  expect(unknown.messages).toHaveLength(1);
+
+  const auth = reduce("auth-401.jsonl");
+  expect(auth.outcome).toBe("codex-login-failure");
+  expect(auth.errors).toHaveLength(5);
+});
+
+test("connector supervisor closes stdin, classifies silent startup failure, and never inserts a shell", async () => {
+  const { runCodex } = await loadConnector();
+  const common = {
+    executable: fakeCodex,
+    cwd: process.cwd(),
+    prompt: "prompt over utf8 stdin",
+    mcpUrl: "https://wedig.dev/api/mcp",
+    token: "room-token",
+    timeoutMs: 5_000,
+  };
+  const success = await runCodex({
+    ...common,
+    env: { WEDIG_FAKE_CODEX_FIXTURE: fixture("success.jsonl"), WEDIG_FAKE_CODEX_ARGV_LOG: argvLog },
+  });
+  expect(success.outcome).toBe("completed");
+  expect(success.acceptedToolActions).toBe(3);
+  const entries = readFileSync(argvLog, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { argv: string[] });
+  expect(entries.at(-1)?.argv[0]).toBe("exec");
+  expect(entries.at(-1)?.argv).not.toContain("powershell");
+
+  const startup = await runCodex({
+    ...common,
+    env: {
+      WEDIG_FAKE_CODEX_FIXTURE: fixture("mcp-startup-failure.jsonl"),
+      WEDIG_FAKE_CODEX_STDERR: "rmcp transport channel closed",
+      WEDIG_FAKE_CODEX_EXIT: "1",
+      WEDIG_FAKE_CODEX_ARGV_LOG: argvLog,
+    },
+  });
+  expect(startup.outcome).toBe("connector-startup-failure");
+  expect(startup.stderrTail).toContain("rmcp transport channel closed");
+  expect(String(startup.stderrTail).length).toBeLessThanOrEqual(8_192);
+});
+
+test("connector stop resolves once, is a no-op after close, and escalates only after grace", async () => {
+  const { runCodex, stopCodex } = await loadConnector();
+  let handle: Record<string, unknown> | undefined;
+  const running = runCodex({
+    executable: fakeCodex,
+    cwd: process.cwd(),
+    prompt: "stop immediately",
+    mcpUrl: "https://wedig.dev/api/mcp",
+    token: "room-token",
+    timeoutMs: 5_000,
+    stopGraceMs: 50,
+    env: { WEDIG_FAKE_CODEX_FIXTURE: fixture("success.jsonl"), WEDIG_FAKE_CODEX_ARGV_LOG: argvLog },
+    onSpawn: (value) => { handle = value; },
+  });
+  await expect.poll(() => Boolean(handle)).toBe(true);
+  await stopCodex(handle!, "host-stop");
+  const stopped = await running;
+  expect(stopped.outcome).toBe("stopped");
+  expect(stopped.stopReason).toBe("host-stop");
+  await stopCodex(handle!, "late-stop");
+  expect(stopped.stopReason).toBe("host-stop");
+
+  const fakeChild = new EventEmitter() as EventEmitter & { pid: number; exitCode: number | null; killed: boolean; kill(): boolean };
+  fakeChild.pid = 424242;
+  fakeChild.exitCode = null;
+  fakeChild.killed = false;
+  fakeChild.kill = () => { fakeChild.killed = true; return true; };
+  let escalations = 0;
+  const escalationHandle: Record<string, unknown> = {
+    child: fakeChild,
+    closed: false,
+    stopGraceMs: 25,
+    forceTreeKill: async () => { escalations += 1; fakeChild.emit("close", 1); },
+  };
+  const startedAt = Date.now();
+  await stopCodex(escalationHandle, "timeout");
+  expect(Date.now() - startedAt).toBeGreaterThanOrEqual(20);
+  expect(escalations).toBe(1);
 });
