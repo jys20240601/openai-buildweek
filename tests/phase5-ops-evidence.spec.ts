@@ -477,6 +477,7 @@ async function seedProductionFixture(caseRoot: string) {
     expectedFence: wakeup.expectedFence,
     commandId: `production-claim-${key}`,
   });
+  if (!("credentialId" in claimed)) throw new Error("production claim unexpectedly replayed");
   const runAuth = {
     ...producerAgent,
     credentialClass: "run" as const,
@@ -500,6 +501,9 @@ async function seedProductionFixture(caseRoot: string) {
     content: Buffer.from("production trace artifact"),
     idempotencyKey: `production-artifact-${key}`,
   }).artifact;
+  if (!("version" in running.run) || !("fenceGeneration" in running.run)) {
+    throw new Error("production run transition did not return projected state");
+  }
   runStore.commandAgentRun(runAuth, claimed.run.id, {
     action: "complete",
     expectedVersion: running.run.version,
