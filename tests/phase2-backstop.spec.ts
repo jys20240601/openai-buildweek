@@ -575,7 +575,7 @@ test("EVNT-06 T2-BCK-07 replaying a terminal command with the revoked run token 
   }finally{await room.api.dispose();}
 });
 
-test("EVNT-02 T2-BCK-08 rejecting an artifact from a removed member commits with no wakeup instead of failing",async()=>{
+test("EVNT-02 T2-BCK-08 requesting revision on a removed member artifact records evidence with no wakeup",async()=>{
   const room=await makeRoom("removedreview"),participant=await addMember(room,"removedauthor");
   try{
     const submitted=await participant.api.post(`/api/rooms/${room.code}/artifacts`,{headers:auth(participant.token),data:{fileName:"removed.md",mediaType:"text/markdown",encoding:"utf8",content:"proof",idempotencyKey:"removed-author-artifact"}});
@@ -583,13 +583,18 @@ test("EVNT-02 T2-BCK-08 rejecting an artifact from a removed member commits with
     const artifactId=String((await submitted.json()).artifact.id);
     expect(await room.api.delete(`/api/rooms/${room.code}/members/${participant.memberId}`,{headers:auth(room.token),data:{commandId:"removed-author-remove"}})).toBeOK();
     const before=roomCounts(room.code);
-    const rejected=await room.api.post(`/api/rooms/${room.code}/artifacts/${artifactId}/review`,{headers:auth(room.token),data:{decision:"rejected",expectedVersion:1,commandId:"removed-author-reject"}});
-    expect(rejected).toBeOK();
-    expect((await rejected.json()).artifact).toMatchObject({status:"rejected",approved:false});
+    const reviewed=await room.api.post(`/api/rooms/${room.code}/artifacts/${artifactId}/review`,{headers:auth(room.token),data:{
+      decision:"revision_requested",evidenceNote:"The exact removed-author revision still needs changes.",expectedVersion:1,commandId:"removed-author-revision-request",
+    }});
+    expect(reviewed).toBeOK();
+    expect(await reviewed.json()).toMatchObject({review:{artifactId,decision:"revision_requested",artifactVersion:1,independent:true},replayed:false});
     const after=roomCounts(room.code);
     expect(after.wakeups).toBe(before.wakeups);
     const connection=connect();
-    try{expect(connection.prepare("SELECT status FROM artifacts WHERE id=?").get(artifactId)).toMatchObject({status:"rejected"});}
+    try{
+      expect(connection.prepare("SELECT status,version FROM artifacts WHERE id=?").get(artifactId)).toMatchObject({status:"pending_review",version:1});
+      expect(connection.prepare("SELECT decision,independent FROM artifact_reviews WHERE artifact_id=?").get(artifactId)).toMatchObject({decision:"revision_requested",independent:1});
+    }
     finally{connection.close();}
   }finally{await Promise.all([room.api.dispose(),participant.api.dispose()]);}
 });
