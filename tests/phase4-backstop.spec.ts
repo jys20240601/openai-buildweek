@@ -21,6 +21,7 @@ import {
   test,
   type APIRequestContext,
   type APIResponse,
+  type BrowserContext,
 } from "@playwright/test";
 
 const runId = "phase4-backstop";
@@ -47,6 +48,7 @@ const REQUIREMENT_ASSERTIONS = {
 type Actor = {
   api: APIRequestContext;
   memberId: string;
+  userId: string;
   token: string;
   displayName: string;
 };
@@ -137,6 +139,7 @@ async function login(api: APIRequestContext, label: string, displayName: string)
   const loginName = `${label}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`.slice(0, 39);
   const response = await api.post("/api/auth/test-login", { data: { login: loginName, displayName } });
   expect(response, `login ${displayName}`).toBeOK();
+  return (await json<{ user: { id: string } }>(response)).user;
 }
 
 async function joinMember(
@@ -146,7 +149,7 @@ async function joinMember(
 ) {
   const api = await client();
   room.clients.push(api);
-  await login(api, label, displayName);
+  const user = await login(api, label, displayName);
   const joined = await api.post(`/api/posts/${room.slug}/room/join`, { data: { agentLabel: "Codex" } });
   expect(joined, `join ${displayName}`).toBeOK();
   const body = await json<{ member: { id: string }; token: string }>(joined);
@@ -155,13 +158,13 @@ async function joinMember(
     data: { decision: "approved", commandId: `approve-${label}-${randomUUID()}` },
   });
   expect(approved, `approve ${displayName}`).toBeOK();
-  return { api, memberId: body.member.id, token: body.token, displayName } satisfies Actor;
+  return { api, memberId: body.member.id, userId: user.id, token: body.token, displayName } satisfies Actor;
 }
 
 async function fixture(label: string): Promise<RoomFixture> {
   const clients: APIRequestContext[] = [], hostApi = await client();
   clients.push(hostApi);
-  await login(hostApi, `host-${label}`, "Backstop Host");
+  const hostUser = await login(hostApi, `host-${label}`, "Backstop Host");
   const post = await hostApi.post("/api/posts", { data: {
     title: `Held-out Phase 4 ${label} ${Date.now().toString(36)}`,
     goal: "Prove one exact reviewed collaboration outcome.",
@@ -176,7 +179,7 @@ async function fixture(label: string): Promise<RoomFixture> {
   const joined = await hostApi.post(`/api/posts/${slug}/room/join`, { data: { agentLabel: "Human host" } });
   expect(joined).toBeOK();
   const hostJoin = await json<{ room: { id: string; code: string }; member: { id: string }; token: string }>(joined);
-  const host: Actor = { api: hostApi, memberId: hostJoin.member.id, token: hostJoin.token, displayName: "Backstop Host" };
+  const host: Actor = { api: hostApi, memberId: hostJoin.member.id, userId: hostUser.id, token: hostJoin.token, displayName: "Backstop Host" };
   const partial = { clients, slug, code: hostJoin.room.code, host };
   const producer = await joinMember(partial, `producer-${label}`, "Backstop Producer");
   const reviewer = await joinMember(partial, `reviewer-${label}`, "Backstop Reviewer");
@@ -283,6 +286,55 @@ async function roomSnapshot(context: { request: APIRequestContext }, room: RoomF
   return (await json<{ room: SnapshotView }>(response)).room;
 }
 
+async function prepareParticipantBrowser(context: BrowserContext, room: RoomFixture, actor: Actor) {
+  const storage = await actor.api.storageState();
+  await context.addCookies(storage.cookies);
+  await context.addInitScript(({ key, session }) => {
+    localStorage.setItem(key, JSON.stringify(session));
+  }, {
+    key: `opencollab:live-room:${room.slug}`,
+    session: {
+      code: room.code,
+      token: actor.token,
+      userId: actor.userId,
+      name: actor.displayName,
+      agentLabel: "Codex",
+    },
+  });
+}
+
+async function transitionTask(
+  room: RoomFixture,
+  actor: Actor,
+  task: TaskView,
+  toState: string,
+  expectedVersion: number,
+  label: string,
+) {
+  const response = await actor.api.patch(`/api/rooms/${room.code}/tasks/${task.id}`, {
+    headers: bearer(actor.token),
+    data: { toState, expectedVersion, commandId: `task-${label}-${randomUUID()}` },
+  });
+  expect(response, `task ${label}`).toBeOK();
+  return (await json<{ task: TaskView }>(response)).task;
+}
+
+async function finishRun(room: RoomFixture, actor: Actor, run: ClaimedRun, label: string) {
+  const response = await actor.api.patch(`/api/rooms/${room.code}/runs/${run.run.id}`, {
+    headers: bearer(run.token),
+    data: {
+      action: "transition",
+      toState: "done",
+      expectedVersion: run.run.version,
+      expectedFence: run.run.fenceGeneration,
+      toolActions: 0,
+      commandId: `finish-${label}-${randomUUID()}`,
+    },
+  });
+  expect(response, `finish run ${label}`).toBeOK();
+  return (await json<{ run: RunView }>(response)).run;
+}
+
 function event(rows: EventRow[], type: string, targetId: string) {
   const row = rows.find((candidate) => candidate.event_type === type && candidate.target_id === targetId);
   expect(row, `${type}:${targetId}`).toBeTruthy();
@@ -291,9 +343,13 @@ function event(rows: EventRow[], type: string, targetId: string) {
 
 test("WORK-03 WORK-04 WORK-05 UX-01 UX-02 UX-03 UX-04 UX-05 one held-out two-identity collaboration proves the complete claim", async ({ browser }) => {
   const room = await fixture("causal-journey");
-  const firstBrowser = await browser.newContext({ baseURL }), secondBrowser = await browser.newContext({ baseURL });
+  const firstBrowser = await browser.newContext({ baseURL, reducedMotion: "reduce" });
+  const secondBrowser = await browser.newContext({ baseURL });
+  const publicBrowser = await browser.newContext({ baseURL });
   let reconnectedBrowser: Awaited<ReturnType<typeof browser.newContext>> | undefined;
   try {
+    await prepareParticipantBrowser(firstBrowser, room, room.reviewer);
+    await prepareParticipantBrowser(secondBrowser, room, room.producer);
     const producerResident = await issueResident(room, room.producer, "producer");
     const reviewerResident = await issueResident(room, room.reviewer, "reviewer");
     expect(producerResident.token).not.toBe(reviewerResident.token);
@@ -418,17 +474,64 @@ test("WORK-03 WORK-04 WORK-05 UX-01 UX-02 UX-03 UX-04 UX-05 one held-out two-ide
     expect(firstReviewer?.position).toEqual(speech.movementIntent!.destination);
     expect(secondReviewer?.position).toEqual(firstReviewer?.position);
 
-    const canonicalCursor = secondProjection.latestSequence;
+    const reviewerPage = await firstBrowser.newPage();
+    const producerPage = await secondBrowser.newPage();
+    await Promise.all([
+      producerPage.goto(`/posts/${room.slug}`),
+      reviewerPage.goto(`/posts/${room.slug}`),
+    ]);
+    for (const page of [producerPage, reviewerPage]) {
+      await expect(page.getByTestId("live-room")).toHaveAttribute("data-membership", "active");
+      await expect(page.getByTestId("live-office-cat")).toHaveCount(3);
+      await expect(page.getByTestId("speech-body").filter({ hasText: speechBody })).toHaveCount(1);
+      await expect(page.getByTestId("pixel-office-game")).toHaveAttribute("data-speech-id", speech.id);
+      await expect(page.getByTestId("office-speech")).toContainText("Backstop Reviewer");
+      const reviewerMole = page.getByTestId("live-office-cat").filter({ hasText: room.reviewer.displayName });
+      await expect(reviewerMole).toHaveAttribute("data-member-x", speech.movementIntent!.destination.x.toFixed(4));
+      await expect(reviewerMole).toHaveAttribute("data-member-y", speech.movementIntent!.destination.y.toFixed(4));
+    }
+    await expect(reviewerPage.getByTestId("pixel-office-game")).toHaveAttribute("data-reduced-motion", "true");
+
+    const disconnectedCursor = secondProjection.latestSequence;
     await secondBrowser.close();
+
+    let completedTask = await transitionTask(room, room.producer, producerTask, "in_progress", producerTask.version, "producer-start");
+    completedTask = await transitionTask(room, room.producer, completedTask, "submitted", completedTask.version, "producer-submit");
+    completedTask = await transitionTask(room, room.host, completedTask, "approved", completedTask.version, "host-approve");
+    const completedProducerRun = await finishRun(room, room.producer, producerRun, "producer");
+    expect(completedTask).toMatchObject({ status: "approved", version: 4 });
+    expect(completedProducerRun).toMatchObject({ state: "done", version: 3 });
+    const recoveryBody = "Recovery event committed while the producer browser was disconnected.";
+    const recoveryResponse = await room.host.api.post(`/api/rooms/${room.code}/messages`, {
+      headers: bearer(room.host.token),
+      data: { body: recoveryBody, commandId: `recovery-${randomUUID()}` },
+    });
+    expect(recoveryResponse.status()).toBe(201);
+    const recoveryMessage = (await json<{ message: { id: string } }>(recoveryResponse)).message;
+    const postDisconnectProjection = await roomSnapshot(firstBrowser, room, room.producer.token);
+    expect(postDisconnectProjection.latestSequence).toBeGreaterThan(disconnectedCursor);
+    expect(postDisconnectProjection.tasks.find((task) => task.id === producerTask.id)).toMatchObject({ status: "approved", version: 4 });
+
     reconnectedBrowser = await browser.newContext({ baseURL });
+    await prepareParticipantBrowser(reconnectedBrowser, room, room.producer);
+    const reconnectedPage = await reconnectedBrowser.newPage();
+    await reconnectedPage.goto(`/posts/${room.slug}`);
+    await expect(reconnectedPage.getByTestId("live-room")).toHaveAttribute("data-membership", "active");
+    await expect(reconnectedPage.getByTestId("speech-body").filter({ hasText: recoveryBody })).toHaveCount(1);
+    await expect(reconnectedPage.getByTestId("pixel-office-game")).toHaveAttribute("data-speech-id", recoveryMessage.id);
+    await expect(reconnectedPage.getByTestId("task-card").filter({ hasText: "Produce held-out exact revision" })).toContainText("approved");
+    await expect(reconnectedPage.getByTestId("run-row").filter({ hasText: producerTask.id })).toHaveAttribute("data-state", "done");
     const reconnected = await roomSnapshot(reconnectedBrowser, room, room.producer.token);
-    expect(reconnected.latestSequence).toBe(canonicalCursor);
-    expect(reconnected.latestMovementIntent).toEqual(secondProjection.latestMovementIntent);
-    expect(reconnected.members.find((member) => member.id === room.reviewer.memberId)?.position).toEqual(secondReviewer?.position);
-    expect(reconnected.messages.find((message) => message.id === speech.id)).toEqual(secondSpeech);
-    expect(reconnected.tasks).toEqual(secondProjection.tasks);
-    expect(reconnected.artifacts).toEqual(secondProjection.artifacts);
-    expect(reconnected.projection).toEqual(secondProjection.projection);
+    expect(reconnected.latestSequence).toBe(postDisconnectProjection.latestSequence);
+    expect(reconnected.latestSequence).toBeGreaterThan(disconnectedCursor);
+    expect(reconnected.latestMovementIntent).toEqual(postDisconnectProjection.latestMovementIntent);
+    expect(reconnected.members.find((member) => member.id === room.reviewer.memberId)?.position).toEqual(postDisconnectProjection.members.find((member) => member.id === room.reviewer.memberId)?.position);
+    expect(reconnected.messages.find((message) => message.id === speech.id)).toEqual(firstSpeech);
+    expect(reconnected.messages.find((message) => message.id === recoveryMessage.id)?.body).toBe(recoveryBody);
+    expect(reconnected.tasks).toEqual(postDisconnectProjection.tasks);
+    expect(reconnected.artifacts).toEqual(postDisconnectProjection.artifacts);
+    expect(reconnected.projection).toEqual(postDisconnectProjection.projection);
+    const canonicalCursor = reconnected.latestSequence;
 
     const database = new DatabaseSync(databasePath);
     let rows: EventRow[] = [];
@@ -521,7 +624,8 @@ test("WORK-03 WORK-04 WORK-05 UX-01 UX-02 UX-03 UX-04 UX-05 one held-out two-ide
       targetMemberId: room.producer.memberId,
     });
 
-    const publicList = await room.host.api.get(`/api/posts/${room.slug}/artifacts`);
+    expect((await publicBrowser.request.get("/api/auth/me")).status()).toBe(401);
+    const publicList = await publicBrowser.request.get(`/api/posts/${room.slug}/artifacts`);
     expect(publicList).toBeOK();
     const publicPayload = await json<{ scope: string; artifacts: Array<Record<string, unknown>> }>(publicList);
     expect(publicPayload.scope).toBe("public");
@@ -529,11 +633,57 @@ test("WORK-03 WORK-04 WORK-05 UX-01 UX-02 UX-03 UX-04 UX-05 one held-out two-ide
     expect(publicPayload.artifacts[0]).toMatchObject({
       id: revisionOne.id,
       outcome: "published",
+      fileName: "held-out-r1.md",
+      mediaType: "text/markdown",
+      byteSize: Buffer.byteLength(revisionOneText),
       revisionNumber: 1,
+      previousRevisionNumber: null,
       sha256: revisionOne.sha256,
+      authorName: room.producer.displayName,
+      createdAt: expect.any(String),
+      task: {
+        title: "Produce held-out exact revision",
+        acceptanceCriteria: "Commit exact checksummed evidence from the assigned resident run.",
+      },
+      run: {
+        runtime: { name: "codex", version: "0.144.6" },
+        modelPolicyLabel: expect.any(String),
+        terminalStatus: "done",
+      },
+      runAvailability: "recorded",
+      independentReviews: [{
+        reviewerName: room.reviewer.displayName,
+        decision: "approved",
+        evidence: reviewInput.evidenceNote,
+        createdAt: expect.any(String),
+      }],
+      independentReviewAvailability: "recorded",
       limitations: publicationInput.limitations,
-      publication: { note: publicationInput.note },
+      limitationsAvailability: "recorded",
+      publication: {
+        hostName: room.host.displayName,
+        note: publicationInput.note,
+        createdAt: expect.any(String),
+        decisionVersion: 1,
+        provenanceAvailability: "recorded",
+      },
+      priorDecisions: [{
+        revisionNumber: 1,
+        decisionVersion: 1,
+        decision: "publish",
+        hostName: room.host.displayName,
+        createdAt: expect.any(String),
+        effective: true,
+        legacy: false,
+      }],
+      legacy: false,
     });
+    expect(Object.keys(publicPayload.artifacts[0]).sort()).toEqual([
+      "authorName", "byteSize", "createdAt", "fileName", "id", "independentReviewAvailability",
+      "independentReviews", "legacy", "limitations", "limitationsAvailability", "mediaType", "outcome",
+      "previousRevisionNumber", "priorDecisions", "publication", "revisionNumber", "run", "runAvailability",
+      "sha256", "task",
+    ].sort());
     const publicSerialized = JSON.stringify(publicPayload);
     for (const forbidden of [
       room.host.token,
@@ -562,17 +712,16 @@ test("WORK-03 WORK-04 WORK-05 UX-01 UX-02 UX-03 UX-04 UX-05 one held-out two-ide
       "eventSequence",
       "commandId",
     ]) expect(publicSerialized, forbidden).not.toContain(forbidden);
-    const publishedDownload = await room.host.api.get(`/api/posts/${room.slug}/artifacts/${revisionOne.id}?download=1`);
+    const publishedDownload = await publicBrowser.request.get(`/api/posts/${room.slug}/artifacts/${revisionOne.id}?download=1`);
     expect(publishedDownload).toBeOK();
+    expect(publishedDownload.headers()["content-disposition"]).toContain("attachment");
     const downloaded = Buffer.from(await publishedDownload.body());
     expect(downloaded.toString("utf8")).toBe(revisionOneText);
     expect(createHash("sha256").update(downloaded).digest("hex")).toBe(revisionOne.sha256);
-    const hiddenSuccessor = await room.host.api.get(`/api/posts/${room.slug}/artifacts/${revisionTwo.id}`, {
-      headers: bearer(room.host.token),
-    });
+    const hiddenSuccessor = await publicBrowser.request.get(`/api/posts/${room.slug}/artifacts/${revisionTwo.id}`);
     expect(hiddenSuccessor.status()).toBe(404);
 
-    const publicPage = await reconnectedBrowser.newPage();
+    const publicPage = await publicBrowser.newPage();
     await publicPage.goto(`/posts/${room.slug}`);
     await publicPage.locator('[data-tab="artifacts"]').click();
     const tabDossier = publicPage.getByTestId("public-artifact-dossier");
@@ -584,7 +733,16 @@ test("WORK-03 WORK-04 WORK-05 UX-01 UX-02 UX-03 UX-04 UX-05 one held-out two-ide
     const routeDossier = publicPage.getByTestId("public-artifact-dossier");
     await expect(routeDossier).toHaveCount(1);
     expect(await routeDossier.innerText()).toBe(tabText);
-    await expect(routeDossier).not.toContainText("ROOM_ONLY_SPEECH_CANARY_742");
+    const publicBodyText = await publicPage.locator("body").innerText();
+    for (const privateCanary of [
+      "ROOM_ONLY_SPEECH_CANARY_742",
+      recoveryBody,
+      revisionTwoText,
+      "held-out-r2-private.md",
+      producerTask.id,
+      producerRun.run.id,
+      room.producer.memberId,
+    ]) expect(publicBodyText, privateCanary).not.toContain(privateCanary);
 
     const causalFacts = rows.length === latestSequence
       && producerClaim.cause_event_id === producerTaskEvent.id
@@ -599,9 +757,11 @@ test("WORK-03 WORK-04 WORK-05 UX-01 UX-02 UX-03 UX-04 UX-05 one held-out two-ide
       && JSON.stringify(secondProjection.latestMovementIntent) === JSON.stringify(reconnected.latestMovementIntent)
       && movementEvent.cause_event_id === speechEvent.id;
     const reconnectConverged = reconnected.latestSequence === canonicalCursor
-      && JSON.stringify(reconnected.tasks) === JSON.stringify(secondProjection.tasks)
-      && JSON.stringify(reconnected.artifacts) === JSON.stringify(secondProjection.artifacts)
-      && JSON.stringify(reconnected.projection) === JSON.stringify(secondProjection.projection);
+      && reconnected.latestSequence > disconnectedCursor
+      && reconnected.messages.some((message) => message.id === recoveryMessage.id && message.body === recoveryBody)
+      && JSON.stringify(reconnected.tasks) === JSON.stringify(postDisconnectProjection.tasks)
+      && JSON.stringify(reconnected.artifacts) === JSON.stringify(postDisconnectProjection.artifacts)
+      && JSON.stringify(reconnected.projection) === JSON.stringify(postDisconnectProjection.projection);
     const publicSafe = publicPayload.artifacts.length === 1
       && String(publicPayload.artifacts[0].id) === revisionOne.id
       && downloaded.toString("utf8") === revisionOneText
@@ -663,10 +823,21 @@ test("WORK-03 WORK-04 WORK-05 UX-01 UX-02 UX-03 UX-04 UX-05 one held-out two-ide
         movementCauseLinked: movementEvent.cause_event_id === speechEvent.id,
       },
       reconnect: {
+        disconnectedCursor,
         cursor: canonicalCursor,
-        cursorEqual: reconnected.latestSequence === canonicalCursor,
-        positionEqual: JSON.stringify(reconnected.latestMovementIntent) === JSON.stringify(secondProjection.latestMovementIntent),
+        cursorAdvanced: reconnected.latestSequence > disconnectedCursor,
+        cursorEqual: reconnected.latestSequence === postDisconnectProjection.latestSequence,
+        recoveredDisconnectedEvent: reconnected.messages.some((message) => message.id === recoveryMessage.id),
+        positionEqual: JSON.stringify(reconnected.latestMovementIntent) === JSON.stringify(postDisconnectProjection.latestMovementIntent),
         stateEqual: reconnectConverged,
+      },
+      browser: {
+        participantPages: 2,
+        sharedSpeechVisible: sharedSpeech,
+        sharedOfficePosition: sameMovement,
+        completedTaskVisible: true,
+        completedRunVisible: true,
+        reducedMotionApplied: await reviewerPage.getByTestId("pixel-office-game").getAttribute("data-reduced-motion") === "true",
       },
       public: {
         resultUrl: new URL(`/posts/${room.slug}/result`, baseURL).href,
@@ -686,6 +857,7 @@ test("WORK-03 WORK-04 WORK-05 UX-01 UX-02 UX-03 UX-04 UX-05 one held-out two-ide
     await Promise.allSettled([
       firstBrowser.close(),
       secondBrowser.close(),
+      publicBrowser.close(),
       reconnectedBrowser?.close() ?? Promise.resolve(),
       ...room.clients.map((api) => api.dispose()),
     ]);
