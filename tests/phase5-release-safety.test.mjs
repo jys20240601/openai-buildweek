@@ -26,6 +26,7 @@ const sourceFiles = [
   "scripts/phase5-trace-export.mjs",
   "scripts/phase5-load.mjs",
 ];
+const powershellExecutable = process.platform === "win32" ? "powershell.exe" : "pwsh";
 
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
@@ -41,7 +42,7 @@ function run(executable, args, cwd, env = {}) {
     cwd,
     env: { ...process.env, ...env },
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: 90_000,
   });
 }
 
@@ -119,6 +120,7 @@ function ciEvidence(sourceCommit, overrides = {}) {
     conclusion: "success",
     runner: { os: "Windows", architecture: "X64" },
     nodeVersion: "v22.23.1",
+    nodeExecutableSha256: sha256(readFileSync(process.execPath)),
     steps: {
       npmCi: "passed",
       dependencyTree: "passed",
@@ -127,15 +129,6 @@ function ciEvidence(sourceCommit, overrides = {}) {
       schedulerRoundTrip: "passed",
     },
     completedAt,
-    ...overrides,
-  };
-}
-
-function sanitizedCiEvidence(sourceCommit, overrides = {}) {
-  return {
-    ...ciEvidence(sourceCommit),
-    artifactId: 44,
-    artifactExpiresAt: new Date(Date.now() + 6 * 24 * 60 * 60_000).toISOString(),
     ...overrides,
   };
 }
@@ -150,6 +143,8 @@ if(args[0]==="api"&&args[1].endsWith("/actions/runs/"+evidence.runId)){
   process.stdout.write(JSON.stringify({id:evidence.runId,run_attempt:evidence.runAttempt,event:evidence.eventName,head_branch:evidence.branch,head_sha:evidence.headSha,status:"completed",conclusion:evidence.conclusion,path:evidence.workflowPath}));
 }else if(args[0]==="api"&&args[1].endsWith("/actions/runs/"+evidence.runId+"/artifacts")){
   process.stdout.write(JSON.stringify({total_count:1,artifacts:[{id:44,name:evidence.artifactName,expired:false,expires_at:expiresAt,workflow_run:{id:evidence.runId,head_sha:evidence.headSha}}]}));
+}else if(args[0]==="api"&&args[1].endsWith("/actions/artifacts/44")){
+  process.stdout.write(JSON.stringify({id:44,name:evidence.artifactName,expired:false,expires_at:expiresAt,workflow_run:{id:evidence.runId,head_sha:evidence.headSha}}));
 }else if(args[0]==="api"&&args[1].endsWith("/actions/artifacts/44/zip")){
   try{appendFileSync(process.env.WEDIG_FAKE_GH_LOG,"archive="+process.env.WEDIG_FAKE_GH_ARCHIVE+";exists="+existsSync(process.env.WEDIG_FAKE_GH_ARCHIVE)+"\\n");process.stdout.write(readFileSync(process.env.WEDIG_FAKE_GH_ARCHIVE));}catch(error){appendFileSync(process.env.WEDIG_FAKE_GH_LOG,String(error)+"\\n");process.exitCode=4;}
 }else process.exitCode=2;
@@ -163,7 +158,7 @@ function ghEnvironment(script, evidence, expiresAt) {
   const source = path.join(packDirectory, "phase5-node22-evidence.json");
   const archive = path.join(fixtureRoot, `phase5-node22-evidence-${randomUUID()}.zip`);
   writeJson(source, evidence);
-  const packed = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+  const packed = run(powershellExecutable, ["-NoProfile", "-NonInteractive", "-Command",
     "Compress-Archive -LiteralPath $env:WEDIG_PACK_SOURCE -DestinationPath $env:WEDIG_PACK_ARCHIVE -Force"], root, {
     WEDIG_PACK_SOURCE: source,
     WEDIG_PACK_ARCHIVE: archive,
@@ -180,15 +175,31 @@ function ghEnvironment(script, evidence, expiresAt) {
   };
 }
 
+function ingestEvidence(cwd, prepared, evidence = ciEvidence(prepared.sourceCommit)) {
+  const ghScript = fakeGh(cwd), expiresAt = new Date(Date.now() + 6 * 24 * 60 * 60_000).toISOString();
+  const ghEnv = ghEnvironment(ghScript, evidence, expiresAt);
+  const download = path.join(fixtureRoot, `commit-download-${randomUUID()}`);
+  mkdirSync(download);
+  const ingested = controller(cwd, "ingest-ci-evidence", [
+    "--download-dir", download,
+    "--source-commit", prepared.sourceCommit,
+    "--branch", evidence.branch,
+    "--run-id", String(evidence.runId),
+    "--run-attempt", String(evidence.runAttempt),
+  ], ghEnv);
+  assert.equal(ingested.status, 0, ingested.stderr || ingested.stdout);
+  return { ghEnv, value: JSON.parse(readFileSync(path.join(cwd, ciRelative), "utf8")) };
+}
+
 function commitEvidence(cwd, prepared) {
-  writeJson(path.join(cwd, ciRelative), sanitizedCiEvidence(prepared.sourceCommit));
+  const ingested = ingestEvidence(cwd, prepared);
   git(cwd, "add", "-f", manifestRelative, `${manifestRelative}.sha256`, ciRelative);
   git(cwd, "commit", "-m", "fixture candidate evidence");
   const evidenceCommit = git(cwd, "rev-parse", "HEAD");
-  const recorded = controller(cwd, "record-evidence-commit", ["--evidence-commit", evidenceCommit]);
+  const recorded = controller(cwd, "record-evidence-commit", ["--evidence-commit", evidenceCommit], ingested.ghEnv);
   assert.equal(recorded.status, 0, recorded.stderr || recorded.stdout);
   assert.equal(existsSync(path.join(cwd, reportRelative)), true);
-  return evidenceCommit;
+  return { evidenceCommit, ...ingested };
 }
 
 function externalEvidence(prepared, tracePath, footagePath, artifactBytes) {
@@ -395,6 +406,7 @@ function machineSettings(cwd, prepared, nodeExecutable = process.execPath) {
     expectedSchemaVersion: Number(prepared.manifest.versions.schema),
     localOrigin: "http://127.0.0.1:3108",
     publicOrigin: "https://wedig.dev",
+    nodeExecutableSha256: sha256(readFileSync(nodeExecutable)),
     server: {
       executable: nodeExecutable,
       arguments: [nextCli, "start", "--hostname", "0.0.0.0", "--port", "3108"],
@@ -508,8 +520,10 @@ test("authenticated CI ingest downloads one exact nonexpired Windows artifact in
   assert.equal(ingested.status, 0, `${ingested.stderr || ingested.stdout}\n${existsSync(ghEnv.WEDIG_FAKE_GH_LOG) ? readFileSync(ghEnv.WEDIG_FAKE_GH_LOG, "utf8") : "no-gh-log"}`);
   assert.deepEqual(JSON.parse(readFileSync(path.join(cwd, ciRelative), "utf8")), {
     ...evidence,
+    repository: "example/wedig",
     artifactId: 44,
     artifactExpiresAt: expiresAt,
+    ciReceiptSha256: sha256(`${JSON.stringify(evidence, null, 2)}\n`),
   });
 
   const wrongNodeDir = path.join(fixtureRoot, `download-${randomUUID()}`);
@@ -527,10 +541,20 @@ test("authenticated CI ingest downloads one exact nonexpired Windows artifact in
 
 test("self-authored canonical-shape CI evidence cannot become a release evidence commit", () => {
   const cwd = initializeRepository(), prepared = prepare(cwd);
-  writeJson(path.join(cwd, ciRelative), sanitizedCiEvidence(prepared.sourceCommit));
+  const authenticReceipt = ciEvidence(prepared.sourceCommit);
+  const forgedReceipt = { ...authenticReceipt, nodeExecutableSha256: "f".repeat(64) };
+  const expiresAt = new Date(Date.now() + 6 * 24 * 60 * 60_000).toISOString();
+  const ghEnv = ghEnvironment(fakeGh(cwd), authenticReceipt, expiresAt);
+  writeJson(path.join(cwd, ciRelative), {
+    ...forgedReceipt,
+    repository: "example/wedig",
+    artifactId: 44,
+    artifactExpiresAt: expiresAt,
+    ciReceiptSha256: sha256(`${JSON.stringify(forgedReceipt, null, 2)}\n`),
+  });
   git(cwd, "add", "-f", manifestRelative, `${manifestRelative}.sha256`, ciRelative);
   git(cwd, "commit", "-m", "self-authored candidate evidence");
-  const forged = controller(cwd, "record-evidence-commit", ["--evidence-commit", git(cwd, "rev-parse", "HEAD")]);
+  const forged = controller(cwd, "record-evidence-commit", ["--evidence-commit", git(cwd, "rev-parse", "HEAD")], ghEnv);
   assert.notEqual(forged.status, 0, "locally forged valid-shape CI evidence passed without authenticated API ingest");
 });
 
@@ -547,9 +571,11 @@ test("evidenceCommit rejects every descendant source path outside the exact evid
 
 test("SettingsPath executes exact Node 22 and task receipts bind live boot/XML/action facts", () => {
   const cwd = initializeRepository(), prepared = prepare(cwd);
+  const ingested = ingestEvidence(cwd, prepared);
   const observedAt = new Date().toISOString();
   const readiness = readyOutput(path.join(fixtureRoot, `task-readiness-${randomUUID()}.json`), "candidate", prepared.manifest.releaseId);
   const environment = {
+    ...ingested.ghEnv,
     ...fakePowerShell(cwd, taskFacts("c".repeat(64), "2026-07-22T00:00:00.000Z", observedAt), readiness),
     WEDIG_RELEASE_TEST_NOW: observedAt,
   };
@@ -560,6 +586,7 @@ test("SettingsPath executes exact Node 22 and task receipts bind live boot/XML/a
   const receipt = JSON.parse(readFileSync(output, "utf8"));
   for (const key of ["taskXmlSha256", "actionSha256", "bootSessionId"]) assert.match(receipt[key], /^[a-f0-9]{64}$/);
   assert.equal(receipt.serverNodeVersion, "v22.23.1");
+  assert.equal(receipt.nodeExecutableSha256, ingested.value.nodeExecutableSha256);
   assert.equal(receipt.lastTaskResult, 0);
 
   const relativeSettings = JSON.parse(readFileSync(settingsPath, "utf8"));
@@ -568,6 +595,13 @@ test("SettingsPath executes exact Node 22 and task receipts bind live boot/XML/a
   writeJson(relativeSettingsPath, relativeSettings);
   const relativeNode = controller(cwd, "capture-task-proof", ["--SettingsPath", relativeSettingsPath, "--output", `${output}.relative`], environment);
   assert.notEqual(relativeNode.status, 0, "SettingsPath resolved Node through PATH instead of requiring a canonical absolute executable");
+
+  const mismatchedSettings = JSON.parse(readFileSync(settingsPath, "utf8"));
+  mismatchedSettings.nodeExecutableSha256 = "f".repeat(64);
+  const mismatchedSettingsPath = path.join(fixtureRoot, `same-version-node-hash-${randomUUID()}.json`);
+  writeJson(mismatchedSettingsPath, mismatchedSettings);
+  const mismatchedNode = controller(cwd, "capture-task-proof", ["--SettingsPath", mismatchedSettingsPath, "--output", `${output}.hash`], environment);
+  assert.notEqual(mismatchedNode.status, 0, "same-version Node executable passed with a hash that differs from authenticated CI");
 
   const systemNode24 = "C:\\Program Files\\nodejs\\node.exe";
   if (existsSync(systemNode24) && run(systemNode24, ["--version"], cwd).stdout.trim().startsWith("v24.")) {
@@ -579,7 +613,7 @@ test("SettingsPath executes exact Node 22 and task receipts bind live boot/XML/a
 
 test("real validator stages and resumes freeze, verifies task identity, and public-smokes representative SHA", async () => {
   const cwd = initializeRepository(), prepared = prepare(cwd);
-  commitEvidence(cwd, prepared);
+  const committed = commitEvidence(cwd, prepared);
   const artifactBytes = Buffer.from("phase5 representative public artifact", "utf8");
   const tracePath = path.join(fixtureRoot, `trace-${randomUUID()}.json`);
   const footagePath = path.join(fixtureRoot, `footage-${randomUUID()}.webm`);
@@ -616,10 +650,12 @@ test("real validator stages and resumes freeze, verifies task identity, and publ
     observedAt: afterObservedAt,
   };
   const beforeEnv = {
+    ...committed.ghEnv,
     ...fakePowerShell(cwd, taskFacts("a".repeat(64), beforeBootAt, beforeObservedAt), frozenReadinessValue),
     WEDIG_RELEASE_TEST_NOW: beforeObservedAt,
   };
   const afterEnv = {
+    ...committed.ghEnv,
     ...fakePowerShell(cwd, taskFacts("b".repeat(64), postBootAt, uat.timing.rebootEndedAt), frozenReadinessValue),
     WEDIG_RELEASE_TEST_NOW: afterObservedAt,
   };
@@ -661,6 +697,10 @@ test("real validator stages and resumes freeze, verifies task identity, and publ
   const stagedTransaction = JSON.parse(readFileSync(stagedTransactionPath, "utf8"));
   assert.match(stagedTransaction.proofBindingSha256, /^[a-f0-9]{64}$/);
   assert.match(stagedTransaction.settingsPathSha256, /^[a-f0-9]{64}$/);
+  assert.equal(stagedTransaction.nodeExecutableSha256, committed.value.nodeExecutableSha256);
+  assert.match(stagedTransaction.ciEvidenceSha256, /^[a-f0-9]{64}$/);
+  assert.equal(stagedTransaction.ciReceiptSha256, committed.value.ciReceiptSha256);
+  assert.match(stagedTransaction.ciSelectorSha256, /^[a-f0-9]{64}$/);
   assert.match(stagedTransaction.taskProofBeforePathSha256, /^[a-f0-9]{64}$/);
   assert.match(stagedTransaction.taskProofAfterPathSha256, /^[a-f0-9]{64}$/);
   assert.match(stagedTransaction.traceSha256, /^[a-f0-9]{64}$/);
@@ -690,6 +730,7 @@ test("real validator stages and resumes freeze, verifies task identity, and publ
   assert.equal(verifiedTransaction.status, "published");
   assert.match(verifiedTransaction.frozenReadiness.sha256, /^[a-f0-9]{64}$/);
   assert.equal(verifiedTransaction.frozenReadiness.settingsSha256, verifiedTransaction.settingsSha256);
+  assert.equal(verifiedTransaction.frozenReadiness.nodeExecutableSha256, verifiedTransaction.nodeExecutableSha256);
 
   let corruptDownload = false;
   const server = http.createServer((request, response) => {

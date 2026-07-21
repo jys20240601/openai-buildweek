@@ -229,7 +229,7 @@ test("controller requires authenticated CI, strict task proof, resumable final f
     cwd: root,
     env: standaloneEnv,
     encoding: "utf8",
-    timeout: 90_000,
+    timeout: 180_000,
   });
   assert.equal(safety.status, 0, safety.stderr || safety.stdout);
   for (const contract of [

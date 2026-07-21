@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
   lstatSync,
+  mkdtempSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -11,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 const MANIFEST = "release/wedig-release.json";
@@ -57,6 +59,7 @@ const COMPATIBILITY = {
 };
 const SHA40 = /^[a-f0-9]{40}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
+const POWERSHELL = process.platform === "win32" ? "powershell.exe" : "pwsh";
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._+:-]{0,199}$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 
@@ -266,8 +269,8 @@ function prepare(args) {
   process.stdout.write(`${canonical({ sourceCommit, manifestSha256: sha256(bytes), releaseId: manifest.releaseId })}`);
 }
 
-const CI_RECEIPT_KEYS = ["schemaVersion", "artifactName", "workflowPath", "eventName", "branch", "headSha", "runId", "runAttempt", "conclusion", "runner", "nodeVersion", "steps", "completedAt"];
-const CI_KEYS = [...CI_RECEIPT_KEYS, "artifactId", "artifactExpiresAt"];
+const CI_RECEIPT_KEYS = ["schemaVersion", "artifactName", "workflowPath", "eventName", "branch", "headSha", "runId", "runAttempt", "conclusion", "runner", "nodeVersion", "nodeExecutableSha256", "steps", "completedAt"];
+const CI_KEYS = [...CI_RECEIPT_KEYS, "repository", "artifactId", "artifactExpiresAt", "ciReceiptSha256"];
 const STEP_KEYS = ["npmCi", "dependencyTree", "chromiumInstall", "testRelease", "schedulerRoundTrip"];
 
 function validateCiReceipt(value, expected = {}) {
@@ -277,7 +280,8 @@ function validateCiReceipt(value, expected = {}) {
     !Number.isSafeInteger(value.runId) || value.runId < 1 || !Number.isSafeInteger(value.runAttempt) || value.runAttempt < 1 ||
     !iso(value.completedAt) ||
     !exactKeys(value.runner, ["os", "architecture"]) || value.runner.os !== "Windows" || !safeIdentifier(value.runner.architecture) ||
-    value.nodeVersion !== `v${EXACT_NODE_VERSION}` || !exactKeys(value.steps, STEP_KEYS) || STEP_KEYS.some((key) => value.steps[key] !== "passed")) reject("invalid-ci-evidence");
+    value.nodeVersion !== `v${EXACT_NODE_VERSION}` || !SHA256.test(value.nodeExecutableSha256) ||
+    !exactKeys(value.steps, STEP_KEYS) || STEP_KEYS.some((key) => value.steps[key] !== "passed")) reject("invalid-ci-evidence");
   if (expected.sourceCommit && value.headSha !== expected.sourceCommit) reject("ci-source-mismatch");
   if (expected.branch && value.branch !== expected.branch) reject("ci-branch-mismatch");
   if (expected.runId && value.runId !== expected.runId) reject("ci-run-mismatch");
@@ -288,10 +292,13 @@ function validateCiReceipt(value, expected = {}) {
 
 function validateCiEvidence(value, expected = {}) {
   if (!exactKeys(value, CI_KEYS)) reject("invalid-ci-evidence");
-  const { artifactId, artifactExpiresAt, ...receipt } = value;
+  const { repository, artifactId, artifactExpiresAt, ciReceiptSha256, ...receipt } = value;
   validateCiReceipt(receipt, expected);
-  if (!Number.isSafeInteger(artifactId) || artifactId < 1 || !iso(artifactExpiresAt) ||
+  if (typeof repository !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) ||
+    !Number.isSafeInteger(artifactId) || artifactId < 1 || !iso(artifactExpiresAt) || !SHA256.test(ciReceiptSha256) ||
+    ciReceiptSha256 !== sha256(canonical(receipt)) ||
     Date.parse(artifactExpiresAt) <= Date.now() || Date.parse(artifactExpiresAt) <= Date.parse(receipt.completedAt)) reject("invalid-ci-evidence");
+  if (expected.repository && repository !== expected.repository) reject("ci-repository-mismatch");
   return value;
 }
 
@@ -328,7 +335,7 @@ function ghBytes(args, code) {
 function expandArtifactArchive(directory, artifactId, bytes) {
   const archive = path.join(directory, `.artifact-${artifactId}.zip`);
   writeFileSync(archive, bytes, { flag: "wx" });
-  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+  const result = spawnSync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command",
     "Expand-Archive -LiteralPath $env:WEDIG_ARCHIVE_PATH -DestinationPath $env:WEDIG_ARCHIVE_DIRECTORY -Force"], {
     cwd: root,
     encoding: "utf8",
@@ -344,6 +351,47 @@ function ghJson(args, code) {
   } catch {
     reject(code);
   }
+}
+
+function validateAuthenticatedRun(run, value) {
+  if (run?.id !== value.runId || run?.run_attempt !== value.runAttempt || run?.event !== "push" || run?.head_branch !== value.branch ||
+    run?.head_sha !== value.headSha || run?.status !== "completed" || run?.conclusion !== "success" || run?.path !== WORKFLOW_PATH) reject("ci-run-metadata");
+}
+
+function validateAuthenticatedArtifact(artifact, value) {
+  if (artifact?.id !== value.artifactId || artifact?.name !== ARTIFACT_NAME || artifact?.expired !== false ||
+    artifact?.expires_at !== value.artifactExpiresAt || Date.parse(artifact.expires_at) <= Date.now() ||
+    artifact?.workflow_run?.id !== value.runId || artifact?.workflow_run?.head_sha !== value.headSha) reject("ci-artifact-metadata");
+}
+
+function receiptFromArtifactArchive(repository, value) {
+  const directory = mkdtempSync(path.join(tmpdir(), "wedig-ci-receipt-"));
+  try {
+    const archive = ghBytes(["api", `repos/${repository}/actions/artifacts/${value.artifactId}/zip`], "ci-artifact-download");
+    expandArtifactArchive(directory, value.artifactId, archive);
+    const entries = readdirSync(directory);
+    if (entries.length !== 1 || entries[0] !== `${ARTIFACT_NAME}.json`) reject("ci-artifact-cardinality");
+    const target = path.join(directory, entries[0]);
+    if (!lstatSync(target).isFile() || lstatSync(target).isSymbolicLink()) reject("invalid-ci-artifact");
+    return readJson(target, "invalid-ci-json");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+function authenticateCiEvidence(value, expected = {}) {
+  const repository = githubRepository();
+  validateCiEvidence(value, { ...expected, repository });
+  const endpoint = `repos/${repository}/actions/runs/${value.runId}`;
+  validateAuthenticatedRun(ghJson(["api", endpoint], "ci-run-query"), value);
+  validateAuthenticatedArtifact(ghJson(["api", `repos/${repository}/actions/artifacts/${value.artifactId}`], "ci-artifact-query"), value);
+  const { repository: ignoredRepository, artifactId: ignoredArtifactId, artifactExpiresAt: ignoredExpiry,
+    ciReceiptSha256: ignoredReceiptSha256, ...canonicalReceipt } = value;
+  void ignoredRepository; void ignoredArtifactId; void ignoredExpiry; void ignoredReceiptSha256;
+  const downloadedReceipt = validateCiReceipt(receiptFromArtifactArchive(repository, value), expected);
+  if (canonical(downloadedReceipt) !== canonical(canonicalReceipt) ||
+    value.ciReceiptSha256 !== sha256(canonical(downloadedReceipt))) reject("ci-artifact-receipt-mismatch");
+  return value;
 }
 
 function ingestCiEvidence(args) {
@@ -363,8 +411,7 @@ function ingestCiEvidence(args) {
   if (!lstatSync(directory).isDirectory() || lstatSync(directory).isSymbolicLink() || readdirSync(directory).length !== 0) reject("ci-download-not-empty");
   const repository = githubRepository(), endpoint = `repos/${repository}/actions/runs/${runId}`;
   const run = ghJson(["api", endpoint], "ci-run-query");
-  if (run?.id !== runId || run?.run_attempt !== runAttempt || run?.event !== "push" || run?.head_branch !== parsed["--branch"] ||
-    run?.head_sha !== sourceCommit || run?.status !== "completed" || run?.conclusion !== "success" || run?.path !== WORKFLOW_PATH) reject("ci-run-metadata");
+  validateAuthenticatedRun(run, { runId, runAttempt, branch: parsed["--branch"], headSha: sourceCommit });
   const artifactList = ghJson(["api", `${endpoint}/artifacts`, "--paginate", "--slurp"], "ci-artifact-query");
   const artifactPages = Array.isArray(artifactList) ? artifactList : [artifactList];
   const artifacts = artifactPages.flatMap((page) => Array.isArray(page?.artifacts) ? page.artifacts : [])
@@ -386,12 +433,14 @@ function ingestCiEvidence(args) {
     runAttempt,
     manifestNode: candidate.manifest.versions.node,
   });
-  const value = validateCiEvidence({ ...receipt, artifactId: artifact.id, artifactExpiresAt: artifact.expires_at }, {
+  const value = validateCiEvidence({ ...receipt, repository, artifactId: artifact.id, artifactExpiresAt: artifact.expires_at,
+    ciReceiptSha256: sha256(canonical(receipt)) }, {
     sourceCommit,
     branch: parsed["--branch"],
     runId,
     runAttempt,
     manifestNode: candidate.manifest.versions.node,
+    repository,
   });
   atomicWrite(absolute(CI_EVIDENCE), canonical(value));
   process.stdout.write(canonical(value));
@@ -407,7 +456,7 @@ function verifyCi(args) {
   const sourceCommit = fromManifest ? manifest.sourceCommit : resolveCommit(parsed["--source-commit"]);
   if (sourceCommit !== manifest.sourceCommit) reject("ci-source-mismatch");
   const input = path.resolve(parsed["--input"] || absolute(CI_EVIDENCE));
-  const value = validateCiEvidence(readJson(input, "invalid-ci-json"), { sourceCommit, manifestNode: manifest.versions.node });
+  const value = authenticateCiEvidence(readJson(input, "invalid-ci-json"), { sourceCommit, manifestNode: manifest.versions.node });
   process.stdout.write(canonical(value));
 }
 
@@ -418,6 +467,13 @@ function reportState() {
   const value = JSON.parse(match[1]);
   if (!exactKeys(value, ["schemaVersion", "sourceCommit", "evidenceCommit"]) || value.schemaVersion !== 1 || !SHA40.test(value.sourceCommit) || !SHA40.test(value.evidenceCommit)) reject("invalid-release-report");
   return value;
+}
+
+function committedCiEvidence(state, manifest) {
+  const live = readFileSync(absolute(CI_EVIDENCE), "utf8");
+  const archived = git(["show", `${state.evidenceCommit}:${CI_EVIDENCE}`]).stdout;
+  if (live !== archived) reject("ci-evidence-drift");
+  return authenticateCiEvidence(JSON.parse(live), { sourceCommit: manifest.sourceCommit, manifestNode: manifest.versions.node });
 }
 
 function recordEvidenceCommit(args) {
@@ -436,7 +492,7 @@ function recordEvidenceCommit(args) {
   }
   const archived = git(["show", `${evidenceCommit}:${MANIFEST}`]).stdout;
   if (archived !== readFileSync(absolute(MANIFEST), "utf8")) reject("evidence-manifest-mismatch");
-  validateCiEvidence(JSON.parse(git(["show", `${evidenceCommit}:${CI_EVIDENCE}`]).stdout), { sourceCommit: manifest.sourceCommit, manifestNode: manifest.versions.node });
+  authenticateCiEvidence(JSON.parse(git(["show", `${evidenceCommit}:${CI_EVIDENCE}`]).stdout), { sourceCommit: manifest.sourceCommit, manifestNode: manifest.versions.node });
   const state = { schemaVersion: 1, sourceCommit: manifest.sourceCommit, evidenceCommit };
   atomicWrite(absolute(RELEASE_REPORT), `# Phase 5 Release Evidence\n\n\`\`\`json\n${JSON.stringify(state, null, 2)}\n\`\`\`\n`);
   process.stdout.write(canonical({ sourceCommit: state.sourceCommit, evidenceCommit }));
@@ -470,10 +526,10 @@ function existingPath(target, type, code) {
   return canonicalPath;
 }
 
-function validateSettingsPath(settingsPath, manifest) {
+function validateSettingsPath(settingsPath, manifest, ciEvidence) {
   const canonicalPath = externalFile(settingsPath, "SettingsPath-invalid");
   const raw = readFileSync(canonicalPath, "utf8"), value = readJson(canonicalPath, "SettingsPath-invalid");
-  const keys = ["projectRoot", "outputDir", "port", "databasePath", "artifactRoot", "skipOAuthCheck", "startupTimeoutSeconds", "expectedBuildId", "expectedSchemaVersion", "localOrigin", "publicOrigin", "server", "tunnel"];
+  const keys = ["projectRoot", "outputDir", "port", "databasePath", "artifactRoot", "skipOAuthCheck", "startupTimeoutSeconds", "expectedBuildId", "expectedSchemaVersion", "localOrigin", "publicOrigin", "nodeExecutableSha256", "server", "tunnel"];
   if (!exactKeys(value, keys) || !exactKeys(value.server, ["executable", "arguments"]) ||
     !exactKeys(value.tunnel, ["executable", "configPath", "name", "arguments", "metricsUrl"])) reject("SettingsPath-schema");
   const projectRoot = existingPath(value.projectRoot, "directory", "SettingsPath-project");
@@ -486,6 +542,7 @@ function validateSettingsPath(settingsPath, manifest) {
   const expectedServerArguments = [nextCli, "start", "--hostname", "0.0.0.0", "--port", "3108"];
   const expectedTunnelArguments = ["tunnel", "--config", tunnelConfig, "--metrics", "127.0.0.1:20242", "run", "wedig-prod"];
   const nodeVersionResult = spawnSync(serverExecutable, ["--version"], { cwd: root, encoding: "utf8", timeout: 5_000 });
+  const nodeExecutableSha256 = sha256(readFileSync(serverExecutable));
   const exactNodeVersion = `v${EXACT_NODE_VERSION}`;
   const nodeVersionPattern = new RegExp(`^${exactNodeVersion.replaceAll(".", "\\.")}(?:\\r?\\n)?$`);
   const serverNodeVersion = nodeVersionResult.status === 0 && nodeVersionResult.stderr === "" &&
@@ -494,6 +551,7 @@ function validateSettingsPath(settingsPath, manifest) {
     value.skipOAuthCheck !== false || value.startupTimeoutSeconds !== 30 || value.expectedBuildId !== manifest.buildId ||
     value.expectedSchemaVersion !== Number(manifest.versions.schema) || value.localOrigin !== "http://127.0.0.1:3108" ||
     value.publicOrigin !== "https://wedig.dev" || !new Set(["node", "node.exe"]).has(path.basename(serverExecutable).toLowerCase()) || serverNodeVersion !== `v${EXACT_NODE_VERSION}` ||
+    !SHA256.test(value.nodeExecutableSha256) || value.nodeExecutableSha256 !== nodeExecutableSha256 || value.nodeExecutableSha256 !== ciEvidence.nodeExecutableSha256 ||
     !Array.isArray(value.server.arguments) || JSON.stringify(value.server.arguments) !== JSON.stringify(expectedServerArguments) ||
     value.tunnel.name !== "wedig-prod" || value.tunnel.metricsUrl !== "http://127.0.0.1:20242/metrics" ||
     !Array.isArray(value.tunnel.arguments) || JSON.stringify(value.tunnel.arguments.map((entry, index) => index === 2 ? existingPath(entry, "file", "SettingsPath-tunnel") : entry)) !== JSON.stringify(expectedTunnelArguments)) reject("SettingsPath-contract");
@@ -508,6 +566,7 @@ function validateSettingsPath(settingsPath, manifest) {
     databasePath,
     artifactRoot,
     serverExecutable,
+    nodeExecutableSha256,
     serverArguments: expectedServerArguments,
     tunnelExecutable,
     tunnelConfig,
@@ -521,6 +580,7 @@ function validateSettingsPath(settingsPath, manifest) {
     settingsSha256: sha256(raw),
     taskIdentitySha256: sha256(canonical(identity)),
     serverNodeVersion,
+    nodeExecutableSha256,
     readinessSettings: {
       baseUrl: value.localOrigin,
       publicOrigin: value.publicOrigin,
@@ -530,6 +590,7 @@ function validateSettingsPath(settingsPath, manifest) {
       readinessPath: absolute(".data/wedig-readiness.json"),
       tunnelMetricsUrl: value.tunnel.metricsUrl,
       nodeExecutable: serverExecutable,
+      nodeExecutableSha256,
       observedNodeVersion: manifest.versions.node,
       observedCodexVersion: manifest.versions.codex,
       observedConnectorVersion: manifest.versions.connector,
@@ -602,7 +663,12 @@ function liveTaskFacts(settings) {
 
 function captureTaskProof(args) {
   const parsed = options(args, ["--SettingsPath", "--output"], ["--SettingsPath", "--output"]);
-  const candidate = readManifest(false), settings = validateSettingsPath(parsed["--SettingsPath"], candidate.manifest);
+  const candidate = readManifest(false);
+  const ciEvidence = authenticateCiEvidence(readJson(absolute(CI_EVIDENCE), "invalid-ci-json"), {
+    sourceCommit: candidate.manifest.sourceCommit,
+    manifestNode: candidate.manifest.versions.node,
+  });
+  const settings = validateSettingsPath(parsed["--SettingsPath"], candidate.manifest, ciEvidence);
   const output = path.resolve(parsed["--output"]), relative = path.relative(root, output);
   if (!path.isAbsolute(parsed["--output"]) || (!relative.startsWith("..") && !path.isAbsolute(relative)) || existsSync(output)) reject("task-proof-output");
   const facts = liveTaskFacts(settings);
@@ -614,6 +680,7 @@ function captureTaskProof(args) {
     settingsSha256: settings.settingsSha256,
     taskIdentitySha256: settings.taskIdentitySha256,
     serverNodeVersion: settings.serverNodeVersion,
+    nodeExecutableSha256: settings.nodeExecutableSha256,
     ...facts,
     status: "exact",
   };
@@ -623,9 +690,10 @@ function captureTaskProof(args) {
 
 function taskProof(target, settings, manifest, code) {
   const value = readJson(externalFile(target, code), code);
-  if (!exactKeys(value, ["schemaVersion", "observedAt", "releaseId", "buildId", "settingsSha256", "taskIdentitySha256", "serverNodeVersion", "taskXmlSha256", "actionSha256", "bootSessionId", "lastBootAt", "lastRunAt", "lastTaskResult", "status"]) ||
+  if (!exactKeys(value, ["schemaVersion", "observedAt", "releaseId", "buildId", "settingsSha256", "taskIdentitySha256", "serverNodeVersion", "nodeExecutableSha256", "taskXmlSha256", "actionSha256", "bootSessionId", "lastBootAt", "lastRunAt", "lastTaskResult", "status"]) ||
     value.schemaVersion !== 1 || !iso(value.observedAt) || value.releaseId !== manifest.releaseId || value.buildId !== manifest.buildId ||
     value.settingsSha256 !== settings.settingsSha256 || value.taskIdentitySha256 !== settings.taskIdentitySha256 || value.serverNodeVersion !== `v${EXACT_NODE_VERSION}` ||
+    value.nodeExecutableSha256 !== settings.nodeExecutableSha256 ||
     !SHA256.test(value.taskXmlSha256) || !SHA256.test(value.actionSha256) || !SHA256.test(value.bootSessionId) || !iso(value.lastBootAt) ||
     !iso(value.lastRunAt) || !Number.isSafeInteger(value.lastTaskResult) || value.status !== "exact") reject(code);
   return value;
@@ -642,8 +710,24 @@ function validateReadiness(target, releaseId, mode, requireFresh = true) {
   return validateReadinessValue(readJson(target, "candidate-readiness-invalid"), releaseId, mode, requireFresh);
 }
 
-function verificationProofMatches(transaction, proof, settings) {
-  if (!proof.trace || settings.settingsSha256 !== transaction.settingsSha256) return false;
+function ciSelectorSha256(ciEvidence) {
+  return sha256(canonical({
+    repository: ciEvidence.repository,
+    runId: ciEvidence.runId,
+    runAttempt: ciEvidence.runAttempt,
+    artifactId: ciEvidence.artifactId,
+    headSha: ciEvidence.headSha,
+    artifactExpiresAt: ciEvidence.artifactExpiresAt,
+    nodeExecutableSha256: ciEvidence.nodeExecutableSha256,
+  }));
+}
+
+function verificationProofMatches(transaction, proof, settings, ciEvidence) {
+  if (!proof.trace || settings.settingsSha256 !== transaction.settingsSha256 ||
+    settings.nodeExecutableSha256 !== transaction.nodeExecutableSha256 ||
+    sha256(canonical(ciEvidence)) !== transaction.ciEvidenceSha256 ||
+    ciEvidence.ciReceiptSha256 !== transaction.ciReceiptSha256 ||
+    ciSelectorSha256(ciEvidence) !== transaction.ciSelectorSha256) return false;
   const settingsPathSha256 = sha256(process.platform === "win32" ? settings.canonicalPath.toLowerCase() : settings.canonicalPath);
   const trace = boundFile(path.resolve(proof.trace), "freeze-proof-binding");
   const footage = proof.footage.map((entry) => {
@@ -669,7 +753,8 @@ function collectFrozenReadiness(settings, target, releaseId) {
   if (!exactKeys(snapshot, ["schemaVersion", "releaseId", "observedAt", "checks"]) || snapshot.schemaVersion !== 1 ||
     snapshot.releaseId !== releaseId || snapshot.observedAt !== value.observedAt || !exactKeys(snapshot.checks, CHECK_KEYS) ||
     CHECK_KEYS.some((key) => !exactKeys(snapshot.checks[key], ["state"]) || snapshot.checks[key].state !== "ready")) reject("frozen-readiness-collector");
-  return { pathSha256: file.pathSha256, sha256: file.sha256, settingsSha256: settings.settingsSha256, collectedAt: value.observedAt };
+  return { pathSha256: file.pathSha256, sha256: file.sha256, settingsSha256: settings.settingsSha256,
+    nodeExecutableSha256: settings.nodeExecutableSha256, collectedAt: value.observedAt };
 }
 
 function archivedCandidate(state) {
@@ -736,7 +821,7 @@ function boundFile(target, code) {
   };
 }
 
-function freezeProofBinding(parsed, proof, settings) {
+function freezeProofBinding(parsed, proof, settings, ciEvidence) {
   if (!proof.trace || proof.footage.length < 1) reject("freeze-proof-binding");
   const before = boundFile(path.resolve(parsed["--task-proof-before"]), "freeze-proof-binding");
   const after = boundFile(path.resolve(parsed["--task-proof-after"]), "freeze-proof-binding");
@@ -753,6 +838,10 @@ function freezeProofBinding(parsed, proof, settings) {
   const fields = {
     settingsPathSha256: sha256(process.platform === "win32" ? settings.canonicalPath.toLowerCase() : settings.canonicalPath),
     settingsSha256: settings.settingsSha256,
+    nodeExecutableSha256: settings.nodeExecutableSha256,
+    ciEvidenceSha256: sha256(canonical(ciEvidence)),
+    ciReceiptSha256: ciEvidence.ciReceiptSha256,
+    ciSelectorSha256: ciSelectorSha256(ciEvidence),
     taskProofBeforePathSha256: before.pathSha256,
     taskProofBeforeSha256: before.sha256,
     taskProofAfterPathSha256: after.pathSha256,
@@ -767,24 +856,28 @@ function freezeProofBinding(parsed, proof, settings) {
 }
 
 function sameProofBinding(transaction, binding) {
-  const keys = ["proofBindingSha256", "settingsPathSha256", "settingsSha256", "taskProofBeforePathSha256", "taskProofBeforeSha256", "taskProofAfterPathSha256", "taskProofAfterSha256",
+  const keys = ["proofBindingSha256", "settingsPathSha256", "settingsSha256", "nodeExecutableSha256", "ciEvidenceSha256", "ciReceiptSha256", "ciSelectorSha256", "taskProofBeforePathSha256", "taskProofBeforeSha256", "taskProofAfterPathSha256", "taskProofAfterSha256",
     "candidateReadinessPathSha256", "candidateReadinessSha256", "tracePathSha256", "traceSha256", "footage"];
   return keys.every((key) => JSON.stringify(transaction[key]) === JSON.stringify(binding[key]));
 }
 
 function validateTransaction(value) {
   const keys = ["schemaVersion", "status", "sourceCommit", "evidenceCommit", "releaseId", "candidateManifestSha256", "frozenManifestSha256", "beforeUatSha256", "afterUatSha256", "frozenAt",
-    "proofBindingSha256", "settingsPathSha256", "settingsSha256", "taskProofBeforePathSha256", "taskProofBeforeSha256", "taskProofAfterPathSha256", "taskProofAfterSha256", "candidateReadinessPathSha256", "candidateReadinessSha256", "tracePathSha256", "traceSha256", "footage", "frozenReadiness"];
+    "proofBindingSha256", "settingsPathSha256", "settingsSha256", "nodeExecutableSha256", "ciEvidenceSha256", "ciReceiptSha256", "ciSelectorSha256", "taskProofBeforePathSha256", "taskProofBeforeSha256", "taskProofAfterPathSha256", "taskProofAfterSha256", "candidateReadinessPathSha256", "candidateReadinessSha256", "tracePathSha256", "traceSha256", "footage", "frozenReadiness"];
   if (!exactKeys(value, keys) || value.schemaVersion !== 1 || !["validated", "published"].includes(value.status) ||
     !SHA40.test(value.sourceCommit) || !SHA40.test(value.evidenceCommit) || !safeIdentifier(value.releaseId) ||
     !SHA256.test(value.candidateManifestSha256) || !SHA256.test(value.frozenManifestSha256) ||
     !SHA256.test(value.beforeUatSha256) || !SHA256.test(value.afterUatSha256) || !iso(value.frozenAt) ||
-    ["proofBindingSha256", "settingsPathSha256", "settingsSha256", "taskProofBeforePathSha256", "taskProofBeforeSha256", "taskProofAfterPathSha256", "taskProofAfterSha256", "candidateReadinessPathSha256", "candidateReadinessSha256", "tracePathSha256", "traceSha256"].some((key) => !SHA256.test(value[key])) ||
+    ["proofBindingSha256", "settingsPathSha256", "settingsSha256", "nodeExecutableSha256", "ciEvidenceSha256", "ciReceiptSha256", "ciSelectorSha256", "taskProofBeforePathSha256", "taskProofBeforeSha256", "taskProofAfterPathSha256", "taskProofAfterSha256", "candidateReadinessPathSha256", "candidateReadinessSha256", "tracePathSha256", "traceSha256"].some((key) => !SHA256.test(value[key])) ||
     !Array.isArray(value.footage) || value.footage.length < 1 || value.footage.some((entry) => !exactKeys(entry, ["alias", "pathSha256", "sha256"]) || !/^[a-z0-9][a-z0-9-]{2,40}$/.test(entry.alias) || !SHA256.test(entry.pathSha256) || !SHA256.test(entry.sha256)) ||
-    (value.frozenReadiness !== null && (!exactKeys(value.frozenReadiness, ["pathSha256", "sha256", "settingsSha256", "collectedAt"]) || !SHA256.test(value.frozenReadiness.pathSha256) || !SHA256.test(value.frozenReadiness.sha256) || !SHA256.test(value.frozenReadiness.settingsSha256) || !iso(value.frozenReadiness.collectedAt)))) reject("freeze-transaction-invalid");
+    (value.frozenReadiness !== null && (!exactKeys(value.frozenReadiness, ["pathSha256", "sha256", "settingsSha256", "nodeExecutableSha256", "collectedAt"]) || !SHA256.test(value.frozenReadiness.pathSha256) || !SHA256.test(value.frozenReadiness.sha256) || !SHA256.test(value.frozenReadiness.settingsSha256) || !SHA256.test(value.frozenReadiness.nodeExecutableSha256) || value.frozenReadiness.nodeExecutableSha256 !== value.nodeExecutableSha256 || !iso(value.frozenReadiness.collectedAt)))) reject("freeze-transaction-invalid");
   const bindingFields = {
     settingsPathSha256: value.settingsPathSha256,
     settingsSha256: value.settingsSha256,
+    nodeExecutableSha256: value.nodeExecutableSha256,
+    ciEvidenceSha256: value.ciEvidenceSha256,
+    ciReceiptSha256: value.ciReceiptSha256,
+    ciSelectorSha256: value.ciSelectorSha256,
     taskProofBeforePathSha256: value.taskProofBeforePathSha256,
     taskProofBeforeSha256: value.taskProofBeforeSha256,
     taskProofAfterPathSha256: value.taskProofAfterPathSha256,
@@ -827,8 +920,8 @@ function freeze(args) {
   if (!samePath(uatPath, absolute(EXTERNAL_UAT)) || !samePath(parsed["--manifest-sha256"], absolute(DIGEST))) reject("freeze-fixed-path");
   assertDirtyAllowlist(FREEZE_DIRTY_ALLOWLIST);
   const state = reportState(), candidate = archivedCandidate(state);
-  validateCiEvidence(readJson(absolute(CI_EVIDENCE), "invalid-ci-json"), { sourceCommit: candidate.manifest.sourceCommit, manifestNode: candidate.manifest.versions.node });
-  const settings = validateSettingsPath(parsed["--SettingsPath"], candidate.manifest);
+  const ciEvidence = committedCiEvidence(state, candidate.manifest);
+  const settings = validateSettingsPath(parsed["--SettingsPath"], candidate.manifest, ciEvidence);
   const beforeTask = taskProof(parsed["--task-proof-before"], settings, candidate.manifest, "task-proof-before");
   const afterTask = taskProof(parsed["--task-proof-after"], settings, candidate.manifest, "task-proof-after");
   if (beforeTask.taskIdentitySha256 !== afterTask.taskIdentitySha256 || beforeTask.taskXmlSha256 !== afterTask.taskXmlSha256 ||
@@ -844,7 +937,7 @@ function freeze(args) {
     Date.parse(liveTask.lastRunAt) < Date.parse(afterTask.lastRunAt) || liveTask.lastTaskResult !== 0) reject("task-live-drift");
   if (!path.resolve(parsed["--candidate-readiness"]).toLowerCase().endsWith(".candidate")) reject("candidate-readiness-invalid");
   validateReadiness(path.resolve(parsed["--candidate-readiness"]), candidate.manifest.releaseId, "candidate", !resumed);
-  const binding = freezeProofBinding(parsed, proof, settings);
+  const binding = freezeProofBinding(parsed, proof, settings, ciEvidence);
 
   let transaction;
   if (resumed) {
@@ -934,15 +1027,15 @@ function verifyFrozen(args) {
   if (readFileSync(paths.frozen, "utf8") !== frozen.bytes || readFileSync(paths.frozenDigest, "utf8").trim() !== frozen.digest) reject("freeze-published-drift");
   if (frozen.manifest.sourceCommit !== state.sourceCommit) reject("release-state-source-mismatch");
   for (const key of Object.keys(candidate.manifest)) if (!new Set(["frozen", "frozenAt"]).has(key) && JSON.stringify(candidate.manifest[key]) !== JSON.stringify(frozen.manifest[key])) reject("frozen-field-drift");
-  validateCiEvidence(readJson(absolute(CI_EVIDENCE), "invalid-ci-json"), { sourceCommit: state.sourceCommit, manifestNode: frozen.manifest.versions.node });
+  const ciEvidence = committedCiEvidence(state, frozen.manifest);
   const uat = readEvidenceInput(absolute(EXTERNAL_UAT));
   const journeyEndedAt = uat.value?.timing?.endedAt, rebootEndedAt = uat.value?.timing?.rebootEndedAt;
   if (sha256(uat.raw) !== transaction.afterUatSha256 || readFileSync(paths.uat, "utf8") !== uat.raw ||
     uat.value?.candidate?.manifestSha256 !== candidate.digest || uat.value?.candidate?.frozenManifestSha256 !== frozen.digest ||
     !iso(journeyEndedAt) || !iso(rebootEndedAt) || Date.parse(rebootEndedAt) < Date.parse(journeyEndedAt) ||
     Date.parse(frozen.manifest.frozenAt) < Date.parse(rebootEndedAt)) reject("frozen-uat-digest-mismatch");
-  const settings = validateSettingsPath(proof.parsed["--SettingsPath"], frozen.manifest);
-  if (!verificationProofMatches(transaction, proof, settings)) reject("freeze-proof-drift");
+  const settings = validateSettingsPath(proof.parsed["--SettingsPath"], frozen.manifest, ciEvidence);
+  if (!verificationProofMatches(transaction, proof, settings, ciEvidence)) reject("freeze-proof-drift");
   const readiness = collectFrozenReadiness(settings, path.resolve(proof.parsed["--frozen-readiness"]), frozen.manifest.releaseId);
   runValidator("validate", absolute(EXTERNAL_UAT), absolute(MANIFEST), absolute(DIGEST), paths.candidate, paths.candidateDigest, proof);
   transaction.frozenReadiness = readiness;

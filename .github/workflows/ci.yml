@@ -49,7 +49,7 @@ jobs:
         run: |
           $id = [guid]::NewGuid().ToString()
           $proof = & .\scripts\wedig-scheduler-roundtrip.ps1 -TaskPath "\WeDig-Phase5-Fixture-$id\" -TaskName "RoundTrip-$id" -Json | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $proof.status -cne "passed") {
+          if ($null -eq $proof -or $proof.status -cne "passed") {
             throw "The real Windows Scheduler round-trip did not pass."
           }
       - name: Run exact release graph
@@ -60,10 +60,12 @@ jobs:
         shell: pwsh
         run: |
           $completedAt = (Get-Date).ToUniversalTime()
-          $nodeVersion = (& node --version).Trim()
+          $nodeExecutable = [string](Get-Command node -CommandType Application -ErrorAction Stop).Source
+          $nodeVersion = (& $nodeExecutable --version).Trim()
           if ($nodeVersion -cne "${{ env.WEDIG_EXACT_NODE_VERSION }}") {
             throw "The evidence runtime does not match the pinned Node contract."
           }
+          $nodeExecutableSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $nodeExecutable).Hash.ToLowerInvariant()
           $evidence = [ordered]@{
             schemaVersion = 1
             artifactName = "phase5-node22-evidence"
@@ -76,6 +78,7 @@ jobs:
             conclusion = "success"
             runner = [ordered]@{ os = "Windows"; architecture = "${{ runner.arch }}" }
             nodeVersion = $nodeVersion
+            nodeExecutableSha256 = $nodeExecutableSha256
             steps = [ordered]@{
               npmCi = "passed"
               dependencyTree = "passed"

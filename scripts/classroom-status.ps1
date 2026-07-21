@@ -8,6 +8,7 @@ param(
   [string]$ReadinessPath = $env:WEDIG_READINESS_PATH,
   [string]$TunnelMetricsUrl = "http://127.0.0.1:20242/metrics",
   [string]$NodeExecutable = "node",
+  [string]$NodeExecutableSha256,
   [string]$CodexExecutable = "codex",
   [string]$ObservedNodeVersion,
   [string]$ObservedCodexVersion,
@@ -42,6 +43,7 @@ if ($SettingsPath) {
   $ReadinessPath = [string]$settings.readinessPath
   $TunnelMetricsUrl = [string]$settings.tunnelMetricsUrl
   $NodeExecutable = [string]$settings.nodeExecutable
+  $NodeExecutableSha256 = [string]$settings.nodeExecutableSha256
   $ObservedNodeVersion = [string]$settings.observedNodeVersion
   $ObservedCodexVersion = [string]$settings.observedCodexVersion
   $ObservedConnectorVersion = [string]$settings.observedConnectorVersion
@@ -55,6 +57,8 @@ try {
       [IO.Path]::GetExtension($NodeExecutable) -cne ".exe" -or
       [IO.Path]::GetFileName($NodeExecutable) -cne "node.exe") { throw "invalid" }
   $NodeExecutable = [string](Resolve-Path -LiteralPath $NodeExecutable).Path
+  $actualNodeExecutableSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $NodeExecutable).Hash.ToLowerInvariant()
+  if ($NodeExecutableSha256 -notmatch '^[a-f0-9]{64}$' -or $actualNodeExecutableSha256 -cne $NodeExecutableSha256) { throw "invalid" }
 } catch { throw "The readiness Node executable is invalid." }
 
 $BaseUrl = $BaseUrl.TrimEnd("/")

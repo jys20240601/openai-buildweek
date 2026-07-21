@@ -618,6 +618,7 @@ test("readiness always emits five safe rows and atomically retains the last comp
     readinessPath: snapshotPath,
     tunnelMetricsUrl: `http://127.0.0.1:${metricsPort}/metrics`,
     nodeExecutable: process.execPath,
+    nodeExecutableSha256: createHash("sha256").update(readFileSync(process.execPath)).digest("hex"),
     observedNodeVersion: process.versions.node,
     observedCodexVersion: "0.144.6",
     observedConnectorVersion: "1.0.0",
@@ -652,6 +653,12 @@ test("readiness always emits five safe rows and atomically retains the last comp
   const relativeNode = runPowerShell(readinessPath, ["-SettingsPath", relativeNodeConfigPath, "-Json"]);
   expect(relativeNode.status, "readiness resolved Node through PATH instead of requiring a canonical absolute executable").not.toBe(0);
   expect(`${relativeNode.stdout}${relativeNode.stderr}`).toContain("The readiness Node executable is invalid.");
+
+  const mismatchedNodeHashConfigPath = path.join(fixtureRoot, "readiness-mismatched-node-hash.json");
+  writeFileSync(mismatchedNodeHashConfigPath, `${JSON.stringify({ ...readinessSettings, nodeExecutableSha256: "f".repeat(64) }, null, 2)}\n`);
+  const mismatchedNodeHash = runPowerShell(readinessPath, ["-SettingsPath", mismatchedNodeHashConfigPath, "-Json"]);
+  expect(mismatchedNodeHash.status, "same-version Node bytes passed a mismatched SHA-256 contract").not.toBe(0);
+  expect(`${mismatchedNodeHash.stdout}${mismatchedNodeHash.stderr}`).toContain("The readiness Node executable is invalid.");
 
   const forgedNodePath = path.join(fixtureRoot, "forged-node.cmd");
   writeFileSync(forgedNodePath, `@echo off\r\necho release-v${process.versions.node}-canary\r\n`);
