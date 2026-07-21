@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
 
+env:
+  WEDIG_EXACT_NODE_VERSION: v22.23.1
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -17,6 +20,8 @@ jobs:
         with:
           node-version: 22.23.1
           cache: npm
+      - name: Verify exact Node runtime
+        run: node -e "if (process.version !== process.env.WEDIG_EXACT_NODE_VERSION) throw new Error('Unexpected Node runtime ' + process.version)"
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run test:release
@@ -31,6 +36,8 @@ jobs:
         with:
           node-version: 22.23.1
           cache: npm
+      - name: Verify exact Node runtime
+        run: node -e "if (process.version !== process.env.WEDIG_EXACT_NODE_VERSION) throw new Error('Unexpected Node runtime ' + process.version)"
       - name: Clean install
         run: npm ci
       - name: Validate dependency tree
@@ -53,6 +60,10 @@ jobs:
         shell: pwsh
         run: |
           $completedAt = (Get-Date).ToUniversalTime()
+          $nodeVersion = (& node --version).Trim()
+          if ($nodeVersion -cne "${{ env.WEDIG_EXACT_NODE_VERSION }}") {
+            throw "The evidence runtime does not match the pinned Node contract."
+          }
           $evidence = [ordered]@{
             schemaVersion = 1
             artifactName = "phase5-node22-evidence"
@@ -65,7 +76,7 @@ jobs:
             conclusion = "success"
             artifactExpiresAt = $completedAt.AddDays(7).ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
             runner = [ordered]@{ os = "Windows"; architecture = "${{ runner.arch }}" }
-            nodeVersion = (& node --version).Trim()
+            nodeVersion = $nodeVersion
             steps = [ordered]@{
               npmCi = "passed"
               dependencyTree = "passed"
