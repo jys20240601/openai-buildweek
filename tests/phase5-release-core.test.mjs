@@ -44,7 +44,13 @@ function reportMetadata(provenance) {
   };
 }
 
-function completeReport(provenance = dispatcherProvenance()) {
+function completeReport(provenance = dispatcherProvenance(), entries = [{
+  specId: "phase5-readiness-spec-01",
+  file: "phase5-readiness.spec.ts",
+  line: 203,
+  title: "dispatcher provenance fixture",
+  project: "chromium",
+}]) {
   const metadata = reportMetadata(provenance);
   const specFile = path.basename(provenance.spec);
   return {
@@ -52,12 +58,21 @@ function completeReport(provenance = dispatcherProvenance()) {
       argv: [process.execPath, "playwright-cli", "test", provenance.spec, "--project=chromium", "--workers=1", "--reporter=line,json"],
       configFile: provenance.configPath.replaceAll("\\", "/"),
       rootDir: provenance.rootDir.replaceAll("\\", "/"),
+      workers: 1,
+      forbidOnly: true,
+      grep: {},
+      grepInvert: null,
+      maxFailures: 0,
+      shard: null,
+      reporter: [["line"], ["json"]],
       metadata: { ...metadata, actualWorkers: 1 },
       projects: [{
         id: "chromium",
         name: "chromium",
         testDir: provenance.rootDir.replaceAll("\\", "/"),
         outputDir: provenance.outputPath.replaceAll("\\", "/"),
+        retries: 0,
+        repeatEach: 1,
         metadata: { ...metadata, actualWorkers: 1 },
       }],
       version: provenance.playwrightVersion,
@@ -66,23 +81,39 @@ function completeReport(provenance = dispatcherProvenance()) {
     suites: [{
       title: specFile,
       file: specFile,
-      specs: [{
-        title: "dispatcher provenance fixture",
-        file: specFile,
+      specs: entries.map((entry) => ({
+        id: entry.specId,
+        title: entry.title,
+        file: entry.file,
+        line: entry.line,
         ok: true,
         tests: [{
           expectedStatus: "passed",
-          projectId: "chromium",
-          projectName: "chromium",
+          projectId: entry.project,
+          projectName: entry.project,
           status: "expected",
           annotations: [],
           results: [{ status: "passed", retry: 0 }],
         }],
-      }],
+      })),
     }],
     errors: [],
-    stats: { expected: 1, skipped: 0, unexpected: 0, flaky: 0 },
+    stats: { expected: entries.length, skipped: 0, unexpected: 0, flaky: 0 },
   };
+}
+
+function readinessInventory(count = 5) {
+  return Array.from({ length: count }, (_, index) => ({
+    specId: `phase5-readiness-spec-${String(index + 1).padStart(2, "0")}`,
+    file: "phase5-readiness.spec.ts",
+    line: 203 + index * 100,
+    title: `readiness contract ${index + 1}`,
+    project: "chromium",
+  }));
+}
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value));
 }
 
 function run(executable, args, cwd = root) {
@@ -159,11 +190,12 @@ test("dispatcher rejects forged or partial Playwright provenance", () => {
   const reportPath = path.join(fixtureRoot, "bound-report.json");
   const dispatcher = require(dispatcherPath);
   assert.equal(typeof dispatcher.validateReport, "function");
-  const validate = (report) => {
+  const one = readinessInventory(1);
+  const validate = (report, inventory = one) => {
     writeJson(reportPath, report);
-    return dispatcher.validateReport("readiness", reportPath, provenance);
+    return dispatcher.validateReport("readiness", reportPath, provenance, inventory);
   };
-  assert.deepEqual(validate(completeReport(provenance)), {
+  assert.deepEqual(validate(completeReport(provenance, one)), {
     suite: "readiness",
     expected: 1,
     skipped: 0,
@@ -177,28 +209,62 @@ test("dispatcher rejects forged or partial Playwright provenance", () => {
     { expected: 1, skipped: 0, unexpected: 1, flaky: 0 },
     { expected: 1, skipped: 0, unexpected: 0, flaky: 1 },
   ]) {
-    assert.throws(() => validate({ ...completeReport(provenance), stats }));
+    assert.throws(() => validate({ ...completeReport(provenance, one), stats }));
   }
 
-  const partial = completeReport(provenance);
-  partial.stats.expected = 2;
-  assert.throws(() => validate(partial), /report-test-count-mismatch/);
+  const fullInventory = readinessInventory(5);
+  const partial = completeReport(provenance, [fullInventory[0]]);
+  assert.throws(() => validate(partial, fullInventory), /report-inventory-mismatch/);
 
-  const empty = completeReport(provenance);
+  const duplicateInventory = readinessInventory(2);
+  const duplicate = completeReport(provenance, [duplicateInventory[0], duplicateInventory[0]]);
+  assert.throws(() => validate(duplicate, duplicateInventory), /duplicate-report-test/);
+
+  const empty = completeReport(provenance, one);
   empty.suites = [];
   assert.throws(() => validate(empty), /missing-report-spec/);
 
-  const wrongSpec = completeReport(provenance);
+  const wrongSpec = completeReport(provenance, one);
   wrongSpec.suites[0].file = "standalone.spec.ts";
   assert.throws(() => validate(wrongSpec), /report-spec-mismatch/);
 
-  const wrongProject = completeReport(provenance);
+  const wrongProject = completeReport(provenance, one);
   wrongProject.config.projects[0].name = "firefox";
   assert.throws(() => validate(wrongProject), /report-project-mismatch/);
 
-  const forged = completeReport(provenance);
-  forged.config.metadata.server.buildId = "forged-build";
-  assert.throws(() => validate(forged), /report-provenance-mismatch/);
+  const copiedMetadataForgery = completeReport(provenance, [{ ...one[0], specId: "forged-current-run-spec" }]);
+  assert.throws(() => validate(copiedMetadataForgery, one), /report-inventory-mismatch/);
+
+  const baseline = completeReport(provenance, one);
+  const drifts = [
+    (report) => { report.config.workers = 99; },
+    (report) => { report.config.forbidOnly = false; },
+    (report) => { report.config.grep = { source: "forged" }; },
+    (report) => { report.config.grepInvert = {}; },
+    (report) => { report.config.projects[0].retries = 9; },
+    (report) => { report.config.shard = { current: 1, total: 2 }; },
+    (report) => { report.config.projects[0].repeatEach = 2; },
+    (report) => { report.config.maxFailures = 1; },
+    (report) => { report.config.reporter = [["dot"], ["json"]]; },
+  ];
+  for (const drift of drifts) {
+    const report = clone(baseline);
+    drift(report);
+    assert.throws(() => validate(report), /report-config-mismatch/);
+  }
+});
+
+test("dispatcher cleanup attempts stop restore and every removal before failing", async () => {
+  const dispatcher = require(dispatcherPath);
+  assert.equal(typeof dispatcher.settleCleanup, "function", "PHASE5_RED_CLEANUP_SETTLEMENT_MISSING");
+  const attempts = [];
+  await assert.rejects(dispatcher.settleCleanup([
+    { label: "stop", run: async () => { attempts.push("stop"); throw new Error("stop-failed"); } },
+    { label: "restore", run: () => { attempts.push("restore"); throw new Error("restore-failed"); } },
+    { label: "remove-a", run: () => { attempts.push("remove-a"); throw new Error("remove-a-failed"); } },
+    { label: "remove-b", run: () => { attempts.push("remove-b"); } },
+  ]), /phase5-cleanup-failed.*stop.*restore.*remove-a/);
+  assert.deepEqual(attempts, ["stop", "restore", "remove-a", "remove-b"]);
 });
 
 test("controller separates source/evidence commits and requires exact Windows Node 22 proof", () => {
