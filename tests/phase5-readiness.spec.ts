@@ -607,7 +607,7 @@ test("readiness always emits five safe rows and atomically retains the last comp
   writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(manifestSource).digest("hex")}\n`);
   const snapshotPath = path.join(fixtureRoot, "readiness.json");
   const configPath = path.join(fixtureRoot, "readiness-config.json");
-  writeFileSync(configPath, `${JSON.stringify({
+  const readinessSettings = {
     baseUrl: `http://127.0.0.1:${port}`,
     publicOrigin: `http://127.0.0.1:${port}`,
     dataPath: databasePath,
@@ -615,10 +615,12 @@ test("readiness always emits five safe rows and atomically retains the last comp
     releaseManifestPath: manifestPath,
     readinessPath: snapshotPath,
     tunnelMetricsUrl: `http://127.0.0.1:${metricsPort}/metrics`,
+    nodeExecutable: process.execPath,
     observedNodeVersion: process.versions.node,
     observedCodexVersion: "0.144.6",
     observedConnectorVersion: "1.0.0",
-  }, null, 2)}\n`);
+  };
+  writeFileSync(configPath, `${JSON.stringify(readinessSettings, null, 2)}\n`);
   const serverPid = path.join(fixtureRoot, "readiness-server.pid"), tunnelPid = path.join(fixtureRoot, "readiness-tunnel.pid");
   const serverFile = path.join(fixtureRoot, "fake-server.cjs"), tunnelFile = path.join(fixtureRoot, "fake-tunnel.cjs");
   writeFileSync(serverFile, `const http=require("node:http"),fs=require("node:fs");const a=Object.fromEntries(process.argv.slice(2).map((v,i,x)=>v.startsWith("--")?[v.slice(2),x[i+1]]:null).filter(Boolean));fs.writeFileSync(a.pid,String(process.pid));http.createServer((q,r)=>{r.setHeader("content-type","application/json");r.end(JSON.stringify(q.url==="/api/health"?{service:"wedig",schemaVersion:Number(a.schema),buildId:a.build}:{ok:true}))}).listen(Number(a.port),"127.0.0.1");`);
@@ -667,11 +669,22 @@ test("readiness always emits five safe rows and atomically retains the last comp
 
   const wrongNodePath = path.join(fixtureRoot, "wrong-node.cmd");
   writeFileSync(wrongNodePath, "@echo off\r\necho v99.0.0\r\n");
-  const wrongNode = runPowerShell(readinessPath, ["-SettingsPath", configPath, "-NodeExecutable", wrongNodePath, "-Candidate", "-Json"]);
+  const wrongNodeConfigPath = path.join(fixtureRoot, "readiness-wrong-node.json");
+  writeFileSync(wrongNodeConfigPath, `${JSON.stringify({ ...readinessSettings, nodeExecutable: wrongNodePath }, null, 2)}\n`);
+  const wrongNode = runPowerShell(readinessPath, ["-SettingsPath", wrongNodeConfigPath, "-Candidate", "-Json"]);
   expect(wrongNode.status).not.toBe(0);
   const wrongNodeResult = JSON.parse(wrongNode.stdout.trim()) as { rows: Array<{ key: string; state: string }> };
   expect(wrongNodeResult.rows.find((row) => row.key === "database")?.state).toBe("failed");
   expect(wrongNodeResult.rows.find((row) => row.key === "connectorCompatibility")?.state).toBe("failed");
+  expect(readFileSync(snapshotPath, "utf8")).toBe(previous);
+
+  const missingNodeConfigPath = path.join(fixtureRoot, "readiness-missing-node.json");
+  const { nodeExecutable: omittedNodeExecutable, ...missingNodeSettings } = readinessSettings;
+  void omittedNodeExecutable;
+  writeFileSync(missingNodeConfigPath, `${JSON.stringify(missingNodeSettings, null, 2)}\n`);
+  const missingNode = runPowerShell(readinessPath, ["-SettingsPath", missingNodeConfigPath, "-Candidate", "-Json"]);
+  expect(missingNode.status).not.toBe(0);
+  expect(`${missingNode.stdout}${missingNode.stderr}`).not.toContain(configPath);
   expect(readFileSync(snapshotPath, "utf8")).toBe(previous);
 
   const unsafeCanary = `${fixtureRoot}-must-not-leak`;
