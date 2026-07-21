@@ -11,6 +11,7 @@ import { appendRoomEvent,notifyCommittedRoomEvents,type AppendRoomEventInput,typ
 import { MAX_ROUTING_TARGETS,RUN_BUDGET_DEFAULTS,actorRunLineage,appendTargetedWakeups,checkRunBudgets,deriveWakeupTargets,type RoutingOrigin } from "@/lib/agent-router";
 import { commandFingerprint,findCommandReceipt,storeCommandReceipt,type CommandReceipt } from "@/lib/command-receipt-store";
 import type { RunCredentialAuth } from "@/lib/agent-run-store";
+import { deriveMentionMovement,officePositionToPermille,permilleToOfficePosition,resolveExactMention,type MovementIntentView } from "@/lib/mention-movement";
 
 type Value = string | number | bigint | Uint8Array | null;
 type Row = Record<string, Value>;
@@ -318,6 +319,22 @@ const messageView = (message: Row) => ({
   body: asString(message.body), speechKind: asString(message.speech_kind) || null, runId: asString(message.run_id) || null,
   createdAt: asString(message.created_at),
 });
+function movementIntentForMessage(roomId:string,messageId:string,connection:DatabaseSync=db()):MovementIntentView|null {
+  const row=connection.prepare(`SELECT id,actor_member_id,target_member_id,correlation_id,payload_json FROM room_events
+    WHERE room_id=? AND event_type='movement.intent_created' AND target_type='message' AND target_id=? ORDER BY sequence DESC LIMIT 1`).get(roomId,messageId) as Row|undefined;
+  if(!row)return null;
+  const payload=JSON.parse(asString(row.payload_json)) as Record<string,unknown>;
+  return {
+    id:asString(row.correlation_id)||asString(row.id),messageId,
+    sourceMemberId:String(payload.sourceMemberId||row.actor_member_id||""),targetMemberId:String(payload.targetMemberId||row.target_member_id||""),
+    destination:permilleToOfficePosition({x:Number(payload.destinationXPermille),y:Number(payload.destinationYPermille)}),
+  };
+}
+
+function latestMovementIntent(roomId:string,connection:DatabaseSync=db()):MovementIntentView|null {
+  const row=connection.prepare("SELECT target_id FROM room_events WHERE room_id=? AND event_type='movement.intent_created' ORDER BY sequence DESC LIMIT 1").get(roomId) as Row|undefined;
+  return row?movementIntentForMessage(roomId,asString(row.target_id),connection):null;
+}
 const artifactView = (artifact: Row) => {
   const artifactId=asString(artifact.id);
   const reviews=(db().prepare(`SELECT r.*,m.display_name reviewer_name FROM artifact_reviews r JOIN members m ON m.id=r.reviewer_member_id
@@ -885,14 +902,29 @@ export function createMessage(auth: MessageAuth, body: string,commandId:string=r
     const shared=findCommandReceipt(db(),key,fingerprint);
     if(shared){
       const row=db().prepare("SELECT x.*,m.display_name author_name FROM messages x JOIN members m ON m.id=x.member_id WHERE x.id=? AND x.room_id=?").get(String(shared.result.messageId||""),auth.roomId) as Row|undefined;
-      if(!row)throw new Error("COMMAND_RECEIPT_CORRUPT");db().exec("COMMIT");return {...messageView(row),replayed:true,receipt:receiptView(shared)};
+      if(!row)throw new Error("COMMAND_RECEIPT_CORRUPT");
+      const movementIntent=movementIntentForMessage(auth.roomId,asString(row.id));
+      db().exec("COMMIT");return {...messageView(row),movementIntent,replayed:true,receipt:receiptView(shared)};
     }
     const message = { id: randomUUID(),memberId:auth.memberId,authorName:auth.displayName,body:normalized,speechKind,runId,createdAt:isoNow() };
     db().prepare("INSERT INTO messages(id,room_id,member_id,body,speech_kind,run_id,created_at) VALUES(?,?,?,?,?,?,?)").run(message.id,auth.roomId,auth.memberId,normalized,speechKind,runId,message.createdAt);
     const requestId=commandRequestId("message",normalizedCommand,auth.memberId);
     const event=roomEvent({roomId:auth.roomId,type:"message.created",actorMemberId:auth.memberId,targetType:"message",targetId:message.id,targetMemberId:auth.memberId,commandId:requestId,correlationId:requestId,payload:{bodyLength:[...normalized].length,...speechKind?{speechKind}:{}},createdAt:message.createdAt});
-    const receipt=storeCommandReceipt(db(),key,fingerprint,{messageId:message.id},{start:event.sequence,end:event.sequence},message.createdAt);
-    commitRoomEvents(event);return {...message,replayed:false,receipt:receiptView(receipt)};
+    const members=(db().prepare(`SELECT id,display_name,membership_status,removed_at FROM members WHERE room_id=? ORDER BY created_at,id`).all(auth.roomId) as Row[]).map((member)=>({
+      id:asString(member.id),displayName:asString(member.display_name),membershipStatus:asString(member.membership_status),removedAt:asString(member.removed_at)||null,
+    }));
+    const targetMemberId=resolveExactMention(normalized,auth.memberId,members);
+    const movementIntent=targetMemberId?deriveMentionMovement({roomId:auth.roomId,messageId:message.id,sourceMemberId:auth.memberId,targetMemberId}):null;
+    const events=[event];
+    if(movementIntent){
+      const destination=officePositionToPermille(movementIntent.destination);
+      db().prepare("UPDATE members SET position_x=?,position_y=? WHERE id=? AND room_id=?").run(movementIntent.destination.x,movementIntent.destination.y,auth.memberId,auth.roomId);
+      events.push(roomEvent({roomId:auth.roomId,type:"movement.intent_created",actorMemberId:auth.memberId,targetType:"message",targetId:message.id,targetMemberId:movementIntent.targetMemberId,
+        causeEventId:event.id,correlationId:movementIntent.id,commandId:requestId,payload:{messageId:message.id,sourceMemberId:auth.memberId,targetMemberId:movementIntent.targetMemberId,
+          destinationXPermille:destination.x,destinationYPermille:destination.y},createdAt:message.createdAt}));
+    }
+    const receipt=storeCommandReceipt(db(),key,fingerprint,{messageId:message.id},{start:event.sequence,end:events.at(-1)!.sequence},message.createdAt);
+    commitRoomEvents(events);return {...message,movementIntent,replayed:false,receipt:receiptView(receipt)};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
 }
 
@@ -1360,6 +1392,7 @@ export function snapshot(auth: RoomAuth) {
     latestSequence:Number(room.event_sequence||0),
     me:{id:auth.memberId,displayName:auth.displayName,role:auth.role,online:true},
     members:(db().prepare("SELECT * FROM members WHERE room_id=? AND membership_status='approved' AND removed_at IS NULL ORDER BY created_at,id").all(auth.roomId) as Row[]).map(memberView),
+    latestMovementIntent:latestMovementIntent(auth.roomId),
     joinRequests:auth.role === "host" ? (db().prepare("SELECT id,display_name,agent_label,created_at FROM members WHERE room_id=? AND role='member' AND membership_status='pending' ORDER BY created_at,id").all(auth.roomId) as Row[]).map((member)=>({id:asString(member.id),displayName:asString(member.display_name),agentLabel:asString(member.agent_label)||"AI",createdAt:asString(member.created_at)})) : [],
     tasks:listTasks(auth),messages:listMessages(auth),artifacts:listArtifacts(auth),projection:projectionForRoom(auth.roomId,asString(room.post_slug)||null),createdAt:asString(room.created_at),
   };

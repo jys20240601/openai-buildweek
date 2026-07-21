@@ -19,6 +19,7 @@ export const ROOM_EVENT_TYPES=[
   "role.contract.proposed","role.contract.countered","role.contract.ratified","role.contract.abandoned",
   "agent.authority.revoked",
   "artifact.revision_submitted","artifact.review_recorded","artifact.publication_decided",
+  "movement.intent_created",
 ] as const;
 export type RoomEventType=typeof ROOM_EVENT_TYPES[number];
 
@@ -61,6 +62,7 @@ const payloadKeys:Record<RoomEventType,readonly string[]>={
   "artifact.revision_submitted":["taskId","lineageId","revisionNumber","previousArtifactId","producingRunId","mediaType","byteSize"],
   "artifact.review_recorded":["lineageId","revisionNumber","artifactVersion","decision","evidenceRefCount"],
   "artifact.publication_decided":["lineageId","revisionNumber","artifactVersion","decisionVersion","decision"],
+  "movement.intent_created":["messageId","sourceMemberId","targetMemberId","destinationXPermille","destinationYPermille"],
 };
 
 export type RoomEvent={
@@ -87,6 +89,7 @@ const INTEGER_PAYLOAD_KEYS=new Set([
   "bodyLength","version","dependencyCount","requiredWeight","byteSize","fenceGeneration","credentialEpoch",
   "labelLength","terminatedRuns","turnIndex","proposalCount","taskCount","revisionNumber","artifactVersion",
   "decisionVersion","evidenceRefCount",
+  "destinationXPermille","destinationYPermille",
 ]);
 
 function safePayload(type:RoomEventType,input:Record<string,unknown>={}){
