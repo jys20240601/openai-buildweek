@@ -6,6 +6,7 @@ import { cancelMemberActiveRunsForAuthority, expireDueAgentRuns, runLeaseHealth,
 import { commandFingerprint, findCommandReceipt, storeCommandReceipt, type CommandReceipt } from "@/lib/command-receipt-store";
 import { credentialById, revokeCredentials } from "@/lib/credential-store";
 import { database } from "@/lib/db";
+import { insertAgentWakeup } from "@/lib/agent-router";
 import { appendRoomEvent, notifyCommittedRoomEvents, type RoomEvent } from "@/lib/room-event-store";
 
 type Value = string | number | bigint | Uint8Array | null;
@@ -110,6 +111,31 @@ function runtimeMatch(runtimeName: string, runtimeVersion: string) {
   return SUPPORTED_RUNTIMES.find((runtime) => runtime.name === runtimeName && inRange(runtimeVersion, runtime.minimumVersion, runtime.maximumVersionExclusive));
 }
 
+const ROLE_KICKOFF_WAKEUP = "role.contract.kickoff";
+
+function appendRoleContractKickoffWakeups(connection: DatabaseSync, roomId: string, sourceEventId: string, now: string) {
+  const latestContract = connection.prepare("SELECT state FROM role_contracts WHERE room_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1").get(roomId) as Row | undefined;
+  const tasksExist = connection.prepare("SELECT 1 FROM tasks WHERE room_id=? LIMIT 1").get(roomId);
+  if ((latestContract && text(latestContract.state) !== "negotiating") || tasksExist) return [];
+  const eligible = connection.prepare(`SELECT DISTINCT m.id FROM members m
+    JOIN connector_sessions s ON s.room_id=m.room_id AND s.member_id=m.id AND s.ended_at IS NULL
+    JOIN credentials c ON c.id=s.credential_id AND c.room_id=m.room_id AND c.member_id=m.id
+    WHERE m.room_id=? AND m.membership_status='approved' AND m.removed_at IS NULL
+    AND s.runtime_verified=1 AND s.codex_available=1 AND s.node_supported=1 AND s.login_present=1
+    AND c.credential_class='room-agent' AND c.purpose='resident-agent' AND c.revoked_at IS NULL
+    AND c.consumed_at IS NULL AND c.expires_at>? ORDER BY m.created_at,m.id`).all(roomId, now) as Row[];
+  if (eligible.length < 2) return [];
+  const existing = new Set((connection.prepare("SELECT target_member_id FROM agent_wakeups WHERE room_id=? AND wakeup_kind=?").all(roomId, ROLE_KICKOFF_WAKEUP) as Row[])
+    .map((row) => text(row.target_member_id)));
+  return eligible.filter((row) => !existing.has(text(row.id))).map((row) => insertAgentWakeup(connection, {
+    roomId,
+    sourceEventId,
+    targetMemberId: text(row.id),
+    wakeupKind: ROLE_KICKOFF_WAKEUP,
+    createdAt: now,
+  }));
+}
+
 export function agentPresenceFor(facts: {
   liveSession: boolean;
   latestRunState: RunState | null;
@@ -185,6 +211,7 @@ export function reportConnectorSession(auth: ConnectorAuth, rawInput: ReportConn
     const preflight = appendRoomEvent(connection, { roomId: auth.roomId, type: "connector.preflight.reported", actorMemberId: auth.memberId,
       targetType: "connector-session", targetId: id, targetMemberId: auth.memberId, commandId: input.commandId,
       payload: { codexAvailable: input.codexAvailable, nodeSupported: input.nodeSupported, loginPresent: input.loginPresent, connectorSupported: true }, createdAt: now });
+    appendRoleContractKickoffWakeups(connection, auth.roomId, started.id, now);
     const row = connection.prepare("SELECT * FROM connector_sessions WHERE id=?").get(id) as Row;
     const session = sessionResult(row), receipt = storeCommandReceipt(connection, key, fingerprint, { session }, { start: started.sequence, end: preflight.sequence }, now);
     connection.exec("COMMIT");

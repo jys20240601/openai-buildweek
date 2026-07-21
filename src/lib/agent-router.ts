@@ -5,7 +5,7 @@ type Value=string|number|bigint|Uint8Array|null;
 type Row=Record<string,Value>;
 
 // ponytail: routing and budgets are pure server policy; no prompt, chat, artifact, or tool text may reach this module.
-export const WAKEUP_KINDS=["task.assigned","mention.direct","artifact.review_requested","artifact.revision_requested","host.retry"] as const;
+export const WAKEUP_KINDS=["task.assigned","mention.direct","artifact.review_requested","artifact.revision_requested","role.contract.kickoff","host.retry"] as const;
 export type WakeupKind=typeof WAKEUP_KINDS[number];
 
 export const ROUTING_ORIGINS=["assignment","mention","artifact.submitted","artifact.rejected","host.retry"] as const;

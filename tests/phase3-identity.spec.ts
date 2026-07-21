@@ -1,5 +1,6 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { expect, request as playwrightRequest, test, type APIRequestContext } from "@playwright/test";
 
@@ -197,6 +198,45 @@ test("AGNT-03 independent credentials hold concurrent sessions and end only them
     expect(after.find((item) => item.memberId === member.memberId)).toMatchObject({ connected: false });
     expect(after.find((item) => item.memberId === room.memberId)).toMatchObject({ connected: true });
     expect((await room.api.delete(`/api/rooms/${room.code}/connector`, { headers: auth(room.token), data: { commandId: "browser-end" } })).status()).toBe(403);
+  } finally {
+    await Promise.all([room.api.dispose(), member.api.dispose()]);
+  }
+});
+
+test("two eligible connectors receive one replay-safe role negotiation kickoff each without creating tasks", async () => {
+  const room = await fixture("role-kickoff"), member = await joinMember(room, "role-kickoff");
+  try {
+    const hostAgent = await issueAgent(room.api, room.code, room.token, "role-kickoff-host-agent");
+    const memberAgent = await issueAgent(member.api, room.code, member.token, "role-kickoff-member-agent");
+    expect((await report(room.api, room.code, hostAgent.token, "role-kickoff-host")).status()).toBe(201);
+    expect((await report(member.api, room.code, memberAgent.token, "role-kickoff-member-unready", { loginPresent: false })).status()).toBe(201);
+
+    const database = new DatabaseSync(databasePath);
+    try {
+      expect(database.prepare("SELECT COUNT(*) count FROM agent_wakeups WHERE room_id=(SELECT id FROM rooms WHERE code=?) AND wakeup_kind='role.contract.kickoff'").get(room.code)).toMatchObject({ count: 0 });
+    } finally { database.close(); }
+
+    const readyInput = { ...supported, commandId: "role-kickoff-member-ready" };
+    expect((await member.api.post(`/api/rooms/${room.code}/connector`, { headers: auth(memberAgent.token), data: readyInput })).status()).toBe(201);
+    expect((await member.api.post(`/api/rooms/${room.code}/connector`, { headers: auth(memberAgent.token), data: readyInput })).status()).toBe(200);
+    expect((await report(room.api, room.code, hostAgent.token, "role-kickoff-host-repeat")).status()).toBe(201);
+    expect((await report(member.api, room.code, memberAgent.token, "role-kickoff-member-repeat")).status()).toBe(201);
+
+    for (const actor of [{ api: room.api, token: hostAgent.token }, { api: member.api, token: memberAgent.token }]) {
+      const response = await actor.api.get(`/api/rooms/${room.code}/runs?limit=100`, { headers: auth(actor.token) });
+      expect(response).toBeOK();
+      expect((await response.json()).wakeups).toEqual([expect.objectContaining({ wakeupKind: "role.contract.kickoff", taskId: null })]);
+    }
+    const verified = new DatabaseSync(databasePath);
+    try {
+      expect(verified.prepare("SELECT COUNT(*) count,COUNT(DISTINCT target_member_id) targets,COUNT(DISTINCT source_event_id) sources FROM agent_wakeups WHERE room_id=(SELECT id FROM rooms WHERE code=?) AND wakeup_kind='role.contract.kickoff'").get(room.code))
+        .toMatchObject({ count: 2, targets: 2, sources: 1 });
+      expect(verified.prepare("SELECT COUNT(*) count FROM tasks WHERE room_id=(SELECT id FROM rooms WHERE code=?)").get(room.code)).toMatchObject({ count: 0 });
+    } finally { verified.close(); }
+
+    const promptSource = readFileSync(path.resolve("public", "wedig-agent.mjs"), "utf8");
+    for (const contract of ["list_room_agents, read_role_contract", "exactly one complementary role and task owned by my own member id", "after STALE_VERSION, re-read once", "Never call create_room_task for role negotiation", "only a human host may ratify"])
+      expect(promptSource).toContain(contract);
   } finally {
     await Promise.all([room.api.dispose(), member.api.dispose()]);
   }
