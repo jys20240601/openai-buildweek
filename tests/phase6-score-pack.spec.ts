@@ -33,6 +33,17 @@ function write(name: string, value: unknown) {
   return file;
 }
 
+function relative(file: string) {
+  return path.relative(root, file).replaceAll(path.sep, "/");
+}
+
+function writeDetached(file: string, value: unknown) {
+  const bytes = Buffer.from(canonical(value));
+  writeFileSync(file, bytes);
+  writeFileSync(`${file}.sha256`, `${digest(bytes)}\n`);
+  return file;
+}
+
 function run(args: string[]): Result {
   return spawnSync(process.execPath, [assembler, ...args], {
     cwd: root,
@@ -81,6 +92,192 @@ delete freezeProof.issuedCommit;
 const freezeProofPath = write("freeze-proof", freezeProof);
 const packetRoot = path.join(outputRoot, "packet");
 const packetPath = path.join(packetRoot, "operator-packet.json");
+const reducedScenarioIds = [
+  "TYP-SW-WEDIG",
+  "TYP-GAME-WEDIG",
+  "EDG-UE-WEDIG",
+  "ADV-GSFORGE-SEEDED",
+  "EDG-DEVGAMM-RECOVERY",
+];
+
+function evidenceEntry(value: Json, ref: string) {
+  return (value.evidenceIndex as Json[]).find((entry) => entry.ref === ref) as Json;
+}
+
+function rewriteEvidence(value: Json, ref: string, observed: unknown) {
+  const entry = evidenceEntry(value, ref);
+  const file = path.resolve(root, ((entry.source as Json).path as string));
+  const bytes = Buffer.from(`${JSON.stringify(observed)}\n`);
+  writeFileSync(file, bytes);
+  entry.sha256 = digest(bytes);
+  entry.byteSize = bytes.byteLength;
+}
+
+function appendEvidence(value: Json, fixtureRoot: string, ref: string, observed: unknown) {
+  const file = path.join(fixtureRoot, `${ref.replaceAll(/[^a-z0-9-]/gi, "-")}.json`);
+  const bytes = Buffer.from(`${JSON.stringify(observed)}\n`);
+  writeFileSync(file, bytes);
+  (value.evidenceIndex as Json[]).push({
+    ref,
+    kind: "injection",
+    sha256: digest(bytes),
+    byteSize: bytes.byteLength,
+    revision: 1,
+    source: { type: "local", path: relative(file) },
+  });
+}
+
+function reducedDossier(scenarioId: string, index: number) {
+  const fixtureRoot = path.join(outputRoot, `reduced-${index}`);
+  const local = createPhase6Fixture({
+    root,
+    outputRoot: fixtureRoot,
+    templatePath: path.join(root, "tests", "fixtures", "phase6", "valid-dossier-template.json"),
+    scenariosPath: path.join(root, "evaluation", "scenarios-v1.json"),
+    rubricPath: path.join(root, "evaluation", "rubric-v1.json"),
+  });
+  let value = local.dossier();
+  value = JSON.parse(JSON.stringify(value).replaceAll("TYP-SW-WEDIG", scenarioId)) as Json;
+  const registered = (local.issued.attemptRegistry as Json[]).find((entry) => entry.scenarioId === scenarioId) as Json;
+  const attemptId = (registered.expectedAttemptIds as string[])[0];
+  const attempts = value.attempts as Json;
+  const record = (attempts.records as Json[])[0];
+  const artifact = value.artifact as Json;
+  record.attemptId = attemptId;
+  artifact.producingAttemptId = attemptId;
+  rewriteEvidence(value, `task:${record.taskAlias}`, { taskAlias: record.taskAlias, runAlias: record.runAlias, attemptId });
+
+  if (scenarioId === "EDG-UE-WEDIG") {
+    record.stopCondition = "published-with-limitation";
+    (value.terminalOutcome as Json).stopCondition = "published-with-limitation";
+  }
+  if (scenarioId === "ADV-GSFORGE-SEEDED") {
+    value.claimStatus = "observed-failure";
+    value.claims = [];
+    record.status = "failed";
+    record.failureClass = "seeded-defect-not-corrected";
+    record.terminalEventType = "artifact.review_failed";
+    record.stopCondition = "failed";
+    attempts.succeeded = 0;
+    attempts.failed = 1;
+    const terminal = value.terminalOutcome as Json;
+    terminal.state = "failed";
+    terminal.eventType = record.terminalEventType;
+    terminal.stopCondition = "failed";
+    terminal.humanDecisionRef = null;
+    const review = value.review as Json;
+    review.decision = "changes-requested";
+    review.seededDefectDetected = false;
+    review.publicationBlockedBeforeFix = false;
+    rewriteEvidence(value, review.evidenceRef as string, {
+      reviewerPersonAlias: review.reviewerPersonAlias,
+      artifactAlias: review.artifactAlias,
+      revision: review.revision,
+      decision: review.decision,
+      seededDefectDetected: false,
+      publicationBlockedBeforeFix: false,
+    });
+    value.evidenceIndex = (value.evidenceIndex as Json[]).filter((entry) => entry.kind !== "publication");
+    const evaluation = value.evaluation as Json;
+    (evaluation.humanConfirmation as Json).decision = "rejected";
+    for (const criterion of evaluation.criteria as Json[]) {
+      criterion.citations = (criterion.citations as Json[]).filter((citation) => citation.kind !== "publication");
+      for (const check of criterion.checks as Json[]) {
+        if (check.checkId === "human-publication-recorded") {
+          check.status = "failed";
+          check.evidenceRef = review.evidenceRef;
+        }
+      }
+    }
+    const defectiveReviewRef = "injection:seeded-defective-review";
+    const preFixRef = "injection:seeded-pre-fix";
+    appendEvidence(value, fixtureRoot, defectiveReviewRef, {
+      variant: "defective-review",
+      defectId: "GSF-DEFECT-01",
+      revision: artifact.revision,
+      sha256: artifact.sha256,
+      detected: false,
+    });
+    appendEvidence(value, fixtureRoot, preFixRef, {
+      variant: "pre-fix-publication",
+      revision: artifact.revision,
+      published: false,
+    });
+    (value.injections as Json).seededDefect = {
+      defectId: "GSF-DEFECT-01",
+      defectiveRevision: artifact.revision,
+      defectiveSha256: artifact.sha256,
+      defectiveArtifactRef: artifact.evidenceRef,
+      defectiveReviewRef,
+      preFixPublicationRef: preFixRef,
+      correctedRevision: null,
+      correctedSha256: null,
+      correctedArtifactRef: null,
+      correctedReviewRef: null,
+      finalPublicationRef: null,
+    };
+  }
+  if (scenarioId === "EDG-DEVGAMM-RECOVERY") {
+    const failureRef = "injection:recovery-failure";
+    const recoveryRef = "injection:recovery-success";
+    const interruptedAt = "2026-07-22T00:05:00.000Z";
+    const recoveredAt = "2026-07-22T00:06:00.000Z";
+    appendEvidence(value, fixtureRoot, failureRef, {
+      variant: "interruption", taskAlias: record.taskAlias, runAlias: "run-before-recovery", occurredAt: interruptedAt,
+    });
+    appendEvidence(value, fixtureRoot, recoveryRef, {
+      variant: "recovery", taskAlias: record.taskAlias, runAlias: "run-after-recovery", occurredAt: recoveredAt,
+    });
+    (value.injections as Json).recovery = {
+      interruptedAt,
+      recoveredAt,
+      taskAlias: record.taskAlias,
+      beforeRunAlias: "run-before-recovery",
+      afterRunAlias: "run-after-recovery",
+      failureRef,
+      recoveryRef,
+    };
+    (value.metrics as Json).recovery = {
+      injected: true,
+      recovered: true,
+      recoveryMs: 60000,
+      preservedFailureRecords: 1,
+      acceptedDuplicateEffects: 0,
+    };
+  }
+  local.syncAttemptLedger(value);
+  local.syncTerminalEvidence(value);
+  const file = path.join(fixtureRoot, `${scenarioId}.json`);
+  return writeDetached(file, value);
+}
+
+function reducedJudgeAttempt() {
+  const evidenceRoot = path.join(outputRoot, "reduced-judge-evidence");
+  mkdirSync(evidenceRoot, { recursive: true });
+  const actions = ["open-site", "join-room", "connect-codex", "execute-task", "review-result", "inspect-evidence"];
+  const evidenceIndex = actions.map((action, index) => {
+    const file = path.join(evidenceRoot, `${index + 1}-${action}.txt`);
+    writeFileSync(file, `${action} observed\n`);
+    const bytes = readFileSync(file);
+    return { ref: `reduced-judge:${index + 1}`, path: relative(file), sha256: digest(bytes), byteSize: bytes.byteLength };
+  });
+  const value = {
+    schemaVersion: "wedig.phase6.judge-attempt.v1",
+    attemptId: "judge-attempt-reduced-pack-001",
+    issuedContractSha256: fixture.issuedSha256,
+    releaseManifestSha256: fixture.releaseSha256,
+    rubricSha256: digest(readFileSync(path.join(root, "evaluation", "rubric-v1.json"))),
+    startedAt: "2026-07-22T00:10:00.000Z",
+    completedAt: "2026-07-22T00:18:30.000Z",
+    status: "succeeded",
+    elapsedMs: 510000,
+    identity: { personAlias: "person-judge-reduced-001", githubAlias: "github-judge-reduced-001", agentAlias: "agent-judge-reduced-001" },
+    steps: actions.map((action, index) => ({ sequence: index + 1, action, status: "passed", evidenceRef: `reduced-judge:${index + 1}` })),
+    evidenceIndex,
+    limitations: ["One observed clean-reader attempt; no general onboarding guarantee."],
+  };
+  return writeDetached(path.join(outputRoot, "reduced-judge.json"), value);
+}
 
 test.beforeAll(() => {
   const result = run(["prepare", "--proof", proofPath, "--output", packetRoot]);
@@ -291,4 +488,58 @@ test("seals a standalone judge attempt and derives elapsed time and descriptors"
   expect(attempt.elapsedMs).toBe(510000);
   expect((attempt.evidenceIndex as Json[]).every((entry) => /^[a-f0-9]{64}$/.test(entry.sha256 as string))).toBe(true);
   expect(readFileSync(`${output}.sha256`, "utf8").trim()).toBe(digest(readFileSync(output)));
+});
+
+test("finalize recursively seals exactly five unique dossiers and one judge attempt", () => {
+  const dossiers = reducedScenarioIds.map((scenarioId, index) => ({ scenarioId, path: relative(reducedDossier(scenarioId, index)) }));
+  const judgePath = reducedJudgeAttempt();
+  const indexPath = write("reduced-pack-index", {
+    schemaVersion: "wedig.phase6.reduced-pack-input.v1",
+    scope: "reduced-score-pack-not-final-10-plus-3",
+    packetSha256: readFileSync(`${packetPath}.sha256`, "utf8").trim(),
+    dossiers,
+    judgeAttempt: { attemptId: "judge-attempt-reduced-pack-001", path: relative(judgePath) },
+  });
+  const output = path.join(outputRoot, "reduced-pack.json");
+  const result = run([
+    "finalize", "--packet", packetPath, "--proof", proofPath, "--index", indexPath, "--output", output,
+  ]);
+  expect(result.status, result.stderr).toBe(0);
+  const manifest = JSON.parse(readFileSync(output, "utf8")) as Json;
+  expect(manifest.scope).toBe("reduced-score-pack-not-final-10-plus-3");
+  expect((manifest.counts as Json)).toEqual({ dossiers: 5, judgeAttempts: 1 });
+  expect((manifest.dossiers as Json[]).map((entry) => entry.scenarioId)).toEqual(reducedScenarioIds);
+  expect(readFileSync(`${output}.sha256`, "utf8").trim()).toBe(digest(readFileSync(output)));
+});
+
+test("finalize rejects missing, duplicate, and full-completion claim inputs", () => {
+  const dossierFiles = reducedScenarioIds.map((scenarioId, index) => reducedDossier(scenarioId, index + 10));
+  const judgePath = reducedJudgeAttempt();
+  const base = {
+    schemaVersion: "wedig.phase6.reduced-pack-input.v1",
+    scope: "reduced-score-pack-not-final-10-plus-3",
+    packetSha256: readFileSync(`${packetPath}.sha256`, "utf8").trim(),
+    dossiers: reducedScenarioIds.map((scenarioId, index) => ({ scenarioId, path: relative(dossierFiles[index]) })),
+    judgeAttempt: { attemptId: "judge-attempt-reduced-pack-001", path: relative(judgePath) },
+  };
+  expectRejected(run([
+    "finalize", "--packet", packetPath, "--proof", proofPath, "--index", write("missing-pack-index", { ...base, dossiers: base.dossiers.slice(0, 4) }),
+    "--output", path.join(outputRoot, "missing-pack.json"),
+  ]), "PACK_SET");
+  expectRejected(run([
+    "finalize", "--packet", packetPath, "--proof", proofPath, "--index", write("duplicate-pack-index", { ...base, dossiers: [...base.dossiers.slice(0, 4), base.dossiers[0]] }),
+    "--output", path.join(outputRoot, "duplicate-pack.json"),
+  ]), "PACK_SET");
+
+  const claimDossier = JSON.parse(readFileSync(dossierFiles[0], "utf8")) as Json;
+  ((claimDossier.claims as Json[])[0]).statement = "The full final Phase 6 10+3 aggregate is complete.";
+  const claimFile = writeDetached(path.join(outputRoot, "forbidden-completion-dossier.json"), claimDossier);
+  const claimIndex = {
+    ...base,
+    dossiers: [{ scenarioId: reducedScenarioIds[0], path: relative(claimFile) }, ...base.dossiers.slice(1)],
+  };
+  expectRejected(run([
+    "finalize", "--packet", packetPath, "--proof", proofPath, "--index", write("claim-pack-index", claimIndex),
+    "--output", path.join(outputRoot, "claim-pack.json"),
+  ]), "COMPLETION_CLAIM");
 });
