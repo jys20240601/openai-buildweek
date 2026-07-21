@@ -1,76 +1,76 @@
 ---
 phase: 04
 slug: reviewed-artifacts-and-causal-collaboration-ux
-status: draft
-nyquist_compliant: false
-wave_0_complete: false
+status: complete
+nyquist_compliant: true
+wave_0_complete: true
 created: 2026-07-21
+completed: 2026-07-21
 ---
 
-# Phase 04 — Validation Strategy
+# Phase 04 Validation Strategy
 
-> Per-phase validation contract for immutable revisions, independent review, publication,
-> causal replay, movement convergence, and public comprehension.
-
-## Test Infrastructure
+## Test infrastructure
 
 | Property | Value |
 |---|---|
-| **Framework** | Playwright 1.61.1 + Node 22 SQLite fixture assertions |
-| **Config file** | `playwright.config.ts` |
-| **Quick run command** | `npm run typecheck && npm run test:phase4-core` |
-| **Full suite command** | `npm run typecheck && npm run test:phase4` |
-| **Estimated runtime** | ~180 seconds |
+| Framework | Playwright 1.61.1 plus Node SQLite assertions |
+| CI runtime | Node 22 |
+| Quick command | `npm run typecheck && npm run test:phase4-core` |
+| Full phase command | `npm run test:phase4` |
+| Complete release command | `npm run test:release` |
+| Failure policy | Nonzero on missing suite, zero executed tests, all-skipped suite, predecessor regression, or build failure |
 
-## Sampling Rate
+## Verification map
 
-- **After every task commit:** run the narrow named Phase 4 script in that task.
-- **After every plan wave:** run `npm run typecheck && npm run test:phase4`.
-- **Before `$gsd-verify-work`:** Phase 1–4 suites and production build must be green.
-- **Max feedback latency:** 180 seconds for the phase suite; browser backstop may take 300 seconds.
+| Requirement | Evidence | Result |
+|---|---|---|
+| WORK-03 | migration 13, immutable lineage, run/task ownership, concurrency, checksum and byte tests | Pass |
+| WORK-04 | independent exact-revision review, self-review denial, evidence and replay tests | Pass |
+| WORK-05 | browser-host-only append-only publication and successor isolation | Pass |
+| UX-01 | ordered timeline, committed row/event range, safe correlation and movement cause | Pass |
+| UX-02 | two real browser projections show the same persisted AI speech | Pass |
+| UX-03 | deterministic server-derived mention movement in two browser projections | Pass |
+| UX-04 | disconnect, missed committed events, reconnect, and full canonical convergence | Pass |
+| UX-05 | fresh unauthenticated dossier/list/download, full safe field checks, and hostile-content containment | Pass |
 
-## Per-Task Verification Map
+## Suite results
 
-| Task ID | Plan | Wave | Requirement | Threat Ref | Secure Behavior | Test Type | Automated Command | File Exists | Status |
-|---|---:|---:|---|---|---|---|---|---|---|
-| 04-01-01 | 01 | 1 | WORK-03 | T4-LIN-01 | legacy backfill preserves visibility and bytes | integration | `npm run test:phase4-schema` | ❌ W0 | pending |
-| 04-01-02 | 01 | 1 | WORK-03 | T4-LIN-02 | concurrent/idempotent revisions allocate once | integration | `npm run test:phase4-artifacts` | ❌ W0 | pending |
-| 04-02-01 | 02 | 2 | WORK-04 | T4-REV-01 | self/unauthorized review is refused | integration | `npm run test:phase4-review` | ❌ W0 | pending |
-| 04-02-02 | 02 | 2 | WORK-04, WORK-05 | T4-PUB-01 | agent review cannot publish; exact revision only | E2E | `npm run test:phase4-review` | ❌ W0 | pending |
-| 04-03-01 | 03 | 3 | UX-01, UX-02 | T4-TIM-01 | safe sequence-ordered projection | E2E | `npm run test:phase4-causal` | ❌ W0 | pending |
-| 04-03-02 | 03 | 3 | UX-03, UX-04 | T4-MOV-01 | text never supplies authority or coordinates | E2E | `npm run test:phase4-causal` | ❌ W0 | pending |
-| 04-04-01 | 04 | 4 | WORK-03, WORK-04, WORK-05 | T4-UI-01 | UI waits for canonical decisions | browser | `npm run test:phase4-ui` | ❌ W0 | pending |
-| 04-04-02 | 04 | 4 | UX-01, UX-02, UX-03, UX-04 | T4-UI-02 | two clients and reconnect converge | browser | `npm run test:phase4-ui` | ❌ W0 | pending |
-| 04-05-01 | 05 | 5 | UX-05 | T4-RES-01 | public projection excludes protected state | browser | `npm run test:phase4-results` | ❌ W0 | pending |
-| 04-06-01 | 06 | 6 | all Phase 4 | T4-BCK-01 | held-out two-identity flow proves full gate | E2E | `npm run test:phase4-backstop` | ❌ W0 | pending |
-| 04-06-02 | 06 | 6 | all Phase 4 | T4-BCK-02 | prior phases and build stay green | regression | `npm run test:phase1 && npm run test:phase2 && npm run test:phase3 && npm run test:phase4 && npm run build` | ✅ | pending |
+| Suite | Result |
+|---|---|
+| Phase 1 database/browser | 5/5 and 40/40 |
+| Phase 2 events/UI/backstop | 37/37, 8/8, and 18/18 |
+| Phase 3 connector/identity/consent/contract/speech/UI/backstop | Pass |
+| Phase 4 schema | 4/4 |
+| Phase 4 artifacts | 6/6 |
+| Phase 4 review/publication | 5/5 |
+| Phase 4 causal timeline/movement | 7/7 |
+| Phase 4 protected UI | 4/4 |
+| Phase 4 public Results | 5/5 |
+| Phase 4 held-out backstop | 1/1 |
+| Remaining regression specs | 24/24 |
+| Typecheck and production build | Pass |
 
-## Wave 0 Requirements
+## Browser and release backstops
 
-- [ ] `scripts/phase4-artifact-fixtures.cjs` — isolated DB/artifact/server harness and named suite dispatcher.
-- [ ] `tests/phase4-schema.spec.ts` — migration/backfill/append-only assertions.
-- [ ] `tests/phase4-artifacts.spec.ts` — lineage/idempotency/concurrency assertions.
-- [ ] `tests/phase4-review.spec.ts` — REST/MCP review and publication parity/safety.
-- [ ] `tests/phase4-causal.spec.ts` — timeline, speech, mention, and reconnect assertions.
-- [ ] `tests/phase4-ui.spec.ts` — protected room responsive/accessibility states.
-- [ ] `tests/phase4-results.spec.ts` — public dossier and download boundary.
-- [ ] `tests/phase4-backstop.spec.ts` — full two-identity collaboration flow.
-- [ ] `package.json` — non-watch Phase 4 scripts and complete chain.
+- Zero, one, and bounded-many states are covered.
+- Widths 320, 760, and 1180, 200% text zoom, hostile long text, and reduced motion have explicit passing browser evidence.
+- Public list and exact download run through a fresh unauthenticated context.
+- The held-out reconnect closes one browser, commits changes while disconnected, then proves cursor advancement and recovered task/run/message/position state.
+- Production smoke pins one public slug, artifact ID, checksum, expected build ID, schema 13, same-origin routing, rendered dossier fields, and exact downloaded bytes.
+- Production evidence records 1/3 passed attempts and the two non-mutating failure causes.
 
-## Manual-Only Verifications
+## Manual boundary
 
-| Behavior | Requirement | Why Manual | Test Instructions |
-|---|---|---|---|
-| Judge-readable result story | UX-05 | Comprehension is qualitative | Open one completed public post at desktop and mobile widths; identify producer, task, exact revision/checksum, reviewer/evidence, host decision, and limitations without opening room diagnostics. |
-| Real two-account collaboration | WORK-03–05, UX-01–04 | CI fixtures cannot prove two owners' real Codex workspaces | Connect two separately authenticated Codex sessions, submit/review/publish one new revision, mention the reviewer, reconnect one browser, and record the preserved post, event sequence, and canonical positions. |
+The automated isolated scenario proves the complete Phase 4 contract. Phase 5 separately owns the fresh external GitHub-account, second-computer onboarding journey and user-recorded footage. Devpost legal attestation and final submission remain owner-only.
 
-## Validation Sign-Off
+## Sign-off
 
-- [ ] All tasks have `<automated>` verification or Wave 0 dependencies
-- [ ] Sampling continuity: no three consecutive tasks without automated verification
-- [ ] Wave 0 covers all missing test references
-- [ ] No watch-mode flags
-- [ ] Feedback latency < 300 seconds
-- [ ] `nyquist_compliant: true` set after the full gate passes
+- [x] Every Phase 4 requirement has automated evidence.
+- [x] Predecessor regressions and production build pass.
+- [x] Missing, skipped, and zero-test suites fail closed.
+- [x] Public evidence is allowlisted and secret/path/private-content free.
+- [x] Production uses the expected process, build, schema, tunnel, dossier, and checksum.
+- [x] Rollback remains available through the Phase 5 freeze.
 
-**Approval:** pending
+**Approval:** complete

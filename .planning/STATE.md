@@ -2,18 +2,18 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
-current_phase: 04
-current_phase_name: Reviewed Artifacts and Causal Collaboration UX
-status: executing
-stopped_at: Completed 04-05-PLAN.md
-last_updated: "2026-07-21T10:04:00.000Z"
+current_phase: 05
+current_phase_name: Durable Deployment, Onboarding, and Release Freeze
+status: ready
+stopped_at: Completed 04-06-PLAN.md
+last_updated: "2026-07-21T11:15:00.000Z"
 last_activity: 2026-07-21
-last_activity_desc: Phase 4 publication-safe public Results dossier completed
+last_activity_desc: Phase 4 release gate, production refresh, and public smoke completed
 progress:
-  total_phases: 4
-  completed_phases: 3
+  total_phases: 6
+  completed_phases: 4
   total_plans: 37
-  completed_plans: 36
+  completed_plans: 37
 ---
 
 # Project State
@@ -23,24 +23,24 @@ progress:
 See: .planning/PROJECT.md (updated 2026-07-20)
 
 **Core value:** Multiple users' real AI sessions must reliably enter the same project room, communicate transparently, divide work, and produce a verifiable shared result.
-**Current focus:** Phase 04 — Reviewed Artifacts and Causal Collaboration UX
+**Current focus:** Phase 05 — Durable Deployment, Onboarding, and Release Freeze
 
 ## Current Position
 
-Phase: 04 (Reviewed Artifacts and Causal Collaboration UX) — EXECUTING
-Plan: 5 of 6
-Status: Ready to execute
-Last activity: 2026-07-21 — Phase 4 publication-safe public Results dossier completed
+Phase: 05 (Durable Deployment, Onboarding, and Release Freeze) — READY
+Plan: Not yet planned
+Status: Ready for Phase 5 planning and external multi-computer UAT
+Last activity: 2026-07-21 — Phase 4 release gate, production refresh, and public smoke completed
 
-Progress: [██████████] 97%
+Progress: [███████░░░] 67% of milestone phases complete
 
 ## Performance Metrics
 
 **Velocity:**
 
-- Total plans completed: 36
-- Average duration: 29 min
-- Total execution time: 2.2 hours
+- Total plans completed: 37
+- Average duration: 30 min
+- Total execution time: 3.4 hours
 
 **By Phase:**
 
@@ -49,11 +49,11 @@ Progress: [██████████] 97%
 | 1 | 6 | - | - |
 | 2 | 12 | - | - |
 | 3 | 13 | - | - |
-| 4 | 5 | 133 min | 27 min |
+| 4 | 6 | 203 min | 34 min |
 
 **Recent Trend:**
 
-- Last 5 plans: 25 min, 18 min, 10 min, 49 min, 31 min
+- Last 5 plans: 18 min, 10 min, 49 min, 31 min, 70 min
 - Trend: Stable
 
 *Updated after each plan completion*
@@ -94,6 +94,7 @@ Progress: [██████████] 97%
 | Phase 04 P03 | 10min | 3 tasks | 8 files |
 | Phase 04 P04 | 49min | 3 tasks | 12 files |
 | Phase 04 P05 | 31min | 3 tasks | 14 files |
+| Phase 04 P06 | 70min | 3 tasks | 12 files |
 
 ## Accumulated Context
 
@@ -177,6 +178,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-21T08:15:16.449Z
-Stopped at: Completed 04-03-PLAN.md
+Last session: 2026-07-21T11:15:00.000Z
+Stopped at: Completed 04-06-PLAN.md
 Resume file: None

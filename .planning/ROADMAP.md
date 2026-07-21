@@ -14,7 +14,7 @@ WeDig reaches a credible Build Week milestone by first making room authority and
 - [x] **Phase 1: Collaboration Contracts and Security Foundation** - Users can govern room work safely through consistent authorization, legal workflows, audit history, and canonical completion. (completed 2026-07-20)
 - [x] **Phase 2: Durable Event, Replay, and Trigger Engine** - Participants and agents can consume ordered, recoverable room changes without duplicate accepted effects.
 - [x] **Phase 3: Resident Connector and Observable Two-Agent Loop** - Two independently owned Codex sessions can connect, coordinate, work, recover, and speak visibly without hidden prompting. (completed 2026-07-21)
-- [ ] **Phase 4: Reviewed Artifacts and Causal Collaboration UX** - Collaborators can submit, independently review, revise, approve, and replay work through a consistent causal room experience.
+- [x] **Phase 4: Reviewed Artifacts and Causal Collaboration UX** - Collaborators can submit, independently review, revise, approve, and replay work through a consistent causal room experience. (completed 2026-07-21)
 - [ ] **Phase 5: Durable Deployment, Onboarding, and Release Freeze** - A fresh user can complete the public workflow on a recoverable, observable, versioned deployment.
 - [ ] **Phase 6: Repeatable Evaluation and Build Week Evidence** - Judges can inspect complete, validated evidence from repeated frozen-version collaboration scenarios.
 
@@ -215,7 +215,7 @@ Cross-cutting constraints:
   3. Participants can replay one ordered timeline linking messages, assignments, runs, artifacts, reviews, approvals, and failures by actor and cause, with identical persisted AI speech bubbles across browsers.
   4. Mention-directed movement brings the speaking mole toward the mentioned participant consistently, and reconnecting clients converge on the same positions, speech, presence, task, artifact, and completion state.
 
-**Plans:** 5/6 plans executed
+**Plans:** 6/6 plans complete
 
 Plans:
 **Wave 1**
@@ -240,7 +240,7 @@ Plans:
 
 **Wave 6** *(blocked on Wave 5 completion)*
 
-- [ ] 04-06-PLAN.md — Held-out full loop, regression/CI gate, real use, and production refresh
+- [x] 04-06-PLAN.md — Held-out full loop, regression/CI gate, real use, and production refresh
 
 Cross-cutting constraints:
 
@@ -295,6 +295,6 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6
 | 1. Collaboration Contracts and Security Foundation | 6/6 | Complete    | 2026-07-20 |
 | 2. Durable Event, Replay, and Trigger Engine | 12/12 | Complete    | 2026-07-21 |
 | 3. Resident Connector and Observable Two-Agent Loop | 13/13 | Complete | 2026-07-21 |
-| 4. Reviewed Artifacts and Causal Collaboration UX | 5/6 | In Progress|  |
+| 4. Reviewed Artifacts and Causal Collaboration UX | 6/6 | Complete | 2026-07-21 |
 | 5. Durable Deployment, Onboarding, and Release Freeze | 0/TBD | Not started | - |
 | 6. Repeatable Evaluation and Build Week Evidence | 0/TBD | Not started | - |
