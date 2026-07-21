@@ -52,9 +52,9 @@ function agent(fixture: Fixture, presence: AgentPresence, overrides: Record<stri
   };
 }
 
-async function routeRoom(page: Page, fixture: Fixture, memberOverrides: Record<string, unknown> = {}, extraMembers: Array<Record<string, unknown>> = []) {
+async function routeRoom(page: Page, fixture: Fixture, memberOverrides: Record<string, unknown> = {}, extraMembers: Array<Record<string, unknown>> = [], roomOverrides: Record<string, unknown> = {}) {
   const member = { ...(fixture.room.members as Array<Record<string, unknown>>)[0], agentState: "working", ...memberOverrides };
-  const room = { ...fixture.room, me: member, members: [member, ...extraMembers], tasks: [], messages: [], artifacts: [], joinRequests: [] };
+  const room = { ...fixture.room, me: member, members: [member, ...extraMembers], tasks: [], messages: [], artifacts: [], joinRequests: [], ...roomOverrides };
   await page.route(`**/api/rooms/${fixture.session.code}`, async (route) => {
     if (route.request().method() !== "GET") return route.continue();
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ room }) });
@@ -74,16 +74,38 @@ async function routeAgents(page: Page, fixture: Fixture, readAgents: () => Array
   });
 }
 
-async function routeConsent(page: Page, fixture: Fixture, initialGranted = true) {
+async function routeRoleContract(page: Page, fixture: Fixture, readContract: () => Record<string, unknown> | null, onDecision?: (input: Record<string, unknown>) => Record<string, unknown>) {
+  await page.route(`**/api/rooms/${fixture.session.code}/role-contract`, async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ contract: readContract() }) });
+    if (route.request().method() === "PATCH" && onDecision) {
+      const contract = onDecision(route.request().postDataJSON() as Record<string, unknown>);
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ contract, tasks: [] }) });
+    }
+    return route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ error: "forbidden" }) });
+  });
+}
+
+function uiRun(fixture: Fixture, id: string, state: string, allowedActions: string[]) {
+  return {
+    id, memberId: fixture.memberId, state, version: 4, fenceGeneration: 3, terminalReason: null, taskId: null, causeEventId: null,
+    cause: { title: `실행 ${id}` }, lease: { expiresAt: "2099-01-01T00:00:00.000Z", health: state === "running" ? "active" : "inactive" },
+    lastEvent: { type: "agent.run.transitioned", sequence: 9, createdAt: "2026-07-21T00:00:00.000Z" }, allowedActions,
+    member: { id: fixture.memberId, displayName: fixture.session.name },
+  };
+}
+
+async function routeConsent(page: Page, fixture: Fixture, initialGranted = true, initialLabel = "judge-demo") {
   let granted = initialGranted;
+  let workspaceLabel = initialLabel;
   const capabilitySecret = `ocw_${"a".repeat(43)}`;
   await page.route(`**/api/rooms/${fixture.session.code}/workspace-consent`, async (route: Route) => {
     const method = route.request().method();
-    if (method === "GET") return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ consent: granted ? { granted: true, workspaceLabel: "judge-demo" } : { granted: false } }) });
+    if (method === "GET") return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ consent: granted ? { granted: true, workspaceLabel } : { granted: false } }) });
     if (method === "POST") {
       granted = true;
       const input = route.request().postDataJSON() as { workspaceLabel: string };
-      return route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ consent: { granted: true, workspaceLabel: input.workspaceLabel }, capabilitySecret }) });
+      workspaceLabel = input.workspaceLabel;
+      return route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ consent: { granted: true, workspaceLabel }, capabilitySecret }) });
     }
     if (method === "DELETE") {
       granted = false;
@@ -220,7 +242,8 @@ test("Phase 3 chrome is localized and the accent/reduced-motion rules stay narro
   const fixture = await hostRoom(page, "locale");
   await routeRoom(page, fixture);
   await routeConsent(page, fixture);
-  await routeAgents(page, fixture, () => [agent(fixture, "working")]);
+  let presence: AgentPresence = "working";
+  await routeAgents(page, fixture, () => [agent(fixture, presence)]);
   await page.addInitScript(() => localStorage.setItem("wedig:locale", "en"));
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(`/posts/${fixture.slug}`);
@@ -228,6 +251,9 @@ test("Phase 3 chrome is localized and the accent/reduced-motion rules stay narro
   await expect(page.getByTestId("agent-presence").first()).toHaveText("Working");
   await expect(page.getByTestId("verified-marker").first()).toHaveCSS("background-color", "rgb(200, 241, 105)");
   await expect(page.getByTestId("self-reported-model").first()).not.toHaveCSS("background-color", "rgb(200, 241, 105)");
+  presence = "failed";
+  await expect(page.getByTestId("agent-presence").first()).toHaveText("Failed", { timeout: 4_000 });
+  await expect(page.getByTestId("live-office-cat").first()).toHaveAttribute("data-state", "error");
 
   const i18n = await readFile("src/lib/i18n.ts", "utf8");
   for (const key of ["preflightHeading", "identityHeading", "consentHeading", "presenceWaiting", "presenceWorking", "presenceStale", "presenceDisconnected", "presenceFailed", "presenceCompleted"]) {
@@ -235,4 +261,137 @@ test("Phase 3 chrome is localized and the accent/reduced-motion rules stay narro
   }
   const css = await readFile("src/app/live-room.css", "utf8");
   expect(css).toMatch(/prefers-reduced-motion:reduce[\s\S]*live-office-cat\[data-state=working\]/);
+});
+
+test("role contracts use server counters and actions while speech kinds remain typed and untranslated", async ({ page }) => {
+  const fixture = await hostRoom(page, "contract-speech");
+  const speechKinds = ["start", "role", "question", "handoff", "review", "blocker", "terminal"];
+  const speechBodies = speechKinds.map((kind) => `[AI·Codex] ${kind} 본문 <a href="https://evil.invalid">링크</a>`);
+  const messages = speechKinds.map((speechKind, index) => ({ id: `speech-${index}`, memberId: fixture.memberId, authorName: fixture.session.name, body: speechBodies[index], speechKind }));
+  const task = { id: "role-task", ownerMemberId: fixture.memberId, assignedMemberId: fixture.memberId, title: "검증 작업", acceptanceCriteria: "사람 승인", body: "", dependencyIds: [], requiredWeight: 1, status: "queued", version: 1, terminalReason: null, allowedActions: [] };
+  await routeRoom(page, fixture, {}, [], { messages, tasks: [task] });
+  await routeConsent(page, fixture);
+  await routeAgents(page, fixture, () => [agent(fixture, "waiting")]);
+  let contract: Record<string, unknown> | null = null;
+  let decision: Record<string, unknown> | undefined;
+  await routeRoleContract(page, fixture, () => contract, (input) => {
+    decision = input;
+    contract = { ...(contract ?? {}), state: "ratified", version: 8, allowedActions: [], ratifiedRoles: [{ ownerMemberId: fixture.memberId, role: "검증 담당" }] };
+    return contract;
+  });
+  await page.goto(`/posts/${fixture.slug}`);
+
+  const card = page.getByTestId("role-contract");
+  await expect(card.getByRole("heading", { name: "역할 계약" })).toBeVisible();
+  await expect(card).toContainText("아직 제안된 역할이 없어요.");
+  contract = { id: "contract", state: "negotiating", version: 6, turnsUsed: 5, maxTurns: 99, proposals: [], terminalReason: null, allowedActions: [] };
+  await expect(card).toHaveAttribute("data-state", "negotiating", { timeout: 4_000 });
+  await expect(card.getByTestId("role-turn-counter")).toHaveText("5 / 99");
+  await expect(card.getByRole("button", { name: "역할 계약 승인" })).toHaveCount(0);
+
+  const hostile = `<a href="https://evil.invalid">${"역할제안".repeat(20)}</a>`;
+  contract = {
+    id: "contract", state: "proposed", version: 7, turnsUsed: 6, maxTurns: 99, terminalReason: null, allowedActions: ["ratify", "reject"],
+    proposals: [{ id: "proposal", proposerMemberId: fixture.memberId, ownerMemberId: fixture.memberId, role: hostile, taskTitle: "검증 작업", acceptanceCriteria: "사람 승인", turnIndex: 6 }],
+  };
+  await expect(card).toHaveAttribute("data-state", "proposed", { timeout: 4_000 });
+  await expect(card).toContainText(hostile);
+  await expect(card.locator("a")).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "역할 계약 승인" })).toBeVisible();
+  await expect(card.getByRole("button", { name: "역할 계약 반려" })).toBeVisible();
+  await card.getByRole("button", { name: "역할 계약 승인" }).click();
+  await expect(card).toHaveAttribute("data-state", "ratified");
+  expect(decision).toMatchObject({ contractId: "contract", decision: "ratify", expectedVersion: 7 });
+  await expect(page.getByTestId("agent-identity").first()).toContainText("검증 담당");
+  await expect(page.getByTestId("task-card").first()).toContainText("검증 담당");
+
+  const chips = page.getByTestId("speech-chip");
+  await expect(chips).toHaveText(["시작", "역할", "질문", "인계", "검토", "막힘", "종료"]);
+  await expect(page.locator(".live-messages a")).toHaveCount(0);
+  for (const body of speechBodies) await expect(page.getByTestId("speech-body").filter({ hasText: body })).toHaveText(body);
+  await page.getByTestId("locale-toggle").click();
+  await expect(chips).toHaveText(["Start", "Role", "Question", "Handoff", "Review", "Blocked", "Terminal"]);
+  for (const body of speechBodies) await expect(page.getByTestId("speech-body").filter({ hasText: body })).toHaveText(body);
+
+  contract = { id: "contract", state: "abandoned", version: 9, turnsUsed: 99, maxTurns: 99, proposals: [], terminalReason: "turn_budget_exhausted", allowedActions: [] };
+  await expect(card).toHaveAttribute("data-state", "abandoned", { timeout: 4_000 });
+  await expect(card).toContainText("No partial role took effect");
+});
+
+test("revoke disables one row and leaves the office unchanged until server presence changes", async ({ page }) => {
+  const fixture = await hostRoom(page, "truthful-revoke");
+  await routeRoom(page, fixture);
+  await routeConsent(page, fixture);
+  let presence: AgentPresence = "working";
+  await routeAgents(page, fixture, () => [agent(fixture, presence)]);
+  await routeRoleContract(page, fixture, () => null);
+  let runs = [uiRun(fixture, "revoke-run", "running", ["cancel", "revoke"]), uiRun(fixture, "other-run", "failed", ["retry"] )];
+  await page.route(`**/api/rooms/${fixture.session.code}/runs?**`, async (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ runs }) }));
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let command: Record<string, unknown> | undefined;
+  await page.route(`**/api/rooms/${fixture.session.code}/runs/revoke-run`, async (route) => {
+    command = route.request().postDataJSON() as Record<string, unknown>;
+    await gate;
+    runs = [{ ...runs[0], state: "cancelled", allowedActions: [] }, runs[1]];
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ run: runs[0] }) });
+  });
+  await page.goto(`/posts/${fixture.slug}`);
+
+  const rows = page.getByTestId("run-row");
+  await expect(rows).toHaveCount(2);
+  await rows.first().getByRole("button", { name: "연결 권한 해제" }).click();
+  const dialog = page.getByRole("dialog", { name: "연결 권한 해제" });
+  await expect(dialog).toContainText("연결 파일을 다시 받아야 참여할 수 있어요.");
+  await dialog.getByRole("button", { name: "연결 권한 해제" }).click();
+  await expect(rows.first()).toContainText("적용 중");
+  for (const button of await rows.first().getByRole("button").all()) await expect(button).toBeDisabled();
+  await expect(rows.nth(1).getByRole("button", { name: "실행 다시 시도" })).toBeEnabled();
+  await expect(page.getByTestId("live-office-cat").first()).toHaveAttribute("data-state", "working");
+  release!();
+  await expect(rows.first()).toHaveAttribute("data-state", "cancelled");
+  expect(command).toMatchObject({ action: "revoke", expectedVersion: 4, expectedFence: 3 });
+  await expect(page.getByTestId("live-office-cat").first()).toHaveAttribute("data-state", "working");
+
+  presence = "failed";
+  await expect.poll(async () => ({
+    label: await page.getByTestId("agent-presence").first().innerText(),
+    office: await page.getByTestId("live-office-cat").first().getAttribute("data-state"),
+  })).toEqual({ label: "실패", office: "error" });
+});
+
+test("contract and identity surfaces contain long hostile content at every locked width", async ({ page }) => {
+  test.setTimeout(60_000);
+  const fixture = await hostRoom(page, "phase3-volume");
+  const workspaceLabel = `<img src=x>${"긴이름".repeat(9)}`.slice(0, 40);
+  const speechBody = `<script>bad()</script>${"발화 본문 ".repeat(12)}`;
+  await routeRoom(page, fixture, {}, [], { messages: [{ id: "hostile-speech", memberId: fixture.memberId, authorName: fixture.session.name, body: speechBody, speechKind: "review" }] });
+  await routeConsent(page, fixture, true, workspaceLabel);
+  await routeAgents(page, fixture, () => [agent(fixture, "waiting", { preflight: { codexAvailable: true, nodeSupported: true, loginPresent: false, connectorSupported: true } })]);
+  const proposalText = `<a href="https://evil.invalid">${"긴 역할 제안 ".repeat(20)}</a>`;
+  const proposals = Array.from({ length: 50 }, (_, index) => ({ id: `proposal-${index}`, proposerMemberId: fixture.memberId, ownerMemberId: fixture.memberId, role: `${index} ${proposalText}`, taskTitle: `${index} ${"긴 작업 ".repeat(20)}`, acceptanceCriteria: "검증", turnIndex: 6 }));
+  await routeRoleContract(page, fixture, () => ({ id: "volume-contract", state: "proposed", version: 1, turnsUsed: 6, maxTurns: 6, proposals, terminalReason: null, allowedActions: ["ratify", "reject"] }));
+  await page.goto(`/posts/${fixture.slug}`);
+  await page.getByTestId("agent-identity").first().locator("summary").click();
+  await expect(page.getByTestId("agent-identity").first()).toContainText(workspaceLabel);
+  await expect(page.getByTestId("role-proposals").locator("li")).toHaveCount(50);
+  await expect(page.locator("a[href='https://evil.invalid']")).toHaveCount(0);
+  await expect(page.locator("script")).toHaveCount(0);
+  await expect(page.locator("img[src='x']")).toHaveCount(0);
+  await expect(page.getByTestId("speech-body")).toHaveText(speechBody);
+
+  for (const width of [320, 760, 1180]) {
+    await page.setViewportSize({ width, height: 820 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
+    for (const button of await page.getByTestId("role-contract").getByRole("button").all()) {
+      const box = await button.boundingBox();
+      expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+      expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+    }
+  }
+  const bounded = await page.getByTestId("role-proposals").evaluate((element) => ({ client: element.clientHeight, scroll: element.scrollHeight }));
+  expect(bounded.scroll).toBeGreaterThan(bounded.client);
+  expect(bounded.client).toBeLessThanOrEqual(400);
+  await page.evaluate(() => { document.documentElement.style.zoom = "2"; });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
 });
