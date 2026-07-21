@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -178,9 +178,7 @@ function buildTrace(database, roomId, publicationSequence) {
     artifact.version,
     publicationSequence,
   );
-  if (reviewRows.length === 0 || !reviewRows.some((review) => review.decision === "approved")) {
-    fail("TERMINAL_MISSING");
-  }
+  if (reviewRows.length === 0) fail("TERMINAL_MISSING");
 
   const allEvents = rows(
     database,
@@ -194,35 +192,63 @@ function buildTrace(database, roomId, publicationSequence) {
   const terminalEvent = allEvents.find(
     (event) =>
       event.sequence === publicationSequence &&
-      event.target_type === "publication" &&
-      event.target_id === publication.id &&
+      event.target_type === "artifact" &&
+      event.target_id === artifact.id &&
       event.event_type === "artifact.publication_decided",
   );
   if (!terminalEvent) fail("TERMINAL_MISSING");
 
-  const chainEvents = [];
-  const seenEvents = new Set();
-  let cursor = terminalEvent;
-  while (cursor) {
-    const eventId = requiredString(cursor.id);
-    if (seenEvents.has(eventId)) fail("BROKEN_LINK");
-    seenEvents.add(eventId);
-    chainEvents.push(cursor);
-    const causeId = optionalString(cursor.cause_event_id);
-    if (causeId === null) break;
-    cursor = eventById.get(causeId);
-    if (!cursor) fail("BROKEN_LINK");
-  }
-  chainEvents.reverse();
-  if (chainEvents.length === 0) fail("EMPTY_TRACE");
-  for (let index = 0; index < chainEvents.length; index += 1) {
-    const event = chainEvents[index];
-    if (index === 0 && event.cause_event_id !== null) fail("BROKEN_LINK");
-    if (index > 0 && event.cause_event_id !== chainEvents[index - 1].id) fail("BROKEN_LINK");
-    if (index > 0 && requiredInteger(event.sequence) <= requiredInteger(chainEvents[index - 1].sequence)) {
-      fail("BROKEN_LINK");
+  const selectedEventById = new Map();
+  const includeEvent = (event) => selectedEventById.set(requiredString(event.id), event);
+  for (const event of allEvents) {
+    const isTask = event.event_type === "task.created" && event.target_type === "task" && event.target_id === task.id;
+    const isRun = event.target_type === "agent-run" && event.target_id === run.id && requiredString(event.event_type).startsWith("agent.run.");
+    const isArtifact = event.target_type === "artifact" && event.target_id === artifact.id && [
+      "artifact.submitted",
+      "artifact.revision_submitted",
+    ].includes(event.event_type);
+    if (isTask || isRun || isArtifact || event.id === run.source_event_id || event.id === run.cause_event_id) {
+      includeEvent(event);
     }
   }
+  for (const review of reviewRows) {
+    const reviewEvent = allEvents.find(
+      (event) =>
+        event.sequence === review.event_sequence &&
+        event.event_type === "artifact.review_recorded" &&
+        event.target_type === "artifact" &&
+        event.target_id === artifact.id,
+    );
+    if (!reviewEvent) fail("BROKEN_LINK");
+    includeEvent(reviewEvent);
+  }
+  includeEvent(terminalEvent);
+  const pendingCauses = [...selectedEventById.values()];
+  for (let index = 0; index < pendingCauses.length; index += 1) {
+    const causeId = optionalString(pendingCauses[index].cause_event_id);
+    if (causeId === null || selectedEventById.has(causeId)) continue;
+    const cause = eventById.get(causeId);
+    if (!cause) fail("BROKEN_LINK");
+    includeEvent(cause);
+    pendingCauses.push(cause);
+  }
+  const chainEvents = canonical(
+    [...selectedEventById.values()],
+    (left, right) => requiredInteger(left.sequence) - requiredInteger(right.sequence) || compareText(left.id, right.id),
+  );
+  const seenEvents = new Set(chainEvents.map((event) => requiredString(event.id)));
+  if (chainEvents.length === 0) fail("EMPTY_TRACE");
+  for (const event of chainEvents) {
+    const causeId = optionalString(event.cause_event_id);
+    if (causeId === null) continue;
+    const cause = selectedEventById.get(causeId);
+    if (!cause || requiredInteger(cause.sequence) >= requiredInteger(event.sequence)) fail("BROKEN_LINK");
+  }
+  if (!chainEvents.some((event) => event.event_type === "task.created" && event.target_id === task.id)) fail("BROKEN_LINK");
+  if (!chainEvents.some((event) => event.event_type === "agent.run.claimed" && event.target_id === run.id)) fail("BROKEN_LINK");
+  if (!chainEvents.some((event) => event.event_type === "agent.run.transitioned" && event.target_id === run.id)) fail("BROKEN_LINK");
+  if (!chainEvents.some((event) => event.event_type === "artifact.submitted" && event.target_id === artifact.id)) fail("BROKEN_LINK");
+  if (!chainEvents.some((event) => event.event_type === "artifact.revision_submitted" && event.target_id === artifact.id)) fail("BROKEN_LINK");
 
   const referencedAuditIds = new Set(
     chainEvents.map((event) => event.audit_event_id).filter((value) => typeof value === "string"),
@@ -255,13 +281,6 @@ function buildTrace(database, roomId, publicationSequence) {
     receiptByCommand.set(commandId, receipt);
   }
   const requiredReceipts = new Set();
-  for (const event of chainEvents) {
-    const receipt = receiptForCommand(receiptByCommand, event.command_id, requiredInteger(event.sequence));
-    requiredReceipts.add(requiredString(receipt.id));
-    if (event.audit_event_id !== null && !auditById.has(requiredString(event.audit_event_id))) {
-      fail("BROKEN_LINK");
-    }
-  }
   for (const receiptId of [
     task.command_receipt_id,
     artifact.command_receipt_id,
@@ -271,6 +290,34 @@ function buildTrace(database, roomId, publicationSequence) {
     const normalized = requiredString(receiptId);
     if (!receiptById.has(normalized)) fail("BROKEN_LINK");
     requiredReceipts.add(normalized);
+  }
+  const entityReceipt = (receiptId, sequence) => {
+    const receipt = receiptById.get(requiredString(receiptId));
+    if (!receipt) fail("BROKEN_LINK");
+    const start = requiredInteger(receipt.event_start_sequence);
+    const end = requiredInteger(receipt.event_end_sequence);
+    if (sequence < start || sequence > end) fail("BROKEN_LINK");
+    return receipt;
+  };
+  const eventReceiptById = new Map();
+  for (const event of chainEvents) {
+    const sequence = requiredInteger(event.sequence);
+    const review = reviewRows.find((row) => row.event_sequence === sequence);
+    let receipt;
+    if (event.id === terminalEvent.id) receipt = entityReceipt(publication.command_receipt_id, sequence);
+    else if (review) receipt = entityReceipt(review.command_receipt_id, sequence);
+    else if (event.target_type === "artifact" && event.target_id === artifact.id) {
+      receipt = entityReceipt(artifact.command_receipt_id, sequence);
+    } else if (event.target_type === "task" && event.target_id === task.id) {
+      receipt = entityReceipt(task.command_receipt_id, sequence);
+    } else if (event.target_type === "agent-run" && event.target_id === run.id) {
+      receipt = receiptForCommand(receiptByCommand, event.command_id, sequence);
+    } else fail("BROKEN_LINK");
+    eventReceiptById.set(requiredString(event.id), receipt);
+    requiredReceipts.add(requiredString(receipt.id));
+    if (event.audit_event_id !== null && !auditById.has(requiredString(event.audit_event_id))) {
+      fail("BROKEN_LINK");
+    }
   }
   const selectedReceipts = canonical(
     receiptRows.filter((receipt) => requiredReceipts.has(receipt.id)),
@@ -283,7 +330,7 @@ function buildTrace(database, roomId, publicationSequence) {
 
   if (run.task_id !== task.id || run.member_id !== artifact.member_id) fail("BROKEN_LINK");
   if (run.state !== "done" || typeof run.completed_at !== "string") fail("TERMINAL_MISSING");
-  if (artifact.status !== "approved" || publication.artifact_version !== artifact.version) {
+  if (publication.artifact_version !== artifact.version) {
     fail("TERMINAL_MISSING");
   }
   if (!eventById.has(requiredString(run.source_event_id)) || !seenEvents.has(run.source_event_id)) {
@@ -302,8 +349,9 @@ function buildTrace(database, roomId, publicationSequence) {
     const reviewEvent = chainEvents.find(
       (event) =>
         event.sequence === review.event_sequence &&
-        event.target_type === "review" &&
-        event.target_id === review.id,
+        event.target_type === "artifact" &&
+        event.target_id === artifact.id &&
+        event.event_type === "artifact.review_recorded",
     );
     if (!reviewEvent) fail("BROKEN_LINK");
   }
@@ -361,10 +409,8 @@ function buildTrace(database, roomId, publicationSequence) {
   const publicationAliases = assignAliases("publication", publicationRows, (row) => row.id);
   const targetAliases = new Map([
     ["task", taskAliases],
-    ["run", runAliases],
+    ["agent-run", runAliases],
     ["artifact", artifactAliases],
-    ["review", reviewAliases],
-    ["publication", publicationAliases],
   ]);
   const targetAlias = (targetType, targetId) => {
     const aliases = targetAliases.get(requiredString(targetType));
@@ -411,7 +457,8 @@ function buildTrace(database, roomId, publicationSequence) {
       timestamp: requiredString(audit.created_at),
     })),
     events: chainEvents.map((event) => {
-      const receipt = receiptForCommand(receiptByCommand, event.command_id, requiredInteger(event.sequence));
+      const receipt = eventReceiptById.get(requiredString(event.id));
+      if (!receipt) fail("BROKEN_LINK");
       return {
         alias: aliasOf(eventAliases, event.id),
         type: requiredString(event.event_type),
@@ -636,61 +683,90 @@ function syncDirectory(directoryPath) {
   }
 }
 
-async function promotePair(outputRoot, jsonBytes, markdownBytes, validate) {
-  mkdirSync(outputRoot, { recursive: true });
-  const nonce = randomUUID();
-  const stagePath = path.join(outputRoot, `.phase5-trace-stage-${nonce}`);
-  const backupPath = path.join(outputRoot, `.phase5-trace-backup-${nonce}`);
-  const targetPath = path.join(outputRoot, "trace");
-  if (path.dirname(stagePath) !== outputRoot || path.dirname(backupPath) !== outputRoot) fail("WRITE_FAILED");
-  let priorMoved = false;
-  let promoted = false;
-  let backupOwned = false;
+function acquirePromotionLock(traceRoot) {
+  const lockPath = path.join(traceRoot, "promotion-lock.sqlite");
+  if (path.dirname(lockPath) !== traceRoot) fail("WRITE_FAILED");
+  let lockDatabase;
   try {
-    mkdirSync(stagePath, { recursive: false });
-    writeDurable(path.join(stagePath, "trace.json"), jsonBytes);
-    writeDurable(path.join(stagePath, "trace.md"), markdownBytes);
-    const stagedJson = readFileSync(path.join(stagePath, "trace.json"), "utf8");
-    const stagedMarkdown = readFileSync(path.join(stagePath, "trace.md"), "utf8");
-    if (stagedJson !== jsonBytes || stagedMarkdown !== markdownBytes) fail("WRITE_FAILED");
-    validate(stagedJson, stagedMarkdown);
-    syncDirectory(stagePath);
+    lockDatabase = new DatabaseSync(lockPath);
+    lockDatabase.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
+    return () => {
+      try {
+        lockDatabase.exec("COMMIT");
+      } finally {
+        lockDatabase.close();
+      }
+    };
+  } catch {
+    try {
+      lockDatabase?.close();
+    } catch {
+      // The lock database never carries evidence and closes best-effort on acquisition failure.
+    }
+    fail("WRITE_FAILED");
+  }
+}
 
+function faultAt(boundary) {
+  if (process.env.PHASE5_TRACE_FAULT === boundary) fail("INTERRUPTED");
+}
+
+async function promotePair(outputRoot, jsonBytes, markdownBytes, validate) {
+  const traceRoot = path.join(outputRoot, "trace");
+  const generationRoot = path.join(traceRoot, "generations");
+  mkdirSync(generationRoot, { recursive: true });
+  const releaseLock = acquirePromotionLock(traceRoot);
+  const nonce = randomUUID();
+  const digest = createHash("sha256").update(jsonBytes).update("\0").update(markdownBytes).digest("hex");
+  const generationName = `generation-${digest}`;
+  const generationPath = path.join(generationRoot, generationName);
+  const stagePath = path.join(traceRoot, `.generation-${nonce}.tmp`);
+  const pointerPath = path.join(traceRoot, "current.json");
+  const pointerStagePath = path.join(traceRoot, `.current-${nonce}.tmp`);
+  const pointerBytes = `${JSON.stringify({ generation: generationName })}\n`;
+  if (
+    path.dirname(stagePath) !== traceRoot ||
+    path.dirname(pointerStagePath) !== traceRoot ||
+    path.dirname(generationPath) !== generationRoot
+  ) fail("WRITE_FAILED");
+  try {
     const delay = Number(process.env.PHASE5_TRACE_DELAY_MS ?? "0");
     if (Number.isFinite(delay) && delay > 0 && delay <= 1000) {
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
-    if (process.env.PHASE5_TRACE_FAULT === "before-promote") fail("INTERRUPTED");
 
-    if (existsSync(targetPath)) {
-      renameSync(targetPath, backupPath);
-      priorMoved = true;
-      backupOwned = true;
+    if (!existsSync(generationPath)) {
+      mkdirSync(stagePath, { recursive: false });
+      writeDurable(path.join(stagePath, "trace.json"), jsonBytes);
+      writeDurable(path.join(stagePath, "trace.md"), markdownBytes);
+      const stagedJson = readFileSync(path.join(stagePath, "trace.json"), "utf8");
+      const stagedMarkdown = readFileSync(path.join(stagePath, "trace.md"), "utf8");
+      if (stagedJson !== jsonBytes || stagedMarkdown !== markdownBytes) fail("WRITE_FAILED");
+      validate(stagedJson, stagedMarkdown);
+      syncDirectory(stagePath);
+      renameSync(stagePath, generationPath);
+      syncDirectory(generationRoot);
+    } else {
+      const existingJson = readFileSync(path.join(generationPath, "trace.json"), "utf8");
+      const existingMarkdown = readFileSync(path.join(generationPath, "trace.md"), "utf8");
+      if (existingJson !== jsonBytes || existingMarkdown !== markdownBytes) fail("WRITE_FAILED");
+      validate(existingJson, existingMarkdown);
     }
-    renameSync(stagePath, targetPath);
-    promoted = true;
-    syncDirectory(outputRoot);
-    if (priorMoved) {
-      rmSync(backupPath, { recursive: true, force: false });
-      backupOwned = false;
-    }
+    faultAt("after-generation");
+
+    writeDurable(pointerStagePath, pointerBytes);
+    if (readFileSync(pointerStagePath, "utf8") !== pointerBytes) fail("WRITE_FAILED");
+    faultAt("after-pointer-stage");
+    renameSync(pointerStagePath, pointerPath);
+    syncDirectory(traceRoot);
+    faultAt("after-pointer-swap");
   } catch (cause) {
-    if (priorMoved && !promoted && !existsSync(targetPath) && existsSync(backupPath)) {
-      try {
-        renameSync(backupPath, targetPath);
-        priorMoved = false;
-        backupOwned = false;
-      } catch {
-        // Preserve the exact backup if restoration itself is interrupted or unavailable.
-      }
-    }
     if (cause instanceof TraceError) throw cause;
     fail("WRITE_FAILED");
   } finally {
     if (existsSync(stagePath)) rmSync(stagePath, { recursive: true, force: false });
-    if (backupOwned && promoted && existsSync(backupPath)) {
-      rmSync(backupPath, { recursive: true, force: false });
-    }
+    if (existsSync(pointerStagePath)) rmSync(pointerStagePath, { force: false });
+    releaseLock();
   }
 }
 

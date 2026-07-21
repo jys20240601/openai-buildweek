@@ -507,7 +507,7 @@ async function seedProductionFixture(caseRoot: string) {
     commandId: `production-complete-${key}`,
   });
   collab.reviewArtifactRevision(reviewerAgent, artifact.id, {
-    decision: "approved",
+    decision: "dissent",
     evidenceNote: "PHASE5_PRIVATE_REVIEW_NOTE_CANARY",
     evidenceRefs: [{ type: "task", id: task.id }],
     expectedVersion: artifact.version,
@@ -610,7 +610,9 @@ function expectNoPromotionTemps(outputRoot: string) {
   const traceRoot = path.join(outputRoot, "trace");
   if (!existsSync(traceRoot)) return;
   expect(
-    readdirSync(traceRoot).filter((name) => name.startsWith(".")).sort(),
+    readdirSync(traceRoot)
+      .filter((name) => name.startsWith(".") || /-(?:journal|wal|shm)$/.test(name))
+      .sort(),
   ).toEqual([]);
 }
 
@@ -915,6 +917,7 @@ test("production-shaped chain exports real artifact-target review and publicatio
   const trace = JSON.parse(readPair(outputRoot).json) as {
     events: Array<Record<string, unknown>>;
     artifacts: Array<Record<string, unknown>>;
+    reviews: Array<Record<string, unknown>>;
     outcome: Record<string, unknown>;
   };
   expect(
@@ -928,6 +931,9 @@ test("production-shaped chain exports real artifact-target review and publicatio
   expect(trace.events.some((event) => event.targetType === "agent-run")).toBe(true);
   expect(trace.artifacts).toEqual([
     expect.objectContaining({ state: "pending_review" }),
+  ]);
+  expect(trace.reviews).toEqual([
+    expect.objectContaining({ decision: "dissent" }),
   ]);
   expect(trace.outcome).toEqual(expect.objectContaining({ state: "published" }));
 });
@@ -985,6 +991,7 @@ test("parallel chain exports serialize the same output root and remain byte dete
   expect(readdirSync(path.join(outputRoots[0], "trace")).sort()).toEqual([
     "current.json",
     "generations",
+    "promotion-lock.sqlite",
   ]);
   expect(readdirSync(path.join(outputRoots[0], "trace", "generations"))).toHaveLength(1);
 });
