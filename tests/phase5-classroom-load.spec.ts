@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -43,6 +43,12 @@ const EXPECTED_OPERATIONS_PER_ATTEMPT = 475;
 const EXPECTED_RECEIPTS_PER_ATTEMPT = 208;
 const EXPECTED_LATENCY_SAMPLES = { health: 20, snapshot: 200, mutation: 193, publicPage: 5 } as const;
 test.describe.configure({ mode: "serial" });
+
+function removeDirectoryAliasOnly(alias: string) {
+  if (!existsSync(alias)) return;
+  if (!lstatSync(alias).isSymbolicLink()) throw new Error("Refused to remove a non-alias path");
+  rmSync(alias, { force: true, recursive: false });
+}
 
 function latencyFixture(count: number, floor: number) {
   return Array.from({ length: count }, (_, index) => floor + (index % 7) + 1);
@@ -378,7 +384,9 @@ test("isolation canonicalizes a junction ancestor and rejects its alias to prote
     expect(outcomes).toEqual([{ name: "junction alias to protected data", accepted: false }]);
     expect(existsSync(mutationCanary)).toBe(false);
   } finally {
-    if (existsSync(alias)) rmdirSync(alias);
+    removeDirectoryAliasOnly(alias);
+    expect(existsSync(protectedData)).toBe(true);
+    expect(existsSync(mutationCanary)).toBe(false);
     if (existsSync(aliasContainer)) rmdirSync(aliasContainer);
     if (fallbackRoot) {
       const resolvedFallback = path.resolve(fallbackRoot), resolvedTemp = path.resolve(tmpdir());
@@ -665,7 +673,7 @@ test("runner rejects a canonical output-root junction before its first filesyste
   mkdirSync(resultsRoot, { recursive: true });
   try {
     symlinkSync(protectedData, alias, "junction");
-    const result = spawnSync(process.execPath, [runnerPath], {
+    const result = spawnSync(process.execPath, ["--no-warnings", runnerPath], {
       cwd: workspaceRoot,
       encoding: "utf8",
       env: {
@@ -682,7 +690,9 @@ test("runner rejects a canonical output-root junction before its first filesyste
     expect(existsSync(path.join(protectedData, "build"))).toBe(false);
     expect(existsSync(path.join(protectedData, "dist"))).toBe(false);
   } finally {
-    if (existsSync(alias)) rmdirSync(alias);
+    removeDirectoryAliasOnly(alias);
+    expect(existsSync(protectedData)).toBe(true);
+    expect(readdirSync(protectedData)).toEqual([]);
     const resolvedProtected = path.resolve(protectedRoot), resolvedTemp = path.resolve(tmpdir());
     expect(resolvedProtected.startsWith(`${resolvedTemp}${path.sep}`)).toBe(true);
     rmSync(resolvedProtected, { recursive: true, force: true });
@@ -697,7 +707,7 @@ test("an early report mkdir failure still attempts every bounded cleanup target"
   writeFileSync(path.join(runRoot, "reports"), "blocks mkdir", "utf8");
   for (const name of ["attempt-1", "attempt-2", "build", "dist"]) mkdirSync(path.join(runRoot, name), { recursive: true });
   try {
-    const result = spawnSync(process.execPath, [runnerPath], {
+    const result = spawnSync(process.execPath, ["--no-warnings", runnerPath], {
       cwd: workspaceRoot,
       encoding: "utf8",
       env: { ...process.env, PHASE5_LOAD_TEST_RUN: "1", PHASE5_LOAD_TEST_ROOT: runRoot },
@@ -727,7 +737,7 @@ test("one cleanup failure preserves the post-start failure and does not skip lat
   const runRoot = path.join(resultsRoot, `phase5-load-cleanup-failure-${process.pid}-${Date.now()}`);
   mkdirSync(resultsRoot, { recursive: true });
   try {
-    const result = spawnSync(process.execPath, [runnerPath], {
+    const result = spawnSync(process.execPath, ["--no-warnings", runnerPath], {
       cwd: workspaceRoot,
       encoding: "utf8",
       env: {
@@ -763,7 +773,7 @@ test("one cleanup failure preserves the post-start failure and does not skip lat
 test("classroom-v1 real isolated HTTP SSE protocol continuity checksum and receipt uniqueness pass twice", async () => {
   test.setTimeout(10 * 60_000);
   if (!existsSync(runnerPath)) return;
-  const result = spawnSync(process.execPath, [runnerPath], {
+  const result = spawnSync(process.execPath, ["--no-warnings", runnerPath], {
     cwd: workspaceRoot,
     encoding: "utf8",
     env: { ...process.env, PHASE5_LOAD_TEST_RUN: "1" },
