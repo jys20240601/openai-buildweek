@@ -308,6 +308,7 @@ test("task install status remove is exact idempotent and preserves unrelated fix
   writeFileSync(xmlPath, exactXml);
   expect(parseJson(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]))).toMatchObject({ exact: true });
   const activeBoundaryForms = [
+    new Date(Date.now() + (2 * 60_000)).toISOString(),
     new Date(Date.now() - (30 * 24 * 60 * 60_000)).toISOString(),
     taskOffsetTimestamp(new Date(Date.now() - 60_000), 9 * 60),
   ];

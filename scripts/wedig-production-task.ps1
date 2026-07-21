@@ -20,6 +20,10 @@ param(
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
 
+# Registration emits a boundary one minute ahead; five minutes covers startup and modest host clock skew without accepting dormant schedules.
+$StartBoundaryFutureTolerance = [TimeSpan]::FromMinutes(5)
+$TimeTriggerRepetitionDuration = [TimeSpan]::FromDays(3650)
+
 function Resolve-LiteralPath {
   param([string]$Value)
   return [IO.Path]::GetFullPath($Value)
@@ -305,10 +309,14 @@ function Test-ExactTaskXml {
         -not (Test-ExactAttributes $time @()) -or $supportedTimeOrders -cnotcontains $timeOrder -or $enabledNodes.Count -gt 1 -or
         ($enabledNodes.Count -eq 1 -and -not (Test-ChildText $time "Enabled" "true"))) { return $false }
     $boundary = Get-OnlyChild $time "StartBoundary"
-    $parsedBoundary = [DateTime]::MinValue
+    $boundaryText = if ($boundary) { [string]$boundary.InnerText } else { "" }
+    $parsedBoundary = [DateTimeOffset]::MinValue
     if (-not $boundary -or -not (Test-ExactAttributes $boundary @()) -or (Get-ElementChildren $boundary).Count -ne 0 -or
-        [string]$boundary.InnerText -notmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$' -or
-        -not [DateTime]::TryParse([string]$boundary.InnerText, [ref]$parsedBoundary)) { return $false }
+        $boundaryText -notmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})?$' -or
+        -not [DateTimeOffset]::TryParse($boundaryText, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$parsedBoundary)) { return $false }
+    $boundaryNow = [DateTimeOffset]::Now
+    if ($parsedBoundary -gt $boundaryNow.Add($StartBoundaryFutureTolerance) -or
+        $parsedBoundary -le $boundaryNow.Subtract($TimeTriggerRepetitionDuration)) { return $false }
     $repetition = Get-OnlyChild $time "Repetition"
     $repetitionNames = @(Get-ElementChildren $repetition | ForEach-Object { $_.LocalName })
     $stopAtDurationEnd = @($repetitionNames | Where-Object { $_ -ceq "StopAtDurationEnd" })
