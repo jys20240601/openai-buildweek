@@ -15,7 +15,7 @@ REST routes are covered by the same domain operations and parity tests.
 | MCP initialization and tool discovery | INTEGRATE | |
 | Room-scoped MCP bearer authentication | INTEGRATE | |
 | MCP room, task, event, run, message, and artifact reads | INTEGRATE | |
-| MCP write tools for run claim, heartbeat, transition, speech, tasks, and artifacts | INTEGRATE | |
+| MCP writes for runs, speech, tasks, and artifacts | INTEGRATE | |
 | MCP idempotency receipts and REST parity | INTEGRATE | |
 | Local workspace metadata removal before MCP forwarding | INTEGRATE | |
 | Connector cancellation, authority revocation, and consent withdrawal | INTEGRATE | |
