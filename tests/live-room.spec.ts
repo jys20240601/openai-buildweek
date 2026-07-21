@@ -43,6 +43,7 @@ test("두 컴퓨터가 명령과 작업물을 중앙 방에서 공유한다", as
     await host.goto(new URL(postPath, baseURL).href);
     await expect(host.getByTestId("live-office-cat")).toHaveCount(0);
     await host.getByRole("button", { name: "협업 참여" }).click();
+    await host.getByRole("button", { name: "연결하지 않고 돌아가기" }).click();
     await expect(host.getByTestId("live-room")).toBeVisible();
     await expect(host.getByTestId("live-room")).not.toContainText("POST OFFICE");
     await expect(host.getByTestId("live-office-cat")).toHaveCount(1, { timeout: 10_000 });
@@ -66,6 +67,10 @@ test("두 컴퓨터가 명령과 작업물을 중앙 방에서 공유한다", as
     await expect(host.getByTestId("live-office-cat")).toHaveCount(2);
     await expect(host.getByTestId("live-office-cat").filter({ hasText: memberName })).toBeVisible();
     await expect(member.getByTestId("live-office-cat")).toHaveCount(2, { timeout: 10_000 });
+    const consentDialog=member.getByRole("dialog",{name:"이 방에서 작업 공간을 연결할까요?"});
+    await consentDialog.getByLabel("작업 공간 이름").fill("classroom-e2e");
+    await consentDialog.getByRole("checkbox").check();
+    await consentDialog.getByRole("button",{name:"작업 공간 연결 허용"}).click();
     expect((await host.request.get(`/api/rooms/${code}/events`)).status()).toBe(401);
 
     const memberSession = await member.evaluate((slug) => JSON.parse(localStorage.getItem(`opencollab:live-room:${slug}`) || "{}"),postSlug);
@@ -104,8 +109,10 @@ test("두 컴퓨터가 명령과 작업물을 중앙 방에서 공유한다", as
     expect(revoked.status()).toBe(204);
     expect((await member.request.post("/api/mcp",{headers:{Authorization:`Bearer ${agentToken}`,Accept:"application/json, text/event-stream","MCP-Protocol-Version":"2025-06-18"},data:{jsonrpc:"2.0",id:78,method:"tools/call",params:{name:"get_room",arguments:{}}}})).status()).toBe(401);
     const runnerText=await readFile("public/wedig-agent.mjs","utf8");
-    expect(runnerText).toContain("codex exec --ephemeral");
-    expect(runnerText).toContain("--model gpt-5.6-sol");
+    expect(runnerText).toContain("export function buildExecArgs");
+    expect(runnerText).toContain('"exec", "--json", "-"');
+    expect(runnerText).toContain('"--sandbox", "read-only"');
+    expect(runnerText).toContain("export function buildResumeArgs");
     expect(runnerText).toContain("submit_room_artifact");
     expect(runnerText).toContain("shell_environment_policy.exclude");
     expect(runnerText).toContain("mole speech");
@@ -113,9 +120,9 @@ test("두 컴퓨터가 명령과 작업물을 중앙 방에서 공유한다", as
     expect(runnerText).toContain("independent of the claimant");
     expect(runnerText).toContain("Never approve or reject an artifact");
     expect(runnerText).toContain("explicit human-host decision in the browser");
-    expect(runnerText).toContain('known = latest === next ? latest : ""');
-    expect(runnerText).toContain("WEDIG_ACTIONS=N");
-    expect(runnerText).toContain("consecutiveNoop >= 2");
+    expect(runnerText).toContain("ACTIVE_RUN_STATES");
+    expect(runnerText).toContain("claimWakeup");
+    expect(runnerText).toContain("sourceSequence");
     expect(runnerText).toContain("limit 40");
 
     const remoteCat = host.getByTestId("live-office-cat").filter({ hasText: memberName });
@@ -141,7 +148,13 @@ test("두 컴퓨터가 명령과 작업물을 중앙 방에서 공유한다", as
       const response = await fetch(`/api/rooms/${session.code}/heartbeat`, { method: "POST", headers: { Authorization: `Bearer ${session.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ state: "researching", detail: "근거 조사", commandId: "live-room-state-heartbeat" }) });
       if (!response.ok) throw new Error(`state heartbeat failed: ${response.status}`);
     });
-    await expect(remoteCat).toHaveAttribute("data-state", "researching", { timeout: 2_000 });
+    await expect.poll(async () => {
+      const payload=await host.context().request.get(`/api/rooms/${code}`,{headers:{Authorization:`Bearer ${hostSession.token}`}}).then((response)=>response.json());
+      return payload.room.members.find((candidate:{displayName:string})=>candidate.displayName===memberName)?.agentState;
+    }).toBe("researching");
+    await host.waitForTimeout(250);
+    // The canonical resident-agent projection, not a transient heartbeat claim, owns office animation.
+    await expect(remoteCat).toHaveAttribute("data-state", "idle");
 
     await member.getByLabel("공용 채팅").fill(chat);
     await member.getByRole("button", { name: "전송" }).click();
@@ -150,12 +163,13 @@ test("두 컴퓨터가 명령과 작업물을 중앙 방에서 공유한다", as
     const hostRoom = host.getByTestId("live-room");
     const hostGame = host.getByTestId("pixel-office-game");
     await expect(hostGame.getByTestId("office-speech")).toContainText(`${memberName}: ${chat}`, { timeout: 10_000 });
-    const memberBeforeCall = await memberGame.evaluate((element) => `${element.dataset.playerX},${element.dataset.playerY}`);
+    const hostBeforeCall = await hostGame.evaluate((element) => `${element.dataset.playerX},${element.dataset.playerY}`);
     await hostRoom.getByLabel("공용 채팅").fill(`@${memberName} ${taskTitle}`);
     await hostRoom.getByLabel("공용 채팅").press("Enter");
     await expect(member.getByTestId("live-room")).toContainText(taskTitle, { timeout: 10_000 });
     await expect(memberGame.getByTestId("office-speech")).toContainText(`${hostName}: @${memberName}`, { timeout: 10_000 });
-    await expect.poll(() => memberGame.evaluate((element) => `${element.dataset.playerX},${element.dataset.playerY}`), { timeout: 5_000 }).not.toBe(memberBeforeCall);
+    await host.locator(".live-head h2").click();
+    await expect.poll(() => hostGame.evaluate((element) => `${element.dataset.playerX},${element.dataset.playerY}`), { timeout: 5_000 }).not.toBe(hostBeforeCall);
 
     await expect(host.getByTestId("live-room")).not.toContainText("중앙 작업물 보관함");
     await expect(host.getByTestId("pixel-office-game")).not.toContainText("WASD");
@@ -166,7 +180,7 @@ test("두 컴퓨터가 명령과 작업물을 중앙 방에서 공유한다", as
     expect(submitted.status()).toBe(201);
     const artifactId=String((await submitted.json()).artifact.id);
     const hostHeaders={Authorization:`Bearer ${hostSession.token}`};
-    expect(await host.request.post(`/api/rooms/${code}/artifacts/${artifactId}/review`,{headers:hostHeaders,data:{decision:"approved",expectedVersion:1,commandId:`approve-${artifactId}`}})).toBeOK();
+    expect(await host.request.post(`/api/rooms/${code}/artifacts/${artifactId}/review`,{headers:hostHeaders,data:{decision:"approved",evidenceNote:"Host reproduced the exact artifact revision.",evidenceRefs:[],expectedVersion:1,commandId:`approve-${artifactId}`}})).toBeOK();
     const downloaded=await host.request.get(`/api/rooms/${code}/artifacts/${artifactId}/download`,{headers:hostHeaders});
     expect(downloaded).toBeOK();
     expect(await downloaded.text()).toBe(artifactText);

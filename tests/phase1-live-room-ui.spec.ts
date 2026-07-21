@@ -470,18 +470,23 @@ test("resident AI can recommend artifacts but only the human host browser can ap
     const roomAgentToken = String((await roomAgentResponse.json()).token);
     const tools = await mcpTools(host.context().request, roomAgentToken);
     expect(tools).toBeOK();
-    expect(await tools.text()).not.toContain("review_room_artifact");
+    expect(await tools.text()).toContain("review_room_artifact");
+    expect(await tools.text()).not.toContain("publish_room_artifact");
 
     const roomPayload = await host.context().request.get(`/api/rooms/${code}`, { headers: authorization(hostSession.token) }).then((response) => response.json());
     const artifactId = String((roomPayload.room.artifacts as Array<{ id: string; fileName: string }>).find((artifact) => artifact.fileName === "human-gate.md")?.id);
     expect(await host.context().request.post(`/api/rooms/${code}/artifacts/${artifactId}/review`, {
       headers: authorization(roomAgentToken),
-      data: { decision: "approved", note: "AI가 직접 승인하면 안 됨", expectedVersion: 1, commandId: "forbidden-agent-review" },
+      data: { decision: "approved", evidenceNote: "AI가 자기 작업을 검토하면 안 됨", evidenceRefs: [], expectedVersion: 1, commandId: "forbidden-agent-review" },
     }).then((response) => response.status())).toBe(403);
 
-    await row.getByLabel("human-gate.md 검토 메모").fill("사람 호스트가 근거를 확인함");
-    await row.getByRole("button", { name: "사람 승인" }).click();
-    await expect(row).toContainText("approved", { timeout: 10_000 });
+    await row.getByLabel("게시 결정 근거").fill("사람 호스트가 정확한 리비전을 확인함");
+    await row.getByLabel("한계와 주의사항").fill("소규모 방에서 검증됨");
+    await row.getByRole("button", { name: "공개", exact: true }).click();
+    const publication=host.getByRole("dialog",{name:"정확한 리비전 게시 확인"});
+    await expect(publication).toContainText("human-gate.md");
+    await publication.getByRole("button",{name:"공개",exact:true}).click();
+    await expect(row).toContainText("공개됨", { timeout: 10_000 });
     const published = await host.context().request.get(`/api/posts/${slug}/artifacts`);
     expect(published).toBeOK();
     expect(await published.text()).toContain("human-gate.md");
@@ -498,18 +503,18 @@ test("a mention call pauses while chat has focus and resumes after blur", async 
     await host.getByTestId("join-requests").filter({ hasText: memberName }).getByRole("button", { name: "승인" }).click();
     await expect(member.getByTestId("live-room")).toHaveAttribute("data-membership", "active", { timeout: 10_000 });
     await acceptWorkspaceConsent(member);
-    const chat = member.getByLabel("공용 채팅");
+    const chat = host.getByLabel("공용 채팅");
     await chat.focus();
     const callBody = `@${memberName} 회의 자리로 와 줘`;
     expect(await host.context().request.post(`/api/rooms/${code}/messages`, {
       headers: authorization(hostSession.token), data: { body: callBody, commandId: "call-pause-message" },
     })).toBeOK();
-    await expect(member.getByTestId("live-room")).toContainText(callBody, { timeout: 10_000 });
-    const game = member.getByTestId("pixel-office-game");
+    await expect(host.getByTestId("live-room")).toContainText(callBody, { timeout: 10_000 });
+    const game = host.getByTestId("pixel-office-game");
     const focused = await game.evaluate((element) => [element.getAttribute("data-player-x"), element.getAttribute("data-player-y")]);
-    await member.waitForTimeout(500);
+    await host.waitForTimeout(500);
     expect(await game.evaluate((element) => [element.getAttribute("data-player-x"), element.getAttribute("data-player-y")])).toEqual(focused);
-    await member.locator(".live-head h2").click();
+    await host.locator(".live-head h2").click();
     await expect.poll(async () => game.evaluate((element) => `${element.getAttribute("data-player-x")}:${element.getAttribute("data-player-y")}`)).not.toBe(`${focused[0]}:${focused[1]}`);
   } finally {
     await closeFixture(fixture);

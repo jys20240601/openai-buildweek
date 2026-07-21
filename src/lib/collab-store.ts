@@ -335,12 +335,20 @@ function latestMovementIntent(roomId:string,connection:DatabaseSync=db()):Moveme
   const row=connection.prepare("SELECT target_id FROM room_events WHERE room_id=? AND event_type='movement.intent_created' ORDER BY sequence DESC LIMIT 1").get(roomId) as Row|undefined;
   return row?movementIntentForMessage(roomId,asString(row.target_id),connection):null;
 }
-const artifactView = (artifact: Row) => {
+const artifactView = (artifact: Row,auth?:RoomAuth) => {
   const artifactId=asString(artifact.id);
   const reviews=(db().prepare(`SELECT r.*,m.display_name reviewer_name FROM artifact_reviews r JOIN members m ON m.id=r.reviewer_member_id
     WHERE r.artifact_id=? ORDER BY COALESCE(r.event_sequence,9223372036854775807),r.created_at,r.id`).all(artifactId) as Row[]).map(artifactReviewView);
-  const publicationRow=latestArtifactPublication(artifactId),publication=publicationRow?artifactPublicationView(publicationRow):null;
+  const publications=(db().prepare(`SELECT p.*,m.display_name host_name FROM artifact_publication_decisions p JOIN members m ON m.id=p.host_member_id
+    WHERE p.artifact_id=? ORDER BY p.decision_version,p.id`).all(artifactId) as Row[]).map(artifactPublicationView);
+  const publication=publications.at(-1)??null;
   const independentReviewApproved=reviews.some((review)=>review.independent&&review.decision==="approved");
+  const canReview=!!auth&&auth.memberId!==asString(artifact.member_id);
+  const eligibleAgents=auth?Number((db().prepare(`SELECT COUNT(DISTINCT m.id) count FROM members m WHERE m.room_id=?
+    AND m.membership_status='approved' AND m.removed_at IS NULL AND EXISTS(SELECT 1 FROM credentials c WHERE c.room_id=m.room_id AND c.member_id=m.id
+      AND c.credential_class='room-agent' AND c.revoked_at IS NULL AND c.consumed_at IS NULL AND c.expires_at>?)`).get(auth.roomId,isoNow()) as Row).count||0):0;
+  const publicationBlockedReason=eligibleAgents>=2&&!reviews.some((review)=>review.independent)?"independent_review_required":null;
+  const canPublish=!!auth&&auth.role==="host"&&auth.credentialClass==="browser"&&!publicationBlockedReason;
   return {
     id: artifactId, taskId: asString(artifact.task_id) || null, memberId: asString(artifact.member_id),
     authorName: asString(artifact.author_name), fileName: asString(artifact.original_name), mediaType: asString(artifact.media_type),
@@ -348,7 +356,8 @@ const artifactView = (artifact: Row) => {
     lineageId: asString(artifact.lineage_id) || artifactId, revisionNumber: Number(artifact.revision_number || 1),
     previousArtifactId: asString(artifact.previous_artifact_id) || null, producingRunId: asString(artifact.producing_run_id) || null,
     source: asString(artifact.command_receipt_id) ? "live" as const : "legacy" as const,
-    version: Number(artifact.version || 1),reviews,independentReviewApproved,publication,published:publication?.decision==="publish",
+    version: Number(artifact.version || 1),reviews,independentReviewApproved,publications,publication,published:publication?.decision==="publish",
+    allowedReviewActions:canReview?[...REVIEW_DECISIONS]:[],allowedPublicationActions:canPublish?[...PUBLICATION_DECISIONS]:[],publicationBlockedReason,
     approved: artifact.status === "approved", reviewNote: asString(artifact.review_note) || null,
     createdAt: asString(artifact.created_at), reviewedAt: asString(artifact.reviewed_at) || null,
   };
@@ -958,6 +967,18 @@ export function createMentionAssignments(auth:RoomAuth,input:MentionAssignmentIn
     const createdAt=isoNow(),message={id:randomUUID(),memberId:auth.memberId,authorName:auth.displayName,body,createdAt};
     db().prepare("INSERT INTO messages(id,room_id,member_id,body,created_at) VALUES(?,?,?,?,?)").run(message.id,auth.roomId,auth.memberId,body,createdAt);
     const events:RoomEvent[]=[roomEvent({roomId:auth.roomId,type:"message.created",actorMemberId:auth.memberId,targetType:"message",targetId:message.id,targetMemberId:auth.memberId,correlationId:commandRequestId("mention-assignment",commandId,auth.memberId),payload:{bodyLength:[...body].length},createdAt})];
+    const mentionMembers=(db().prepare(`SELECT id,display_name,membership_status,removed_at FROM members WHERE room_id=? ORDER BY created_at,id`).all(auth.roomId) as Row[]).map((member)=>(
+      {id:asString(member.id),displayName:asString(member.display_name),membershipStatus:asString(member.membership_status),removedAt:asString(member.removed_at)||null}
+    ));
+    const mentionedMemberId=resolveExactMention(body,auth.memberId,mentionMembers);
+    const movementIntent=mentionedMemberId?deriveMentionMovement({roomId:auth.roomId,messageId:message.id,sourceMemberId:auth.memberId,targetMemberId:mentionedMemberId}):null;
+    if(movementIntent){
+      const destination=officePositionToPermille(movementIntent.destination);
+      db().prepare("UPDATE members SET position_x=?,position_y=? WHERE id=? AND room_id=?").run(movementIntent.destination.x,movementIntent.destination.y,auth.memberId,auth.roomId);
+      events.push(roomEvent({roomId:auth.roomId,type:"movement.intent_created",actorMemberId:auth.memberId,targetType:"message",targetId:message.id,targetMemberId:movementIntent.targetMemberId,
+        causeEventId:events[0].id,correlationId:movementIntent.id,commandId:commandRequestId("mention-assignment",commandId,auth.memberId),payload:{messageId:message.id,sourceMemberId:auth.memberId,targetMemberId:movementIntent.targetMemberId,
+          destinationXPermille:destination.x,destinationYPermille:destination.y},createdAt}));
+    }
     const tasks=assignments.map((assignment,index)=>{
       const id=randomUUID(),taskCommandId=commandRequestId("mention-assignment",commandId,auth.memberId,assignment.ownerMemberId);
       db().prepare(`INSERT INTO tasks(id,room_id,assigned_member_id,created_by,title,body,status,idempotency_key,version,acceptance_criteria,required_weight,workflow_status,created_at,updated_at)
@@ -1027,7 +1048,7 @@ function artifactRows(auth: RoomAuth) {
   return db().prepare(`SELECT a.*,m.display_name AS author_name FROM artifacts a JOIN members m ON m.id=a.member_id
     WHERE a.room_id=? ORDER BY a.created_at`).all(auth.roomId) as Row[];
 }
-export const listArtifacts = (auth: RoomAuth) => artifactRows(auth).map(artifactView);
+export const listArtifacts = (auth: RoomAuth) => artifactRows(auth).map((artifact)=>artifactView(artifact,auth));
 
 export function getPostCollaborationSummary(postSlug:string){
   return committedRead(()=>{
@@ -1059,7 +1080,13 @@ export function listPostArtifacts(postSlug:string,auth?:RoomAuth){
     WHERE a.room_id=? AND EXISTS(SELECT 1 FROM artifact_publication_decisions p WHERE p.artifact_id=a.id AND p.decision='publish'
       AND p.decision_version=(SELECT MAX(latest.decision_version) FROM artifact_publication_decisions latest WHERE latest.artifact_id=a.id))
     ORDER BY a.created_at`).all(room.id) as Row[];
-  return {artifacts:rows.map(artifactView),scope:"public" as const};
+  return {artifacts:rows.map((artifact)=>{
+    const view=artifactView(artifact);
+    return {...view,reviews:view.reviews.map((review)=>({
+      id:review.id,reviewerName:review.reviewerName,artifactVersion:review.artifactVersion,decision:review.decision,
+      independent:review.independent,source:review.source,eventSequence:review.eventSequence,createdAt:review.createdAt,
+    }))};
+  }),scope:"public" as const};
 }
 
 export function validateFileName(fileName: string) {

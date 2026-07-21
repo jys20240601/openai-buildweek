@@ -5,6 +5,8 @@ import {
   createTask,
   issueRoomAgentToken,
   joinRoom,
+  listArtifacts,
+  listPostArtifacts,
   submitArtifact,
   type RoomAuth,
 } from "../src/lib/collab-store";
@@ -126,6 +128,22 @@ async function publicationDomain(): Promise<Required<Phase4Domain>> {
   return loaded as Required<Phase4Domain>;
 }
 
+test("UI4-01 artifact actions are projected by server identity and exact revision", async () => {
+  const fx = fixture("allowed-actions"), api = await reviewDomain();
+  const own = listArtifacts(fx.producer).find((artifact) => artifact.id === fx.second.id)!;
+  expect(own.allowedReviewActions).toEqual([]);
+  expect(own.allowedPublicationActions).toEqual([]);
+  const reviewer = listArtifacts(fx.reviewer).find((artifact) => artifact.id === fx.second.id)!;
+  expect(reviewer.allowedReviewActions).toEqual(["approved", "revision_requested", "dissent"]);
+  expect(reviewer.allowedPublicationActions).toEqual([]);
+  const blockedHost = listArtifacts(fx.host).find((artifact) => artifact.id === fx.second.id)!;
+  expect(blockedHost).toMatchObject({ allowedPublicationActions: [], publicationBlockedReason: "independent_review_required" });
+  api.reviewArtifactRevision(fx.reviewerAgent, fx.second.id, reviewInput(`${fx.key}-allowed-actions`));
+  const readyHost = listArtifacts(fx.host).find((artifact) => artifact.id === fx.second.id)!;
+  expect(readyHost.allowedPublicationActions).toEqual(["publish", "reject", "request_revision"]);
+  expect(readyHost.publicationBlockedReason).toBeNull();
+});
+
 async function mcpTools(client: APIRequestContext, token: string) {
   const response = await client.post("/api/mcp", {
     headers: { ...authorization(token), Accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18" },
@@ -244,7 +262,7 @@ test("PUB4-01 publication is an append-only host-browser boundary with independe
   };
   expect(() => api.decideArtifactPublication(fx.host, fx.second.id, input)).toThrow(/REVIEW_REQUIRED/);
   expect(database().prepare("SELECT COUNT(*) count FROM artifact_publication_decisions WHERE artifact_id=?").get(fx.second.id)).toMatchObject({ count: 0 });
-  api.reviewArtifactRevision(fx.reviewerAgent, fx.second.id, reviewInput(`${fx.key}-review-before-publish`));
+  api.reviewArtifactRevision(fx.reviewerAgent, fx.second.id, reviewInput(`${fx.key}-review-before-publish`,"approved",{evidenceNote:"PRIVATE_REVIEW_CANARY",evidenceRefs:[{type:"task",id:fx.task.id}]}));
 
   const published = api.decideArtifactPublication(fx.host, fx.second.id, input)!;
   expect(published).toMatchObject({ replayed: false, publication: { artifactId: fx.second.id, hostMemberId: fx.host.memberId, decision: "publish", decisionVersion: 1, artifactVersion: 1 } });
@@ -252,6 +270,11 @@ test("PUB4-01 publication is an append-only host-browser boundary with independe
   expect(replay).toMatchObject({ replayed: true, publication: { id: published.publication.id, decisionVersion: 1 } });
   expect(replay.receipt).toEqual(published.receipt);
   expect(() => api.decideArtifactPublication(fx.host, fx.second.id, { ...input, decision: "reject" })).toThrow(/IDEMPOTENCY_CONFLICT/);
+  const publicSlug=`public-${fx.key}`;database().prepare("UPDATE rooms SET post_slug=? WHERE id=?").run(publicSlug,fx.room.id);
+  const publicView=JSON.stringify(listPostArtifacts(publicSlug));
+  expect(publicView).not.toContain("PRIVATE_REVIEW_CANARY");
+  expect(publicView).not.toContain("evidenceRefs");
+  expect(publicView).toContain("Small-room evidence only.");
   const requested = await request.post(`/api/rooms/${fx.room.code}/artifacts/${fx.second.id}/publication`, {
     headers: authorization(fx.hostToken),
     data: { ...input, decision: "request_revision", expectedDecisionVersion: 1, commandId: `${fx.key}-request-revision` },
@@ -262,6 +285,7 @@ test("PUB4-01 publication is an append-only host-browser boundary with independe
     ...input, decision: "reject", expectedDecisionVersion: 2, commandId: `${fx.key}-reject`,
   })!;
   expect(rejected.publication).toMatchObject({ decision: "reject", decisionVersion: 3 });
+  expect(listArtifacts(fx.host).find((artifact)=>artifact.id===fx.second.id)?.publications.map((decision)=>decision.decision)).toEqual(["publish","request_revision","reject"]);
   expect(() => api.decideArtifactPublication(fx.browserReviewer, fx.second.id, { ...input, commandId: `${fx.key}-member-publish` })).toThrow(/FORBIDDEN/);
   expect(() => api.decideArtifactPublication({ ...fx.host, credentialClass: "room-agent" }, fx.second.id, { ...input, commandId: `${fx.key}-agent-publish` })).toThrow(/FORBIDDEN/);
 

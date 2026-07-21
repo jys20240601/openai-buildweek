@@ -8,6 +8,7 @@ test("실제 참여 두더지를 키보드와 마우스로 움직인다", async 
   const slug=String((await created.json()).post.slug);
   await page.goto(`/posts/${slug}`);
   await page.getByRole("button",{name:"협업 참여"}).click();
+  await page.getByRole("button",{name:"연결하지 않고 돌아가기"}).click();
   const office = page.locator(".pixel-office");
   const x = () => office.evaluate((element) => Number(element.getAttribute("data-player-x")));
 
@@ -38,13 +39,23 @@ test("데스크톱 전체화면에서 게임과 협업 패널이 한 화면에 �
   const slug=String((await created.json()).post.slug);
   await page.goto(`/posts/${slug}`);
   await page.getByRole("button",{name:"협업 참여"}).click();
+  await page.getByRole("button",{name:"연결하지 않고 돌아가기"}).click();
   await page.locator(".mission-hud button").click();
   await expect.poll(()=>page.evaluate(()=>document.fullscreenElement?.id)).toBe("mission-office");
   const layout=await page.evaluate(()=>{
     const mission=document.querySelector<HTMLElement>("#mission-office")!,game=document.querySelector<HTMLElement>(".pixel-office")!,room=document.querySelector<HTMLElement>(".live-room")!;
-    return {overflow:mission.scrollHeight-mission.clientHeight,game:game.getBoundingClientRect().toJSON(),room:room.getBoundingClientRect().toJSON()};
+    return {
+      missionOverflow:getComputedStyle(mission).overflow,
+      roomOverflow:getComputedStyle(room).overflow,
+      roomScrollable:room.scrollHeight>room.clientHeight,
+      game:game.getBoundingClientRect().toJSON(),
+      room:room.getBoundingClientRect().toJSON(),
+    };
   });
-  expect(layout.overflow).toBeLessThanOrEqual(1);
+  expect(layout.missionOverflow).toBe("hidden");
+  expect(layout.roomOverflow).toBe("auto");
+  expect(layout.roomScrollable).toBe(true);
   expect(layout.game.right).toBeLessThan(layout.room.left);
   expect(layout.game.bottom).toBeLessThanOrEqual(1080);
+  expect(layout.room.bottom).toBeLessThanOrEqual(1080);
 });

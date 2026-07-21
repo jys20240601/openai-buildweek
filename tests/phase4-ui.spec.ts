@@ -50,7 +50,7 @@ async function routeProtectedRoom(page: Page, fixture: Fixture, artifactMemberId
       allowedReviewActions: artifactMemberId === fixture.memberId ? [] : ["approved", "revision_requested", "dissent"],
       allowedPublicationActions: ["publish", "reject", "request_revision"], publicationBlockedReason: null,
     }],
-    latestMovementIntent: { id: "movement-1", messageId: "message-1", sourceMemberId: fixture.memberId, targetMemberId: producer.id, destination: { x: 812, y: 330 } },
+    latestMovementIntent: { id: "movement-1", messageId: "message-1", sourceMemberId: fixture.memberId, targetMemberId: producer.id, destination: { x: 0.634, y: 0.458 } },
     latestSequence: 9,
     joinRequests: [],
   };
@@ -81,8 +81,10 @@ test("revision, independent review, and human publication render as separate exa
   await expect(panel.getByTestId("artifact-revision-region")).toContainText("aaaaaaaaaaaa");
   await expect(panel.getByTestId("artifact-review-region")).toContainText("Independent Reviewer");
   await expect(panel.getByTestId("artifact-publication-region")).toBeVisible();
-  await expect(panel.getByRole("button", { name: "게시" })).toBeVisible();
-  await panel.getByRole("button", { name: "게시" }).click();
+  await panel.getByLabel("게시 결정 근거").fill("사람 호스트가 정확한 리비전을 확인함");
+  await panel.getByLabel("한계와 주의사항").fill("소규모 방에서 검증됨");
+  await expect(panel.getByRole("button", { name: "공개", exact: true })).toBeVisible();
+  await panel.getByRole("button", { name: "공개", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "정확한 리비전 게시 확인" })).toContainText("proof-v2.md");
   await expect(page.getByRole("dialog", { name: "정확한 리비전 게시 확인" })).toContainText("aaaaaaaaaaaa");
 });
@@ -91,7 +93,7 @@ test("a producer never receives an independent-review action for their own artif
   const fixture = await hostRoom(page, "producer");
   await routeProtectedRoom(page, fixture, fixture.memberId);
   await page.goto(`/posts/${fixture.slug}`);
-  await expect(page.getByTestId("artifact-review-region").getByText("내 작업물은 독립 검토할 수 없어요.")).toBeVisible();
+  await expect(page.getByTestId("artifact-review-region").getByText("자신이 만든 리비전은 독립 검토할 수 없어요.")).toBeVisible();
   await expect(page.getByTestId("artifact-review-region").getByRole("button", { name: "독립 검토 승인" })).toHaveCount(0);
 });
 
@@ -114,7 +116,10 @@ test("movement is server-directed, chrome is paired, and responsive controls sta
   await page.addInitScript(() => localStorage.setItem("wedig:locale", "en"));
   await page.goto(`/posts/${fixture.slug}`);
   await expect(page.getByTestId("artifact-workbench")).toContainText("Artifact revisions");
-  await expect(page.getByTestId("causal-timeline")).toContainText("Causal timeline");
+  await expect(page.getByTestId("causal-timeline")).toContainText("Collaboration timeline");
+  const game=page.getByTestId("pixel-office-game");
+  await expect.poll(async()=>Math.abs(Number(await game.getAttribute("data-player-x"))-0.634),{timeout:8_000}).toBeLessThan(0.04);
+  await expect.poll(async()=>Math.abs(Number(await game.getAttribute("data-player-y"))-0.458),{timeout:8_000}).toBeLessThan(0.04);
   for (const button of await page.getByTestId("artifact-workbench").getByRole("button").all()) {
     const box = await button.boundingBox();
     expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);

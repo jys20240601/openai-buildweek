@@ -3,6 +3,8 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clientId } from "@/lib/client-id";
 import { AuditPanel } from "@/components/audit-panel";
+import { ArtifactWorkbench, type ArtifactWorkbenchArtifact } from "@/components/artifact-workbench";
+import { CausalTimeline } from "@/components/causal-timeline";
 import { CredentialPanel } from "@/components/credential-panel";
 import { useLocale } from "@/components/locale-provider";
 import type { MessageKey } from "@/lib/i18n";
@@ -10,7 +12,7 @@ import type { CollaborationProjection } from "@/lib/collab-projection";
 
 export type AgentState = "idle" | "working" | "researching" | "meeting" | "error" | "done";
 export type PresencePosition = { x: number; y: number };
-export type CharacterCall = { id: string; sourceId: string; targetId: string };
+export type CharacterCall = { id: string; sourceId: string; targetId: string; destination: PresencePosition };
 export type CharacterSpeech = { id: string; memberId: string; body: string };
 export type LiveMember = { id: string; displayName: string; role?: string; agentLabel: string; online: boolean; state: AgentState; detail?: string; position?: PresencePosition | null };
 export type LiveRoomView = { connected: boolean; members: LiveMember[]; projection?: CollaborationProjection; meId?: string; code?: string; title?: string; isHost?: boolean; call?: CharacterCall; speech?: CharacterSpeech };
@@ -36,9 +38,8 @@ type Task = {
   terminalReason: string | null;
   allowedActions: TaskState[];
 };
-type Artifact = { id: string; memberId?: string; authorName?: string; taskId?: string; fileName: string; mediaType?: string; byteSize?: number; status?: string; approved?: boolean; reviewStatus?: string; reviewNote?: string; version: number };
 type JoinRequest = { id: string; displayName: string; agentLabel: string; createdAt?: string };
-type Room = { code: string; title: string; hostMemberId: string; latestSequence?:number;me?: Member; members: Member[]; messages: Message[]; tasks: Task[]; artifacts: Artifact[]; joinRequests?: JoinRequest[]; projection?: CollaborationProjection };
+type Room = { code: string; title: string; hostMemberId: string; latestSequence?:number;me?: Member; members: Member[]; messages: Message[]; tasks: Task[]; artifacts: ArtifactWorkbenchArtifact[]; joinRequests?: JoinRequest[]; projection?: CollaborationProjection; latestMovementIntent?: { id: string; messageId: string; sourceMemberId: string; targetMemberId: string; destination: PresencePosition } | null };
 export type RunState = "queued" | "claimed" | "running" | "blocked" | "reviewing" | "done" | "cancelled" | "failed" | "expired" | "offline";
 type RunAction = "cancel" | "retry" | "revoke";
 type AgentRun = {
@@ -87,7 +88,6 @@ type RoleContract = {
   ratifiedRoles?: Array<{ ownerMemberId: string; role: string }>;
 };
 
-const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const AI_MODELS = ["Codex","Claude","ChatGPT","Gemini","Cursor"];
 const PARTICIPANT_MOLES = ["orange-lamp", "bandana", "green-scarf", "headphones"];
 
@@ -97,7 +97,6 @@ function moleAvatar(member: Member) {
   const variant = member.role === "host" ? "yellow-helmet" : PARTICIPANT_MOLES[Math.abs(value) % PARTICIPANT_MOLES.length];
   return `/assets/agents/wedig-office-moles-v1/${variant}.png`;
 }
-
 class ApiError extends Error {
   status: number;
   errorCode: string;
@@ -196,22 +195,6 @@ const GATE_LABEL: Record<string, string> = {
   host_publication: "호스트 게시 승인",
 };
 
-function fileAsBase64(file: File) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("파일을 읽지 못했습니다."));
-    reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
-    reader.readAsDataURL(file);
-  });
-}
-
-function acceptedMediaType(file: File) {
-  const allowed = new Set(["text/plain", "text/markdown", "application/json", "text/x-diff", "image/png", "image/jpeg", "image/webp"]);
-  if (allowed.has(file.type)) return file.type;
-  const extension = file.name.split(".").pop()?.toLowerCase();
-  return ({ txt: "text/plain", md: "text/markdown", json: "application/json", diff: "text/x-diff", patch: "text/x-diff", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" } as Record<string, string>)[extension ?? ""];
-}
-
 export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }: { postSlug: string; postTitle: string; onRoomChange: (room: LiveRoomView) => void; presencePosition?: PresencePosition }) {
   const { t, locale }=useLocale();
   const [session, setSession] = useState<Session | null>(null);
@@ -229,9 +212,6 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const [removeTarget, setRemoveTarget] = useState<Member | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState("");
-  const [artifactFile, setArtifactFile] = useState<File | null>(null);
-  const [artifactText, setArtifactText] = useState("");
-  const [artifactReviewNotes, setArtifactReviewNotes] = useState<Record<string, string>>({});
   const [taskReasons, setTaskReasons] = useState<Record<string, string>>({});
   const [selectedModels,setSelectedModels] = useState(["Codex"]);
   const [runs,setRuns] = useState<AgentRun[] | null>(null);
@@ -271,7 +251,6 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const presenceTimer = useRef<number | undefined>(undefined);
   const lastPresenceSent = useRef(0);
   const mentionOperation = useRef<{signature:string;commandId:string}|null>(null);
-  const artifactOperation = useRef<{signature:string;idempotencyKey:string;fileName:string}|null>(null);
   const appliedCursor=useRef(0);
   const storageKey = `opencollab:live-room:${postSlug}`;
   const consentStorageKey = session?.code ? `wedig:workspace-consent:${session.code}` : "";
@@ -326,13 +305,10 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
       detail: member.agentDetail, position: member.position,
     }));
     const me = next.me ?? (next.members ?? []).find((member) => member.displayName === session?.name);
-    let call: CharacterCall | undefined;
-    for (let index = (next.messages ?? []).length - 1; index >= 0 && !call; index--) {
-      const message = next.messages[index];
-      if (!message.memberId) continue;
-      const target = [...members].filter((member) => member.id !== message.memberId).sort((a, b) => b.displayName.length - a.displayName.length).find((member) => message.body.includes(`@${member.displayName}`));
-      if (target) call = { id: message.id, sourceId: message.memberId, targetId: target.id };
-    }
+    const movement=next.latestMovementIntent;
+    const call:CharacterCall|undefined=movement?{
+      id:movement.id,sourceId:movement.sourceMemberId,targetId:movement.targetMemberId,destination:movement.destination,
+    }:undefined;
     const latestMessage = next.messages?.at(-1);
     const speech = latestMessage?.memberId ? { id: latestMessage.id, memberId: latestMessage.memberId, body: latestMessage.body } : undefined;
     onRoomChange({ connected: true, members, projection: next.projection, meId: me?.id, code: next.code, title: next.title, isHost: me?.role === "host" || me?.id === next.hostMemberId, call, speech });
@@ -718,34 +694,6 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     finally{setPendingAction("");}
   }
 
-  async function submitArtifact(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    if (!artifactFile && !artifactText.trim()) { setError("텍스트 또는 파일 작업물을 입력하세요."); return; }
-    if (artifactFile && artifactFile.size > MAX_FILE_BYTES) { setError("파일은 최대 5MiB까지 올릴 수 있습니다."); return; }
-    const fileMediaType = artifactFile ? acceptedMediaType(artifactFile) : undefined;
-    if (artifactFile && !fileMediaType) { setError("txt, md, json, diff, patch, png, jpg, webp 파일만 올릴 수 있습니다."); return; }
-    const data = new FormData(form);
-    setBusy(true); setError("");setNotice("");
-    try {
-      const file = artifactFile;
-      const taskId = String(data.get("taskId") || "") || undefined;
-      const mediaType = file ? fileMediaType! : "text/plain";
-      const encoding = file ? "base64" : "utf8";
-      const content = file ? await fileAsBase64(file) : artifactText.trim();
-      const signature = JSON.stringify({ taskId, sourceFileName: file?.name, mediaType, encoding, content });
-      if (artifactOperation.current?.signature !== signature) {
-        const idempotencyKey = clientId();
-        artifactOperation.current = { signature, idempotencyKey, fileName: file?.name ?? `submission-${idempotencyKey}.txt` };
-      }
-      const operation = artifactOperation.current;
-      const body = { taskId, fileName: operation.fileName, mediaType, encoding, content, idempotencyKey: operation.idempotencyKey };
-      await json(await request(`/api/rooms/${room!.code}/artifacts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
-      artifactOperation.current = null; form.reset(); setArtifactFile(null); setArtifactText(""); await sync(true);
-    } catch (cause) { await sync(true); setError(errorText(cause)); }
-    finally { setBusy(false); }
-  }
-
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -774,32 +722,6 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
       form.reset(); await sync();
     } catch (cause) { await sync();if(targets.length)setNotice(`명령 결과를 확인하지 못했습니다. 같은 내용을 다시 보내도 중복 배정되지 않습니다. (${errorText(cause)})`);else setError(errorText(cause)); }
     finally { setBusy(false); }
-  }
-
-  async function download(artifact: Artifact) {
-    setError("");
-    try {
-      const response = await request(`/api/rooms/${room!.code}/artifacts/${artifact.id}/download`);
-      if (!response.ok) throw new Error(`다운로드 실패 (${response.status})`);
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement("a"); link.href = url; link.download = artifact.fileName; link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 0);
-    } catch (cause) { setError(errorText(cause)); }
-  }
-
-  async function reviewRoomArtifact(artifact: Artifact, decision: "approved" | "rejected") {
-    if (!room) return;
-    const action = `artifact:${artifact.id}:${decision}`;
-    setPendingAction(action); setError("");
-    try {
-      await json(await request(`/api/rooms/${room.code}/artifacts/${artifact.id}/review`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decision, note: artifactReviewNotes[artifact.id]?.trim() || undefined, expectedVersion: artifact.version, commandId: clientId() }),
-      }));
-      await sync();
-    } catch (cause) { setError(errorText(cause)); }
-    finally { setPendingAction(""); }
   }
 
   async function copy(label: string, value: string) {
@@ -1017,18 +939,8 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
         <article className="live-card"><h3>📋 작업 퀘스트 <span>{room.tasks?.length??0}</span></h3>{isHost&&<form className="live-task-form" onSubmit={createRoomTask}><label>작업 담당자<select name="ownerMemberId" aria-label="작업 담당자" required defaultValue=""><option value="" disabled>승인된 참여자 선택</option>{members.map((member)=><option value={member.id} key={member.id}>{member.displayName}</option>)}</select></label><label>작업 제목<input name="title" aria-label="작업 제목" required maxLength={160}/></label><label>완료 기준<textarea name="acceptanceCriteria" aria-label="완료 기준" required maxLength={4000}/></label><button disabled={mutationsDisabled||pendingAction==="task:create"}>{pendingAction==="task:create"?"처리 중…":"작업 만들기"}</button></form>}<ul className="live-tasks">{(room.tasks ?? []).map((task) => <li key={task.id} data-testid="task-card"><div><b>{task.title}</b><span>담당자: {memberNames[task.ownerMemberId]||"없음"}{ratifiedRoles.get(task.ownerMemberId)?` · ${ratifiedRoles.get(task.ownerMemberId)}`:""}</span><span>{task.acceptanceCriteria}</span><span>{task.dependencyIds.length?`의존 작업 ${task.dependencyIds.map((id)=>room.tasks.find((item)=>item.id===id)?.title||id).join(", ")}`:"의존 작업 없음"}</span><span>{task.status} · 버전 {task.version}</span>{task.terminalReason&&<span>종료 사유: {task.terminalReason}</span>}{task.allowedActions.some((action)=>action==="cancelled"||action==="rejected"||task.status==="submitted"&&action==="in_progress")&&<label>전환 사유<input aria-label={`${task.title} 전환 사유`} maxLength={2000} value={taskReasons[task.id]??""} onChange={(event)=>setTaskReasons((current)=>({...current,[task.id]:event.target.value}))}/></label>}</div><div className="task-actions">{task.allowedActions.map((action)=><button key={action} disabled={mutationsDisabled||pendingAction===`task:${task.id}:${action}`} onClick={()=>void transitionRoomTask(task,action)}>{task.status==="submitted"&&action==="in_progress"?"수정 요청":TASK_ACTION_LABEL[action]}</button>)}</div></li>)}</ul>{!(room.tasks ?? []).length && <div className="live-empty"><strong>아직 배정된 작업이 없어요</strong><p>호스트가 작업을 만들면 이곳에 바로 나타납니다.</p></div>}</article>
       </aside>
     </div>
-    <article className="live-card live-artifact-panel" data-testid="artifact-panel">
-      <h3>📦 작업물 <span>{room.artifacts?.length ?? 0}</span></h3>
-      <form className="live-artifact-form" onSubmit={submitArtifact}>
-        <label>연결 작업<select name="taskId" aria-label="연결 작업" defaultValue=""><option value="">작업 없음</option>{(room.tasks ?? []).map((task)=><option value={task.id} key={task.id}>{task.title}</option>)}</select></label>
-        <label>텍스트 작업물<textarea aria-label="텍스트 작업물" value={artifactText} onChange={(event)=>setArtifactText(event.target.value)} placeholder="파일 대신 텍스트를 제출할 수 있어요."/></label>
-        <label>파일 작업물<input aria-label="파일 작업물" type="file" accept=".txt,.md,.json,.diff,.patch,.png,.jpg,.jpeg,.webp" onChange={(event)=>setArtifactFile(event.target.files?.[0] ?? null)}/></label>
-        <button disabled={busy||mutationsDisabled}>{busy ? "제출 중…" : "작업물 제출"}</button>
-        <small>텍스트 또는 5MiB 이하 파일 하나를 제출하세요. 공개 결과에는 사람 호스트가 승인한 작업물만 표시됩니다.</small>
-      </form>
-      <ul className="live-artifacts">{(room.artifacts ?? []).map((artifact)=><li key={artifact.id} data-testid="artifact-row"><div><b>{artifact.fileName}</b><small>{artifact.authorName ?? memberNames[artifact.memberId ?? ""] ?? "참여자"} · {artifact.status ?? artifact.reviewStatus ?? "pending"}</small>{artifact.reviewNote&&<p>{artifact.reviewNote}</p>}{isHost&&["pending","pending_review"].includes(artifact.status ?? artifact.reviewStatus ?? "pending")&&<label>사람 검토 메모<input aria-label={`${artifact.fileName} 검토 메모`} maxLength={1000} value={artifactReviewNotes[artifact.id] ?? ""} onChange={(event)=>setArtifactReviewNotes((current)=>({...current,[artifact.id]:event.target.value}))}/></label>}</div><button onClick={()=>void download(artifact)}>다운로드</button>{isHost&&["pending","pending_review"].includes(artifact.status ?? artifact.reviewStatus ?? "pending")&&<><button className="approve" disabled={mutationsDisabled||pendingAction===`artifact:${artifact.id}:approved`} onClick={()=>void reviewRoomArtifact(artifact,"approved")}>사람 승인</button><button disabled={mutationsDisabled||pendingAction===`artifact:${artifact.id}:rejected`} onClick={()=>void reviewRoomArtifact(artifact,"rejected")}>수정 요청</button></>}</li>)}</ul>
-      {!(room.artifacts ?? []).length&&<div className="live-empty"><strong>아직 작업물이 없어요</strong><p>완료 근거를 제출하면 이곳에서 사람이 검토합니다.</p></div>}
-    </article>
+    <ArtifactWorkbench code={room.code} artifacts={room.artifacts ?? []} tasks={room.tasks ?? []} meId={me?.id ?? ""} disabled={mutationsDisabled} request={request} onRefresh={sync}/>
+    <CausalTimeline code={room.code} latestSequence={room.latestSequence ?? 0} request={request} onRepair={sync}/>
     {removeTarget&&<div className="live-confirm" role="dialog" aria-modal="true" aria-label="참여자 내보내기 확인"><h3>참여자 내보내기 확인</h3><p><b>{removeTarget.displayName}</b>님의 작업실 권한과 방 연결을 종료합니다.</p><div><button onClick={()=>setRemoveTarget(null)}>취소</button><button className="destructive" disabled={mutationsDisabled||pendingAction===`member:${removeTarget.id}`} onClick={()=>void removeMember()}>참여자 내보내기 확인</button></div></div>}
     {runConfirm&&<div className="live-confirm" role="dialog" aria-modal="true" aria-label={t(RUN_ACTION_LABEL_KEY[runConfirm.action])}>
       <h3 ref={runConfirmHeading} tabIndex={-1}>{t(RUN_ACTION_LABEL_KEY[runConfirm.action])}</h3>
@@ -1052,5 +964,3 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     <div className="live-connector-controls">{(!consent?.granted||!workspaceCapability)&&<button ref={consentTrigger} className="button consent-review" onClick={()=>{setConsentChecked(false);setConsentOpen(true);}}>{t("consentReview")}</button>}<button className="button ai-quick-connect" disabled={busy||mutationsDisabled||!consent?.granted||!workspaceCapability} onClick={()=>void downloadConnector()}>{t(busy?"connectorPreparing":"connectorDownload")}</button></div>
   </section>;
 }
-
-console.assert(MAX_FILE_BYTES === 5_242_880, "live room upload limit mismatch");

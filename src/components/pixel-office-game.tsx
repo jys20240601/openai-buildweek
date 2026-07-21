@@ -237,9 +237,11 @@ export function PixelOfficeGame({ members, controlledId, call, speech, onMove }:
           if (!source || !target) return;
           if (call.id === this.lastCallId) return;
           this.lastCallId = call.id;
-          const point=calledTargetDestination(source.container,target.container,call.id);
-          const destination = new Phaser.Math.Vector2(point.x,point.y);
-          if (call.targetId !== this.controlledId) { target.target.copy(destination); return; }
+          const destination = new Phaser.Math.Vector2(
+            Phaser.Math.Clamp(call.destination.x*WIDTH,42,WIDTH-42),
+            Phaser.Math.Clamp(call.destination.y*HEIGHT,160,HEIGHT-38),
+          );
+          if (call.sourceId !== this.controlledId) { source.target.copy(destination); return; }
           this.target = destination;
           this.targetSource = "call";
           this.scheduleRoam(7_000, 10_000);
