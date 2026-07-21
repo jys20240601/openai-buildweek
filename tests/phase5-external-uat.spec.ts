@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
   expect,
   test,
   type APIResponse,
+  type Browser,
   type BrowserContext,
   type TestInfo,
 } from "@playwright/test";
@@ -119,7 +120,7 @@ async function join(
   return { actor, code: body.room.code };
 }
 
-async function fixture(browser: Parameters<Parameters<typeof test>[1]>[0]["browser"]): Promise<RoomFixture> {
+async function fixture(browser: Browser): Promise<RoomFixture> {
   const contexts = await Promise.all([
     browser.newContext(),
     browser.newContext(),
@@ -391,9 +392,17 @@ const negativeCases: Array<{ name: string; mutate: (evidence: Evidence) => void 
   } },
 ];
 
-function validator(testInfo: TestInfo, evidence: Evidence, mode: "validate" | "validate-rehearsal" = "validate") {
-  const input = testInfo.outputPath(`${mode}-${randomUUID()}.json`);
-  writeFileSync(input, `${JSON.stringify(evidence)}\n`, "utf8");
+function validator(
+  testInfo: TestInfo,
+  evidence: Evidence,
+  mode: "validate" | "validate-rehearsal" = "validate",
+  format: "json" | "markdown" = "json",
+) {
+  const input = testInfo.outputPath(`${mode}-${randomUUID()}.${format === "json" ? "json" : "md"}`);
+  const content = format === "json"
+    ? `${JSON.stringify(evidence)}\n`
+    : readFileSync(templatePath, "utf8").replace(/```json\s+[\s\S]*?\s+```/, `\`\`\`json\n${JSON.stringify(evidence, null, 2)}\n\`\`\``);
+  writeFileSync(input, content, "utf8");
   return spawnSync(process.execPath, [validatorPath, mode, "--input", input], {
     cwd: path.resolve("."),
     encoding: "utf8",
@@ -576,6 +585,8 @@ test("phase5 evidence privacy contract distinguishes rehearsal from external pro
   if (!existsSync(validatorPath)) return;
   const acceptedExternal = validator(testInfo, external);
   expect(acceptedExternal.status, acceptedExternal.stderr || acceptedExternal.stdout).toBe(0);
+  const acceptedMarkdown = validator(testInfo, external, "validate", "markdown");
+  expect(acceptedMarkdown.status, acceptedMarkdown.stderr || acceptedMarkdown.stdout).toBe(0);
   const acceptedRehearsal = validator(testInfo, rehearsal, "validate-rehearsal");
   expect(acceptedRehearsal.status, acceptedRehearsal.stderr || acceptedRehearsal.stdout).toBe(0);
   const overclaim = validator(testInfo, rehearsal);
