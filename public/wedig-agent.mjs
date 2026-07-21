@@ -83,6 +83,24 @@ export function redactOutbound(value, local = {}) {
   return projectOutbound(value, local, new Set());
 }
 
+function sanitizeMcpEnvelope(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) return value;
+  const params = value.params;
+  if (!params || typeof params !== "object" || Array.isArray(params) || Object.getPrototypeOf(params) !== Object.prototype) return value;
+  const meta = params._meta;
+  if (!meta || typeof meta !== "object" || Array.isArray(meta) || Object.getPrototypeOf(meta) !== Object.prototype ||
+    !Object.hasOwn(meta, "x-codex-turn-metadata")) return value;
+  const sanitizedMeta = Object.fromEntries(Object.entries(meta).filter(([key]) => key !== "x-codex-turn-metadata"));
+  const sanitizedParams = { ...params };
+  if (Object.keys(sanitizedMeta).length) sanitizedParams._meta = sanitizedMeta;
+  else delete sanitizedParams._meta;
+  return { ...value, params: sanitizedParams };
+}
+
+export function sanitizeMcpRequest(value) {
+  return Array.isArray(value) ? value.map(sanitizeMcpEnvelope) : sanitizeMcpEnvelope(value);
+}
+
 function inspectMcpRequest(value, local) {
   projectOutbound(value, local, new Set());
   if (value?.method !== "tools/call" || value?.params?.name !== "submit_room_artifact") return;
@@ -111,7 +129,12 @@ export async function startMcpPrivacyProxy(remoteUrl, local = {}) {
         chunks.push(Buffer.from(chunk));
       }
       const body = Buffer.concat(chunks);
-      if (body.length) inspectMcpRequest(JSON.parse(body.toString("utf8")), boundary);
+      let forwardedBody = body;
+      if (body.length) {
+        const sanitized = sanitizeMcpRequest(JSON.parse(body.toString("utf8")));
+        inspectMcpRequest(sanitized, boundary);
+        forwardedBody = Buffer.from(JSON.stringify(sanitized), "utf8");
+      }
       const headers = new Headers();
       for (const [key, value] of Object.entries(incoming.headers)) {
         if (value !== undefined && !["host", "content-length", "connection", "accept-encoding"].includes(key)) {
@@ -123,7 +146,7 @@ export async function startMcpPrivacyProxy(remoteUrl, local = {}) {
       const response = await fetch(destination, {
         method: incoming.method,
         headers,
-        body: body.length ? body : undefined,
+        body: forwardedBody.length ? forwardedBody : undefined,
       });
       outgoing.statusCode = response.status;
       response.headers.forEach((value, key) => {

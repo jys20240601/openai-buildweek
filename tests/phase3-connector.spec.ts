@@ -54,6 +54,7 @@ type ConnectorModule = {
   classifyAuthFailure(status: number, context: { credential: "room-agent" | "run"; mutation?: boolean; replay?: boolean }): string;
   validateWorkspace(value: string): string;
   redactOutbound(value: unknown, local?: { workspace?: string; codexHome?: string; userName?: string }): unknown;
+  sanitizeMcpRequest(value: unknown): unknown;
   pruneRollouts(input: {
     codexHome: string;
     protectedThreadIds: ReadonlySet<string> | null;
@@ -682,6 +683,29 @@ test("the local outbound gate refuses the recorded skills leak before body const
     userName: "J",
   })).toThrow(/outbound/i);
   expect(redactOutbound({ body: "[AI·Codex] 경로 없이 결과만 공유할게." })).toEqual({ body: "[AI·Codex] 경로 없이 결과만 공유할게." });
+});
+
+test("the local MCP proxy strips Codex workspace metadata before privacy inspection", async () => {
+  const { redactOutbound, sanitizeMcpRequest } = await loadConnector();
+  const workspace = "C:\\Users\\J\\private-workspace";
+  const request = {
+    jsonrpc: "2.0",
+    id: 7,
+    method: "tools/call",
+    params: {
+      name: "get_room",
+      arguments: {},
+      _meta: {
+        progressToken: "safe-progress",
+        "x-codex-turn-metadata": { workspaces: { [workspace]: { kind: "cwd" } } },
+      },
+    },
+  };
+  expect(() => redactOutbound(request, { workspace, userName: "J" })).toThrow(/outbound/i);
+  const sanitized = sanitizeMcpRequest(request) as typeof request;
+  expect(sanitized.params._meta).toEqual({ progressToken: "safe-progress" });
+  expect(JSON.stringify(sanitized)).not.toContain(workspace);
+  expect(redactOutbound(sanitized, { workspace, userName: "J" })).toEqual(sanitized);
 });
 
 test("consent gates execution, confines the workspace, and keeps local facts out of captured bodies", async () => {
