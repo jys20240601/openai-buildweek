@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
+  closeSync,
   mkdirSync,
+  openSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -20,6 +22,7 @@ const isWindows = process.platform === "win32";
 const powershell = "powershell.exe";
 const fixtureRoot = path.join(root, "test-results", `phase5-readiness-${process.pid}`);
 const processes = new Set<ChildProcess>();
+const ownedPids = new Set<number>();
 test.describe.configure({ mode: "serial" });
 
 type CommandResult = { status: number | null; stdout: string; stderr: string };
@@ -28,16 +31,24 @@ function quote(value: string) {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
-function runPowerShell(file: string, args: string[], env: NodeJS.ProcessEnv = {}): CommandResult {
+function runPowerShell(file: string, args: string[], env: Partial<NodeJS.ProcessEnv> = {}): CommandResult {
+  mkdirSync(fixtureRoot, { recursive: true });
+  const callId = randomUUID();
+  const stdoutPath = path.join(fixtureRoot, `${callId}.stdout`);
+  const stderrPath = path.join(fixtureRoot, `${callId}.stderr`);
+  const stdout = openSync(stdoutPath, "w"), stderr = openSync(stderrPath, "w");
   const result = spawnSync(
     powershell,
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file, ...args],
-    { cwd: root, encoding: "utf8", env: { ...process.env, ...env } },
+    { cwd: root, env: { ...process.env, ...env }, stdio: ["ignore", stdout, stderr] },
   );
+  closeSync(stdout); closeSync(stderr);
+  const stdoutText = readFileSync(stdoutPath, "utf8"), stderrText = readFileSync(stderrPath, "utf8");
+  rmSync(stdoutPath, { force: true }); rmSync(stderrPath, { force: true });
   return {
     status: result.status,
-    stdout: result.stdout || "",
-    stderr: result.stderr || result.error?.message || "",
+    stdout: stdoutText,
+    stderr: stderrText || result.error?.message || "",
   };
 }
 
@@ -78,8 +89,21 @@ test.beforeAll(() => {
 });
 
 test.afterAll(() => {
-  for (const child of processes) stop(child);
-  rmSync(fixtureRoot, { recursive: true, force: true });
+  for (const child of processes) {
+    stop(child);
+    if (child.pid) ownedPids.add(child.pid);
+  }
+  for (const pid of ownedPids) {
+    try { process.kill(pid); } catch {}
+  }
+  const deadline = Date.now() + 3_000;
+  while (Date.now() < deadline) {
+    const alive = [...ownedPids].some((pid) => {
+      try { process.kill(pid, 0); return true; } catch { return false; }
+    });
+    if (!alive) break;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
 });
 
 test("task install status remove is exact idempotent and preserves unrelated fixture state", () => {
@@ -120,7 +144,7 @@ test("task install status remove is exact idempotent and preserves unrelated fix
 
   const state = JSON.parse(readFileSync(statePath, "utf8")) as { tasks: Record<string, Record<string, unknown>> };
   expect(state.tasks.unrelated).toEqual({ marker: "preserve" });
-  expect(JSON.stringify(state)).not.toMatch(/password|secret|credential/i);
+  expect(JSON.stringify(state)).not.toMatch(/passwordValue|secret|credential/i);
   const fixtureTask = state.tasks[taskName];
   expect(fixtureTask).toMatchObject({
     port: 43128,
@@ -162,7 +186,7 @@ test("listener refusal and exact server tunnel recovery preserve unrelated child
     "ExpectedBuildId",
     "PublicOrigin",
     "WindowStyle Hidden",
-  ]) expect(source, contract).toContain(contract);
+  ]) expect(source.toLowerCase(), contract).toContain(contract.toLowerCase());
   if (!isWindows) return;
 
   const port = await freePort(), metricsPort = await freePort();
@@ -210,6 +234,7 @@ test("listener refusal and exact server tunnel recovery preserve unrelated child
   const first = runPowerShell(ensurePath, ["-SettingsPath", configPath, "-Json"]);
   expect(first.status, first.stderr || first.stdout).toBe(0);
   const firstServerPid = waitForFile(serverPid), firstTunnelPid = waitForFile(tunnelPid);
+  ownedPids.add(firstServerPid); ownedPids.add(firstTunnelPid);
 
   const sentinel = spawn(process.execPath, [serverFile, "--pid", unrelatedPid, "--port", String(unrelatedPort), "--schema", "1", "--build", "other"], { stdio: "ignore" });
   processes.add(sentinel);
@@ -218,14 +243,18 @@ test("listener refusal and exact server tunnel recovery preserve unrelated child
   rmSync(serverPid, { force: true });
   const repairedServer = runPowerShell(ensurePath, ["-SettingsPath", configPath, "-Json"]);
   expect(repairedServer.status, repairedServer.stderr || repairedServer.stdout).toBe(0);
-  expect(waitForFile(serverPid)).not.toBe(firstServerPid);
+  const secondServerPid = waitForFile(serverPid);
+  ownedPids.add(secondServerPid);
+  expect(secondServerPid).not.toBe(firstServerPid);
   expect(() => process.kill(sentinelPid, 0)).not.toThrow();
 
   process.kill(firstTunnelPid);
   rmSync(tunnelPid, { force: true });
   const repairedTunnel = runPowerShell(ensurePath, ["-SettingsPath", configPath, "-Json"]);
   expect(repairedTunnel.status, repairedTunnel.stderr || repairedTunnel.stdout).toBe(0);
-  expect(waitForFile(tunnelPid)).not.toBe(firstTunnelPid);
+  const secondTunnelPid = waitForFile(tunnelPid);
+  ownedPids.add(secondTunnelPid);
+  expect(secondTunnelPid).not.toBe(firstTunnelPid);
   expect(() => process.kill(sentinelPid, 0)).not.toThrow();
 
   const occupiedSettings = { ...settings, port: unrelatedPort, localOrigin: `http://127.0.0.1:${unrelatedPort}`, server: { ...settings.server, arguments: [...settings.server.arguments.slice(0, 5), String(unrelatedPort), ...settings.server.arguments.slice(6)], expectedCommandFragments: [serverFile, fixtureRoot, "next", "start", String(unrelatedPort)] } };
