@@ -97,8 +97,8 @@ function Read-VerifiedManifest {
         [int]$value.schemaVersion -ne 1 -or -not (Test-Identifier ([string]$value.releaseId)) -or -not (Test-Identifier ([string]$value.buildId)) -or
         [string]$value.sourceCommit -notmatch '^[a-f0-9]{40}$' -or
         -not (Test-IsoUtcTimestamp ([string]$value.createdAt)) -or
-        ([bool]$value.frozen -and (-not $value.frozenAt -or -not (Test-IsoUtcTimestamp ([string]$value.frozenAt)))) -or
-        (-not [bool]$value.frozen -and $null -ne $value.frozenAt) -or
+        -not ($value.frozen -is [bool]) -or [bool]$value.frozen -ne $true -or
+        -not $value.frozenAt -or -not (Test-IsoUtcTimestamp ([string]$value.frozenAt)) -or
         -not (Test-ExactKeys $value.versions @("app", "connector", "node", "codex", "modelPolicy", "schema", "rubric")) -or
         -not (Test-ExactKeys $value.compatibility @("node", "codex", "connector")) -or
         [string]$value.compatibility.node -cne ">=22.16.0 <25.0.0" -or

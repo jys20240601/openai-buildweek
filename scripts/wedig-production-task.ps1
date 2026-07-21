@@ -44,11 +44,14 @@ function Get-ExpectedDefinition {
     taskName = $TaskName
     projectRoot = $ProjectRoot
     port = $Port
-    action = [ordered]@{
-      execute = $PowerShellPath
-      arguments = $arguments
-      workingDirectory = $ProjectRoot
-    }
+    actions = @(
+      [ordered]@{
+        type = "Execute"
+        execute = $PowerShellPath
+        arguments = $arguments
+        workingDirectory = $ProjectRoot
+      }
+    )
     principal = [ordered]@{
       userId = $PrincipalUser
       logonType = "Password"
@@ -134,7 +137,24 @@ function Write-FixtureState {
 function Get-RegisteredDefinition {
   $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
   if (-not $task) { return $null }
-  $action = @($task.Actions)[0]
+  $actions = @()
+  foreach ($action in @($task.Actions)) {
+    $class = [string]$action.CimClass.CimClassName
+    if ($class -like "*ExecAction") {
+      try {
+        $actions += [ordered]@{
+          type = "Execute"
+          execute = Resolve-LiteralPath ([string]$action.Execute)
+          arguments = [string]$action.Arguments
+          workingDirectory = Resolve-LiteralPath ([string]$action.WorkingDirectory)
+        }
+      } catch {
+        $actions += [ordered]@{ type = "Unknown"; class = $class }
+      }
+    } else {
+      $actions += [ordered]@{ type = "Unknown"; class = $class }
+    }
+  }
   $triggers = @()
   foreach ($trigger in @($task.Triggers)) {
     $class = [string]$trigger.CimClass.CimClassName
@@ -142,27 +162,25 @@ function Get-RegisteredDefinition {
       $triggers += [ordered]@{ type = "Startup" }
     } elseif ($class -like "*LogonTrigger") {
       $triggers += [ordered]@{ type = "Logon"; userId = [string]$trigger.UserId }
-    } elseif ($trigger.Repetition -and [string]$trigger.Repetition.Interval -eq "PT1M") {
+    } elseif ($class -like "*TimeTrigger" -and $trigger.Repetition) {
       $triggers += [ordered]@{
         type = "Repetition"
         interval = [string]$trigger.Repetition.Interval
         duration = [string]$trigger.Repetition.Duration
       }
+    } else {
+      $triggers += [ordered]@{ type = "Unknown"; class = $class }
     }
   }
   $orderedTriggers = @()
-  foreach ($type in @("Startup", "Logon", "Repetition")) {
+  foreach ($type in @("Startup", "Logon", "Repetition", "Unknown")) {
     $orderedTriggers += @($triggers | Where-Object { $_.type -eq $type })
   }
   return [ordered]@{
     taskName = $TaskName
-    projectRoot = Resolve-LiteralPath ([string]$action.WorkingDirectory)
+    projectRoot = $ProjectRoot
     port = $Port
-    action = [ordered]@{
-      execute = Resolve-LiteralPath ([string]$action.Execute)
-      arguments = [string]$action.Arguments
-      workingDirectory = Resolve-LiteralPath ([string]$action.WorkingDirectory)
-    }
+    actions = $actions
     principal = [ordered]@{
       userId = [string]$task.Principal.UserId
       logonType = [string]$task.Principal.LogonType
