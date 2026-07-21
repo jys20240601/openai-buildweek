@@ -819,6 +819,7 @@ function validateBaselineMultiplierEvidence(observed, evidenceRefs, context) {
     observed.baselineAttemptDenominator !== attempts.records.length || observed.numerator !== observedMedian) {
     reject("UNSUPPORTED_MULTIPLIER_LEDGER");
   }
+  return { metric, attempts };
 }
 
 function validateClaims(value, { attemptDenominator, evidenceRefs, scenario, baselineArms, claimStatus, metrics, terminal, issuedContract, issuedSha256, releaseProof, rubricSha256 }) {
@@ -1233,33 +1234,44 @@ function validateDossierReportPayload(payload, role, expectedCount, context) {
   if (!equal(dossiers.map((entry) => entry.scenarioId).sort(), expected)) reject("OUTPUT_REQUIRED_SCENARIO_SET");
 }
 
-function validateBaselineOutputPayload(payload, role) {
+function validateBaselineOutputPayload(payload, role, context) {
   const expected = {
     "baseline-software": ["BASE-SW-MANUAL", "PAIR-SOFTWARE-01"],
     "baseline-game": ["BASE-GAME-MANUAL", "PAIR-GAME-01"],
     "baseline-unreal": ["BASE-UNREAL-MANUAL", "PAIR-UNREAL-01"],
   }[role];
-  const baseline = exactKeys(payload, ["baselineArmId", "matchedPairId", "attemptLedger", "metric"], "OUTPUT_PAYLOAD_SCHEMA");
+  const baseline = exactKeys(payload, ["baselineArmId", "matchedPairId", "metricRef", "evidenceIndex"], "OUTPUT_PAYLOAD_SCHEMA");
   if (baseline.baselineArmId !== expected[0] || baseline.matchedPairId !== expected[1]) reject("OUTPUT_PAYLOAD_SCHEMA");
-  const ledgerSource = outputFileDescriptor(baseline.attemptLedger);
-  let ledger;
-  try { ledger = exactKeys(JSON.parse(ledgerSource.bytes.toString("utf8")), [
-    "schemaVersion", "baselineArmId", "matchedPairId", "registeredDenominator", "records",
-  ], "OUTPUT_PAYLOAD_REFERENCE"); } catch (cause) {
-    if (cause instanceof EvidenceValidationError) throw cause;
-    reject("OUTPUT_PAYLOAD_REFERENCE");
+  string(baseline.metricRef, "OUTPUT_PAYLOAD_SCHEMA");
+  if (!Array.isArray(baseline.evidenceIndex) || baseline.evidenceIndex.length < 4) reject("OUTPUT_PAYLOAD_SCHEMA");
+  const evidenceRefs = new Map();
+  for (const value of baseline.evidenceIndex) {
+    const item = exactKeys(value, ["ref", "kind", "path", "sha256", "byteSize"], "OUTPUT_PAYLOAD_REFERENCE");
+    string(item.ref, "OUTPUT_PAYLOAD_REFERENCE");
+    if (!["baseline-metric", "attempt-ledger", "task", "review"].includes(item.kind) || evidenceRefs.has(item.ref)) reject("OUTPUT_PAYLOAD_REFERENCE");
+    const source = outputFileDescriptor({ path: item.path, sha256: item.sha256, byteSize: item.byteSize });
+    evidenceRefs.set(item.ref, { ...item, bytes: source.bytes, used: false });
   }
-  if (ledger.schemaVersion !== "wedig.phase6.baseline-attempt-ledger.v1" || ledger.baselineArmId !== baseline.baselineArmId ||
-    ledger.matchedPairId !== baseline.matchedPairId || !Array.isArray(ledger.records) || ledger.records.length === 0 ||
-    ledger.registeredDenominator !== ledger.records.length) reject("OUTPUT_PAYLOAD_REFERENCE");
-  const elapsed = ledger.records.map((value) => {
-    const record = exactKeys(value, ["attemptId", "status", "elapsedMs"], "OUTPUT_PAYLOAD_REFERENCE");
-    string(record.attemptId, "OUTPUT_PAYLOAD_REFERENCE");
-    if (!ATTEMPT_STATES.includes(record.status)) reject("OUTPUT_PAYLOAD_REFERENCE");
-    return integer(record.elapsedMs, "OUTPUT_PAYLOAD_REFERENCE", 1);
+  const metricEvidence = evidenceRefs.get(baseline.metricRef);
+  if (!metricEvidence || metricEvidence.kind !== "baseline-metric") reject("OUTPUT_PAYLOAD_REFERENCE");
+  let declaredMetric;
+  try { declaredMetric = JSON.parse(metricEvidence.bytes.toString("utf8")); } catch { reject("OUTPUT_PAYLOAD_REFERENCE"); }
+  const arm = context.issuedContract.baselineArms.find((entry) => entry.id === baseline.baselineArmId && entry.matchedPairId === baseline.matchedPairId);
+  if (!arm) reject("OUTPUT_PAYLOAD_SCHEMA");
+  const observed = {
+    numeratorMetric: "elapsedMs", denominatorMetric: "elapsedMs", unit: "milliseconds",
+    matchedPairId: baseline.matchedPairId, baselineArmId: baseline.baselineArmId,
+    baselineEvidenceRef: baseline.metricRef, baselineAttemptDenominator: declaredMetric.attemptDenominator,
+    numerator: declaredMetric.value,
+  };
+  validateBaselineMultiplierEvidence(observed, evidenceRefs, {
+    issuedContract: context.issuedContract,
+    issuedSha256: context.issuedSha256,
+    releaseProof: context.releaseProof,
+    rubricSha256: context.rubricSha256,
+    scenario: { id: arm.pairedScenarioId },
   });
-  const metric = exactKeys(baseline.metric, ["elapsedMedianMs", "attemptDenominator"], "OUTPUT_PAYLOAD_SCHEMA");
-  if (metric.elapsedMedianMs !== median(elapsed) || metric.attemptDenominator !== ledger.records.length) reject("OUTPUT_PAYLOAD_SCHEMA");
+  if ([...evidenceRefs.values()].some((entry) => !entry.used)) reject("OUTPUT_PAYLOAD_REFERENCE");
 }
 
 function validateMatchedOutputPayload(payload, context) {
@@ -1309,7 +1321,7 @@ function validateJudgeOutputPayload(payload) {
 function validateOutputPayload(role, payload, context) {
   if (role === "typical-edge-report") return validateDossierReportPayload(payload, role, 7, context);
   if (role === "adversarial-report") return validateDossierReportPayload(payload, role, 3, context);
-  if (["baseline-software", "baseline-game", "baseline-unreal"].includes(role)) return validateBaselineOutputPayload(payload, role);
+  if (["baseline-software", "baseline-game", "baseline-unreal"].includes(role)) return validateBaselineOutputPayload(payload, role, context);
   if (role === "matched-comparison-report") return validateMatchedOutputPayload(payload, context);
   if (role === "phase6-final-report") return validateFinalOutputPayload(payload, context);
   if (role === "judge-reproduction-report") return validateJudgeOutputPayload(payload);

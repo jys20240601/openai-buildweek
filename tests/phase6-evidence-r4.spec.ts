@@ -226,6 +226,32 @@ test("baseline ledger requires preregistry bindings, digest chain, and evidence 
   };
   const accepted = run(dossierArgs(write("bound-baseline", bound)));
   expect(accepted.status, accepted.stderr).toBe(0);
+
+  const legacyLedgerFile = write("legacy-output-ledger", {
+    schemaVersion: "wedig.phase6.baseline-attempt-ledger.v1", baselineArmId: "BASE-SW-MANUAL",
+    matchedPairId: "PAIR-SOFTWARE-01", registeredDenominator: 1,
+    records: [{ attemptId: "baseline-sw-attempt-001", status: "succeeded", elapsedMs: 1320000 }],
+  });
+  const legacyLedgerBytes = readFileSync(legacyLedgerFile);
+  const baselineOutput = write("legacy-baseline-output", {
+    schemaVersion: "wedig.phase6.output.v1", role: "baseline-software",
+    issuedContractSha256: issuedSha256, releaseManifestSha256: fixture.releaseSha256,
+    payload: {
+      baselineArmId: "BASE-SW-MANUAL", matchedPairId: "PAIR-SOFTWARE-01",
+      attemptLedger: { path: relative(legacyLedgerFile), sha256: digest(legacyLedgerBytes), byteSize: legacyLedgerBytes.byteLength },
+      metric: { elapsedMedianMs: 1320000, attemptDenominator: 1 },
+    },
+  });
+  const baselineOutputBytes = readFileSync(baselineOutput);
+  const baselineIndex = write("legacy-baseline-index", {
+    schemaVersion: "wedig.phase6.outputs.v1", issuedContractSha256: issuedSha256,
+    releaseManifestSha256: fixture.releaseSha256,
+    entries: [{ role: "baseline-software", path: relative(baselineOutput), sha256: digest(baselineOutputBytes), byteSize: baselineOutputBytes.byteLength }],
+  });
+  expectRejected(run([
+    "outputs", "--index", baselineIndex, "--stage", "baseline", "--issued", fixture.issuedPath,
+    ...issuedArgs(), ...releaseArgs(),
+  ]), "OUTPUT_PAYLOAD_SCHEMA");
 });
 
 test("privacy scanning rejects all WeDig production capability prefixes", () => {
