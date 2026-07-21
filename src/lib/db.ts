@@ -426,6 +426,84 @@ const migrations: Migration[] = [
         ON agent_wakeups(room_id,source_event_id,wakeup_kind);`);
     },
   },
+  {
+    version: 12,
+    name: "resident-connector-identity-consent-and-contracts",
+    up(database) {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS connector_sessions(
+          id TEXT PRIMARY KEY,
+          room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+          member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+          credential_id TEXT NOT NULL UNIQUE REFERENCES credentials(id) ON DELETE CASCADE,
+          connector_version TEXT NOT NULL,
+          runtime_name TEXT NOT NULL,
+          runtime_version TEXT NOT NULL,
+          runtime_verified INTEGER NOT NULL DEFAULT 0 CHECK(runtime_verified IN(0,1)),
+          codex_available INTEGER NOT NULL DEFAULT 0 CHECK(codex_available IN(0,1)),
+          node_supported INTEGER NOT NULL DEFAULT 0 CHECK(node_supported IN(0,1)),
+          login_present INTEGER NOT NULL DEFAULT 0 CHECK(login_present IN(0,1)),
+          version INTEGER NOT NULL DEFAULT 1 CHECK(version>=0),
+          started_at TEXT NOT NULL,
+          last_activity_at TEXT NOT NULL,
+          -- Monotonic; advances only after a committed run transition. It lives here rather than in a
+          -- connector-side file so a connector restarting with empty process memory recovers its cursor
+          -- from the server. A local cursor would satisfy the connector's own tests and then fail the
+          -- restart backstop, because a reinstalled or relocated connector has no file to read.
+          acked_event_sequence INTEGER CHECK(acked_event_sequence IS NULL OR acked_event_sequence>=0),
+          ended_at TEXT,
+          end_reason TEXT);
+        CREATE INDEX IF NOT EXISTS idx_connector_sessions_member
+          ON connector_sessions(room_id,member_id,started_at DESC,id DESC);
+        CREATE TABLE IF NOT EXISTS workspace_consents(
+          id TEXT PRIMARY KEY,
+          room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+          member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+          credential_id TEXT REFERENCES credentials(id) ON DELETE SET NULL,
+          workspace_label TEXT NOT NULL,
+          version INTEGER NOT NULL DEFAULT 1 CHECK(version>=0),
+          granted_at TEXT NOT NULL,
+          revoked_at TEXT);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_consents_active
+          ON workspace_consents(room_id,member_id) WHERE revoked_at IS NULL;
+        CREATE TABLE IF NOT EXISTS role_contracts(
+          id TEXT PRIMARY KEY,
+          room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+          state TEXT NOT NULL CHECK(state IN('negotiating','proposed','ratified','abandoned')),
+          version INTEGER NOT NULL DEFAULT 1 CHECK(version>=0),
+          turns_used INTEGER NOT NULL DEFAULT 0 CHECK(turns_used>=0),
+          max_turns INTEGER NOT NULL DEFAULT 6 CHECK(max_turns>0),
+          ratified_by_member_id TEXT REFERENCES members(id),
+          terminal_reason TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          ratified_at TEXT,
+          abandoned_at TEXT);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_role_contracts_open
+          ON role_contracts(room_id) WHERE state IN('negotiating','proposed');
+        CREATE TABLE IF NOT EXISTS role_contract_proposals(
+          id TEXT PRIMARY KEY,
+          contract_id TEXT NOT NULL REFERENCES role_contracts(id) ON DELETE CASCADE,
+          room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+          proposer_member_id TEXT NOT NULL REFERENCES members(id),
+          owner_member_id TEXT NOT NULL REFERENCES members(id),
+          proposed_role TEXT NOT NULL,
+          proposed_task_title TEXT NOT NULL,
+          proposed_acceptance_criteria TEXT NOT NULL,
+          turn_index INTEGER NOT NULL CHECK(turn_index>=0),
+          created_at TEXT NOT NULL,
+          UNIQUE(contract_id,turn_index,owner_member_id));
+        CREATE INDEX IF NOT EXISTS idx_role_contract_proposals_contract
+          ON role_contract_proposals(contract_id,turn_index,id);
+      `);
+      addColumn(database, "messages", "speech_kind", "TEXT");
+      addColumn(database, "messages", "run_id", "TEXT");
+      // Local session-continuity metadata for the connector's own Codex thread. It carries no
+      // authority: it is never accepted as proof of identity, membership, or run ownership, and it
+      // stays out of every room-event payload and projection.
+      addColumn(database, "agent_runs", "resume_thread_id", "TEXT");
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync) {

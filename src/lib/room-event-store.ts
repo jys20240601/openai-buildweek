@@ -14,6 +14,10 @@ export const ROOM_EVENT_TYPES=[
   "agent.run.claimed","agent.run.rekeyed","agent.run.renewed","agent.run.transitioned",
   "agent.run.cancelled","agent.run.retried","agent.run.released","agent.run.expired",
   "agent.run.budget_exhausted","agent.wakeup.suppressed",
+  "connector.session.started","connector.session.ended","connector.preflight.reported",
+  "workspace.consent.granted","workspace.consent.revoked",
+  "role.contract.proposed","role.contract.countered","role.contract.ratified","role.contract.abandoned",
+  "agent.authority.revoked",
 ] as const;
 export type RoomEventType=typeof ROOM_EVENT_TYPES[number];
 
@@ -26,7 +30,7 @@ const payloadKeys:Record<RoomEventType,readonly string[]>={
   "credential.issued":["credentialClass","purpose","expiresAt"],
   "credential.consumed":["credentialClass","purpose"],
   "credential.revoked":["credentialClass","purpose"],
-  "message.created":["bodyLength"],
+  "message.created":["bodyLength","speechKind"],
   "task.created":["status","version","ownerMemberId","dependencyCount","requiredWeight"],
   "task.transitioned":["fromState","toState","version"],
   "artifact.submitted":["taskId","mediaType","byteSize","version","status"],
@@ -41,6 +45,18 @@ const payloadKeys:Record<RoomEventType,readonly string[]>={
   "agent.run.expired":["fromState","toState","version","fenceGeneration","terminalReason"],
   "agent.run.budget_exhausted":["fromState","toState","version","fenceGeneration","terminalReason","budget"],
   "agent.wakeup.suppressed":["wakeupKind","terminalReason","budget"],
+  "connector.session.started":["connectorVersion","runtimeName","runtimeVersion","runtimeVerified"],
+  "connector.session.ended":["endReason"],
+  "connector.preflight.reported":["codexAvailable","nodeSupported","loginPresent","connectorSupported"],
+  // Consent carries a length, never the label or the workspace path it was derived from: this feed is
+  // readable by every approved member, so the label would leak one member's local filesystem to the room.
+  "workspace.consent.granted":["labelLength"],
+  "workspace.consent.revoked":["terminatedRuns"],
+  "role.contract.proposed":["contractId","state","version","turnIndex","proposalCount"],
+  "role.contract.countered":["contractId","state","version","turnIndex","proposalCount"],
+  "role.contract.ratified":["contractId","state","version","taskCount"],
+  "role.contract.abandoned":["contractId","state","terminalReason","version"],
+  "agent.authority.revoked":["credentialClass","purpose","terminatedRuns"],
 };
 
 export type RoomEvent={
@@ -60,13 +76,21 @@ function cleanText(value:unknown,max:number){
   return text;
 }
 
+// Every payload key is typed exactly once here. A key absent from both sets is a string key, so
+// adding an event type means extending its allowlist and, only for non-strings, one of these sets.
+const BOOLEAN_PAYLOAD_KEYS=new Set(["postLinked","runtimeVerified","codexAvailable","nodeSupported","loginPresent","connectorSupported"]);
+const INTEGER_PAYLOAD_KEYS=new Set([
+  "bodyLength","version","dependencyCount","requiredWeight","byteSize","fenceGeneration","credentialEpoch",
+  "labelLength","terminatedRuns","turnIndex","proposalCount","taskCount",
+]);
+
 function safePayload(type:RoomEventType,input:Record<string,unknown>={}){
   const allowed=new Set(payloadKeys[type]),output:Record<string,Scalar>={};
   for(const [key,value] of Object.entries(input)){
     if(!allowed.has(key))throw new Error("INVALID_EVENT_PAYLOAD");
-    if(key==="postLinked"&&typeof value==="boolean")output[key]=value;
-    else if(["bodyLength","version","dependencyCount","requiredWeight","byteSize","fenceGeneration","credentialEpoch"].includes(key)&&typeof value==="number"&&Number.isSafeInteger(value)&&value>=0)output[key]=value;
-    else if(!["postLinked","bodyLength","version","dependencyCount","requiredWeight","byteSize","fenceGeneration","credentialEpoch"].includes(key)&&typeof value==="string")output[key]=cleanText(value,500);
+    if(BOOLEAN_PAYLOAD_KEYS.has(key)&&typeof value==="boolean")output[key]=value;
+    else if(INTEGER_PAYLOAD_KEYS.has(key)&&typeof value==="number"&&Number.isSafeInteger(value)&&value>=0)output[key]=value;
+    else if(!BOOLEAN_PAYLOAD_KEYS.has(key)&&!INTEGER_PAYLOAD_KEYS.has(key)&&typeof value==="string")output[key]=cleanText(value,500);
     else if(value===null)output[key]=null;
     else throw new Error("INVALID_EVENT_PAYLOAD");
   }
@@ -93,6 +117,14 @@ const RUN_DIAGNOSTIC_KEYS=new Set(["version","fenceGeneration","credentialEpoch"
  * Run fence, version, credential epoch, lease deadline, and command identity are host and
  * run-owner diagnostics. Ordinary members read the same ordered feed without them, matching the
  * scoping listAgentRuns and the run-monitor UI already enforce.
+ *
+ * Phase 3 leaves this projection untouched. Only `agent.run.*` events are narrowed, so the new
+ * contract, consent, connector, and authority events reach every approved member in full. That is
+ * deliberate: turnIndex and proposalCount are how the room watches two agents negotiate roles, and
+ * hiding them from non-owners would make the negotiation unobservable to the very audience it
+ * exists for. Those keys are bounded integers and carry no path, label, token, or free text, so
+ * they are safe to publish; the scalar-only allowlist above, not this projection, is what keeps
+ * sensitive values out of the feed.
  */
 export function projectRoomEvent(event:RoomEvent,viewer?:RoomEventViewer):RoomEvent{
   if(!viewer||viewer.role==="host"||!event.type.startsWith("agent.run.")||event.targetMemberId===viewer.memberId)return event;
