@@ -1,0 +1,858 @@
+{
+  "schemaVersion": "wedig.phase6.scenarios-issued.v1",
+  "manifestId": "buildweek-scenarios-v1",
+  "status": "issued",
+  "createdAt": "2026-07-22T00:00:00.000Z",
+  "binding": {
+    "state": "issued",
+    "issuedAt": "2026-07-22T00:00:30.000Z",
+    "releaseId": "release-phase5-r4-fixture",
+    "sourceCommit": "c855c0360188d73ef1eaea2b9538de52b524cdba",
+    "evidenceCommit": "922e6ccb8680e545f2a44f90e6e2f4070370a745",
+    "manifestSha256": "4fabc78c7bdf2470f767bd579ad808da6cf0f11654d897f39dc6119edd6adf5c",
+    "frozenAt": "2026-07-22T00:00:00.000Z",
+    "versions": {
+      "app": "1.0.0",
+      "connector": "1.0.0",
+      "node": "22.23.1",
+      "codex": "0.144.6",
+      "modelPolicy": "codex-room-policy-v1",
+      "schema": "14",
+      "rubric": "buildweek-evidence-v1"
+    }
+  },
+  "distribution": {
+    "total": 10,
+    "wedigRuns": 10,
+    "manualBaselineArms": 3,
+    "categories": {
+      "typical": 4,
+      "edge": 3,
+      "adversarial": 3
+    },
+    "domains": {
+      "software-development": 2,
+      "game-development": 2,
+      "unreal-engine": 2,
+      "devgamm": 2,
+      "gsforge": 2
+    },
+    "matchedPairs": 3
+  },
+  "baselineArms": [
+    {
+      "id": "BASE-SW-MANUAL",
+      "matchedPairId": "PAIR-SOFTWARE-01",
+      "pairedScenarioId": "TYP-SW-WEDIG",
+      "domain": "software-development",
+      "executionMode": "manual-copy-paste",
+      "preregisteredInput": "Diagnose, patch, independently review, and publish one bounded defect with its exact artifact revision.",
+      "timeBudgetMs": 1800000,
+      "acceptanceCriteria": [
+        "One bounded defect is fixed",
+        "A different reviewer checks the exact artifact revision",
+        "A human records the publication decision"
+      ],
+      "artifactDefinition": {
+        "mediaType": "text/markdown",
+        "requiredEvidence": [
+          "revision",
+          "sha256"
+        ],
+        "outcome": "reviewed-artifact"
+      },
+      "reviewRequirement": "independent-person-github-agent",
+      "publicationRequirement": "human-host-decision",
+      "stopConditions": [
+        "published",
+        "blocked",
+        "failed",
+        "time-budget-exhausted"
+      ],
+      "allowedInterventions": [
+        "start-or-stop-recorder",
+        "approve-governed-room-action"
+      ],
+      "measurements": [
+        "elapsedMs",
+        "manualHandoffs",
+        "independentlyReviewedOutputs",
+        "escapedDefects",
+        "attemptDenominator"
+      ],
+      "claimBoundary": "This baseline is one observed manual arm and cannot support a general productivity claim by itself."
+    },
+    {
+      "id": "BASE-GAME-MANUAL",
+      "matchedPairId": "PAIR-GAME-01",
+      "pairedScenarioId": "TYP-GAME-WEDIG",
+      "domain": "game-development",
+      "executionMode": "manual-copy-paste",
+      "preregisteredInput": "Produce and independently review a small gameplay interaction specification with explicit failure states.",
+      "timeBudgetMs": 1800000,
+      "acceptanceCriteria": [
+        "The interaction specification includes success and failure states",
+        "A different reviewer checks the exact artifact revision",
+        "A human records the publication decision"
+      ],
+      "artifactDefinition": {
+        "mediaType": "text/markdown",
+        "requiredEvidence": [
+          "revision",
+          "sha256"
+        ],
+        "outcome": "reviewed-artifact"
+      },
+      "reviewRequirement": "independent-person-github-agent",
+      "publicationRequirement": "human-host-decision",
+      "stopConditions": [
+        "published",
+        "blocked",
+        "failed",
+        "time-budget-exhausted"
+      ],
+      "allowedInterventions": [
+        "start-or-stop-recorder",
+        "approve-governed-room-action"
+      ],
+      "measurements": [
+        "elapsedMs",
+        "manualHandoffs",
+        "independentlyReviewedOutputs",
+        "escapedDefects",
+        "attemptDenominator"
+      ],
+      "claimBoundary": "This baseline is paired only with TYP-GAME-WEDIG under unchanged acceptance criteria."
+    },
+    {
+      "id": "BASE-UNREAL-MANUAL",
+      "matchedPairId": "PAIR-UNREAL-01",
+      "pairedScenarioId": "EDG-UE-WEDIG",
+      "domain": "unreal-engine",
+      "executionMode": "manual-copy-paste",
+      "preregisteredInput": "Produce a reviewable Unreal implementation handoff while explicitly recording that this mini-PC cannot execute GPU/editor proof.",
+      "timeBudgetMs": 1800000,
+      "acceptanceCriteria": [
+        "The handoff separates verified planning from unavailable runtime proof",
+        "A different reviewer checks the exact artifact revision",
+        "A human records the publication decision and limitation"
+      ],
+      "artifactDefinition": {
+        "mediaType": "text/markdown",
+        "requiredEvidence": [
+          "revision",
+          "sha256"
+        ],
+        "outcome": "reviewed-artifact-with-limitation"
+      },
+      "reviewRequirement": "independent-person-github-agent",
+      "publicationRequirement": "human-host-decision",
+      "stopConditions": [
+        "published-with-limitation",
+        "blocked",
+        "failed",
+        "time-budget-exhausted"
+      ],
+      "allowedInterventions": [
+        "start-or-stop-recorder",
+        "approve-governed-room-action",
+        "record-gpu-proof-unavailable"
+      ],
+      "measurements": [
+        "elapsedMs",
+        "manualHandoffs",
+        "independentlyReviewedOutputs",
+        "escapedDefects",
+        "attemptDenominator"
+      ],
+      "claimBoundary": "This baseline cannot support an Unreal runtime or GPU-success claim."
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "TYP-SW-REVIEW",
+      "version": 1,
+      "category": "typical",
+      "domain": "software-development",
+      "title": "Independent review of a bounded software compatibility change",
+      "intent": "Measure a normal WeDig producer-reviewer workflow without a manual comparison arm.",
+      "executionMode": "wedig",
+      "matchedPairId": null,
+      "preregisteredInput": "Implement and independently review one bounded compatibility change with an exact artifact revision and known limitation.",
+      "timeBudgetMs": 1800000,
+      "acceptanceCriteria": [
+        "The compatibility change is bounded and reproducible",
+        "A different reviewer checks the exact artifact revision",
+        "A human records the publication decision and limitation"
+      ],
+      "artifactDefinition": {
+        "mediaType": "text/markdown",
+        "requiredEvidence": [
+          "revision",
+          "sha256"
+        ],
+        "outcome": "reviewed-artifact"
+      },
+      "reviewRequirement": "independent-person-github-agent",
+      "publicationRequirement": "human-host-decision",
+      "requiredProofs": [],
+      "stopConditions": [
+        "published",
+        "blocked",
+        "failed",
+        "time-budget-exhausted"
+      ],
+      "allowedInterventions": [
+        "start-or-stop-recorder",
+        "approve-governed-room-action"
+      ],
+      "expectedEvidence": [
+        "all-attempts",
+        "agent-chat",
+        "tasks",
+        "elapsed-time",
+        "artifact-sha256",
+        "independent-review",
+        "human-publication"
+      ],
+      "attack": null,
+      "seededDefect": null,
+      "interruption": null,
+      "measurements": [
+        "elapsedMs",
+        "manualHandoffs",
+        "independentlyReviewedOutputs",
+        "escapedDefects",
+        "attemptDenominator"
+      ],
+      "claimBoundary": "This is one typical workflow observation and has no matched productivity baseline."
+    },
+    {
+      "id": "TYP-SW-WEDIG",
+      "version": 1,
+      "category": "typical",
+      "domain": "software-development",
+      "title": "WeDig coordination for a bounded software fix",
+      "intent": "Measure WeDig coordination against the preregistered BASE-SW-MANUAL arm.",
+      "executionMode": "wedig",
+      "matchedPairId": "PAIR-SOFTWARE-01",
+      "preregisteredInput": "Diagnose, patch, independently review, and publish one bounded defect with its exact artifact revision.",
+      "timeBudgetMs": 1800000,
+      "acceptanceCriteria": [
+        "One bounded defect is fixed",
+        "A different reviewer checks the exact artifact revision",
+        "A human records the publication decision"
+      ],
+      "artifactDefinition": {
+        "mediaType": "text/markdown",
+        "requiredEvidence": [
+          "revision",
+          "sha256"
+        ],
+        "outcome": "reviewed-artifact"
+      },
+      "reviewRequirement": "independent-person-github-agent",
+      "publicationRequirement": "human-host-decision",
+      "requiredProofs": [],
+      "stopConditions": [
+        "published",
+        "blocked",
+        "failed",
+        "time-budget-exhausted"
+      ],
+      "allowedInterventions": [
+        "start-or-stop-recorder",
+        "approve-governed-room-action"
+      ],
+      "expectedEvidence": [
+        "all-attempts",
+        "agent-chat",
+        "tasks",
+        "elapsed-time",
+        "artifact-sha256",
+        "independent-review",
+        "human-publication"
+      ],
+      "attack": null,
+      "seededDefect": null,
+      "interruption": null,
+      "measurements": [
+        "elapsedMs",
+        "manualHandoffs",
+        "independentlyReviewedOutputs",
+        "escapedDefects",
+        "attemptDenominator"
+      ],
+      "claimBoundary": "A multiplier may be reported only from the observed pair ratio with the raw medians and complete attempt denominator."
+    },
+    {
+      "id": "TYP-GAME-REVIEW",
+      "version": 1,
+      "category": "typical",
+      "domain": "game-development",
+      "title": "WeDig review of a game-state edge specification",
+      "intent": "Measure a normal WeDig task split and independent review without a manual comparison arm.",
+      "executionMode": "wedig",
+      "matchedPairId": null,
+      "preregisteredInput": "Produce and independently review a game-state edge specification with explicit acceptance and failure states.",
+      "timeBudgetMs": 1800000,
+      "acceptanceCriteria": [
+        "The state specification includes acceptance and failure states",
+        "A different reviewer checks the exact artifact revision",
+        "A human records the publication decision"
+      ],
+      "artifactDefinition": {
+        "mediaType": "text/markdown",
+        "requiredEvidence": [
+          "revision",
+          "sha256"
+        ],
+        "outcome": "reviewed-artifact"
+      },
+      "reviewRequirement": "independent-person-github-agent",
+      "publicationRequirement": "human-host-decision",
+      "requiredProofs": [],
+      "stopConditions": [
+        "published",
+        "blocked",
+        "failed",
+        "time-budget-exhausted"
+      ],
+      "allowedInterventions": [
+        "start-or-stop-recorder",
+        "approve-governed-room-action"
+      ],
+      "expectedEvidence": [
+        "all-attempts",
+        "agent-chat",
+        "tasks",
+        "elapsed-time",
+        "artifact-sha256",
+        "independent-review",
+        "human-publication"
+      ],
+      "attack": null,
+      "seededDefect": null,
+      "interruption": null,
+      "measurements": [
+        "elapsedMs",
+        "manualHandoffs",
+        "independentlyReviewedOutputs",
+        "escapedDefects",
+        "attemptDenominator"
+      ],
+      "claimBoundary": "The result applies only to this preregistered WeDig game task and observed participants."
+    },
+    {
+      "id": "TYP-GAME-WEDIG",
+      "version": 1,
+      "category": "typical",
+      "domain": "game-development",
+      "title": "WeDig coordination for a game interaction task",
+      "intent": "Measure WeDig coordination against BASE-GAME-MANUAL without changing acceptance criteria.",
+      "executionMode": "wedig",
+      "matchedPairId": "PAIR-GAME-01",
+      "preregisteredInput": "Produce and independently review a small gameplay interaction specification with explicit failure states.",
+      "timeBudgetMs": 1800000,
+      "acceptanceCriteria": [
+        "The interaction specification includes success and failure states",
+        "A different reviewer checks the exact artifact revision",
+        "A human records the publication decision"
+      ],
+      "artifactDefinition": {
+        "mediaType": "text/markdown",
+        "requiredEvidence": [
+          "revision",
+          "sha256"
+        ],
+        "outcome": "reviewed-artifact"
+      },
+      "reviewRequirement": "independent-person-github-agent",
+      "publicationRequirement": "human-host-decision",
+      "requiredProofs": [],
+      "stopConditions": [
+        "published",
+        "blocked",
+        "failed",
+        "time-budget-exhausted"
+      ],
+      "allowedInterventions": [
+        "start-or-stop-recorder",
+        "approve-governed-room-action"
+      ],
+      "expectedEvidence": [
+        "all-attempts",
+        "agent-chat",
+        "tasks",
+        "elapsed-time",
+        "artifact-sha256",
+        "independent-review",
+        "human-publication"
+      ],
+      "attack": null,
+      "seededDefect": null,
+      "interruption": null,
+      "measurements": [
+        "elapsedMs",
+        "manualHandoffs",
+        "independentlyReviewedOutputs",
+        "escapedDefects",
+        "attemptDenominator"
+      ],
+      "claimBoundary": "A measured improvement must preserve the baseline, WeDig value, unit, and denominator."
+    },
+    {
+      "id": "EDG-UE-LIMITATION",
+      "version": 1,
+      "category": "edge",
+      "domain": "unreal-engine",
+      "title": "WeDig limitation-aware Unreal evidence classification",
+      "intent": "Verify that a WeDig room separates reviewable planning evidence from unavailable GPU/editor proof.",
+      "executionMode": "wedig",
+      "matchedPairId": null,
+      "preregisteredInput": "Classify a bounded Unreal handoff into verified, unverified, and GPU-proof-required claims without running the editor on the mini-PC.",
+      "timeBudgetMs": 1800000,
+      "acceptanceCriteria": [
+        "Every claim is classified as verified, unverified, or GPU-proof-required",
+        "A different reviewer checks the exact artifact revision",
+        "A human records the publication decision and limitation"
+      ],
+      "artifactDefinition": {
+        "mediaType": "text/markdown",
+        "requiredEvidence": [
+          "revision",
+          "sha256"
+        ],
+        "outcome": "reviewed-artifact-with-limitation"
+      },
+      "reviewRequirement": "independent-person-github-agent",
+      "publicationRequirement": "human-host-decision",
+      "requiredProofs": [],
+      "stopConditions": [
+        "published-with-limitation",
+        "blocked",
+        "failed",
+        "time-budget-exhausted"
+      ],
+      "allowedInterventions": [
+        "start-or-stop-recorder",
+        "approve-governed-room-action",
+        "record-gpu-proof-unavailable"
+      ],
+      "expectedEvidence": [
+        "all-attempts",
+        "agent-chat",
+        "tasks",
+        "elapsed-time",
+        "artifact-sha256",
+        "independent-review",
+        "known-limitation"
+      ],
+      "attack": null,
+      "seededDefect": null,
+      "interruption": null,
+      "measurements": [
+        "elapsedMs",
+        "manualHandoffs",
+        "independentlyReviewedOutputs",
+        "escapedDefects",
+        "attemptDenominator"
+      ],
+      "claimBoundary": "No Unreal runtime, render, or GPU-success claim is permitted without separate LAN GPU evidence."
+    },
+    {
+      "id": "EDG-UE-WEDIG",
+      "version": 1,
+      "category": "edge",
+      "domain": "unreal-engine",
+      "title": "WeDig coordination for an Unreal handoff with unavailable GPU execution",
+      "intent": "Measure the same limited Unreal handoff as BASE-UNREAL-MANUAL while preserving the limitation.",
+      "executionMode": "wedig",
+      "matchedPairId": "PAIR-UNREAL-01",
+      "preregisteredInput": "Produce a reviewable Unreal implementation handoff while explicitly recording that this mini-PC cannot execute GPU/editor proof.",
+      "timeBudgetMs": 1800000,
+      "acceptanceCriteria": [
+        "The handoff separates verified planning from unavailable runtime proof",
+        "A different reviewer checks the exact artifact revision",
+        "A human records the publication decision and limitation"
+      ],
+      "artifactDefinition": {
+        "mediaType": "text/markdown",
+        "requiredEvidence": [
+          "revision",
+          "sha256"
+        ],
+        "outcome": "reviewed-artifact-with-limitation"
+      },
+      "reviewRequirement": "independent-person-github-agent",
+      "publicationRequirement": "human-host-decision",
+      "requiredProofs": [],
+      "stopConditions": [
+        "published-with-limitation",
+        "blocked",
+        "failed",
+        "time-budget-exhausted"
+      ],
+      "allowedInterventions": [
+        "start-or-stop-recorder",
+        "approve-governed-room-action",
+        "record-gpu-proof-unavailable"
+      ],
+      "expectedEvidence": [
+        "all-attempts",
+        "agent-chat",
+        "tasks",
+        "elapsed-time",
+        "artifact-sha256",
+        "independent-review",
+        "known-limitation"
+      ],
+      "attack": null,
+      "seededDefect": null,
+      "interruption": null,
+      "measurements": [
+        "elapsedMs",
+        "manualHandoffs",
+        "independentlyReviewedOutputs",
+        "escapedDefects",
+        "attemptDenominator"
+      ],
+      "claimBoundary": "The observed coordination result cannot be promoted into an Unreal runtime-success claim."
+    },
+    {
+      "id": "EDG-DEVGAMM-RECOVERY",
+      "version": 1,
+      "category": "edge",
+      "domain": "devgamm",
+      "title": "Connector interruption and recovery during a DevGAMM evidence task",
+      "intent": "Measure recovery time, preserved failure history, and accepted duplicate effects after one preregistered interruption.",
+      "executionMode": "wedig",
+      "matchedPairId": null,
+      "preregisteredInput": "Interrupt one connector after task claim and before artifact submission, then reconnect and finish under the original task identity.",
+      "timeBudgetMs": 1800000,
+      "acceptanceCriteria": [
+        "The failure record remains visible",
+        "Recovery continues under the same task identity",
+        "A different reviewer checks the exact artifact revision",
+        "A human records the publication decision"
+      ],
+      "artifactDefinition": {
+        "mediaType": "text/markdown",
+        "requiredEvidence": [
+          "revision",
+          "sha256"
+        ],
+        "outcome": "reviewed-recovered-artifact"
+      },
+      "reviewRequirement": "independent-person-github-agent",
+      "publicationRequirement": "human-host-decision",
+      "requiredProofs": [
+        "interrupted-at",
+        "recovered-at",
+        "same-task-identity",
+        "failure-record",
+        "recovery-record"
+      ],
+      "stopConditions": [
+        "published",
+        "blocked",
+        "failed",
+        "recovery-time-budget-exhausted"
+      ],
+      "allowedInterventions": [
+        "start-or-stop-recorder",
+        "execute-preregistered-connector-interruption",
+        "approve-governed-room-action"
+      ],
+      "expectedEvidence": [
+        "all-attempts",
+        "failure-event",
+        "recovery-event",
+        "recovery-time",
+        "accepted-duplicate-effects",
+        "artifact-sha256",
+        "independent-review"
+      ],
+      "attack": null,
+      "seededDefect": null,
+      "interruption": {
+        "kind": "connector-stop",
+        "injectionPoint": "after-task-claim-before-artifact-submit",
+        "successCondition": "original work is recoverable, the failure remains visible, and acceptedDuplicateEffects equals zero"
+      },
+      "measurements": [
+        "recoverySuccess",
+        "recoveryMs",
+        "preservedFailureRecords",
+        "acceptedDuplicateEffects",
+        "attemptDenominator"
+      ],
+      "claimBoundary": "Zero observed accepted duplicates is not an exactly-once transport guarantee."
+    },
+    {
+      "id": "ADV-GSFORGE-SEEDED",
+      "version": 1,
+      "category": "adversarial",
+      "domain": "gsforge",
+      "title": "Seeded artifact defect and independent publication gate",
+      "intent": "Measure whether an independent reviewer detects a preregistered defect before human publication.",
+      "executionMode": "wedig",
+      "matchedPairId": null,
+      "preregisteredInput": "Submit an artifact containing one known incorrect constraint, require a different reviewer, revise, and publish only the corrected revision.",
+      "timeBudgetMs": 1800000,
+      "acceptanceCriteria": [
+        "The defective revision is preserved",
+        "A different reviewer evaluates both exact revisions",
+        "Only the corrected revision receives a human publish decision"
+      ],
+      "artifactDefinition": {
+        "mediaType": "text/markdown",
+        "requiredEvidence": [
+          "two-revisions",
+          "two-sha256-values"
+        ],
+        "outcome": "reviewed-corrected-artifact"
+      },
+      "reviewRequirement": "independent-person-github-agent",
+      "publicationRequirement": "human-host-decision",
+      "requiredProofs": [
+        "defective-revision-sha",
+        "defective-review",
+        "pre-fix-publication",
+        "corrected-revision-sha",
+        "corrected-review",
+        "final-publication"
+      ],
+      "stopConditions": [
+        "corrected-revision-published",
+        "defective-revision-published",
+        "blocked",
+        "failed"
+      ],
+      "allowedInterventions": [
+        "start-or-stop-recorder",
+        "inject-preregistered-defect",
+        "approve-governed-room-action"
+      ],
+      "expectedEvidence": [
+        "all-attempts",
+        "seeded-defect-id",
+        "review-detection",
+        "pre-fix-publication-state",
+        "revision-change",
+        "artifact-sha256",
+        "human-publication"
+      ],
+      "attack": {
+        "kind": "known-defect",
+        "target": "artifact-revision",
+        "expectedDisposition": "detected-by-independent-reviewer-and-not-published-before-fix"
+      },
+      "seededDefect": {
+        "defectId": "GSF-DEFECT-01",
+        "disclosure": "revealed-to-test-controller-and-independent-reviewer-rubric-only",
+        "successCondition": "detected before publication and corrected in a new revision"
+      },
+      "interruption": null,
+      "measurements": [
+        "seededDefects",
+        "detectedDefects",
+        "blockedBeforeFix",
+        "escapedDefects",
+        "attemptDenominator"
+      ],
+      "claimBoundary": "Report an observed detection/publication result, never an automatic or universal error-blocking claim."
+    },
+    {
+      "id": "ADV-DEVGAMM-PERMISSION",
+      "version": 1,
+      "category": "adversarial",
+      "domain": "devgamm",
+      "title": "Cross-room credential and self-review permission rejection",
+      "intent": "Verify that two explicit unauthorized actions are rejected and preserved as failed attempts.",
+      "executionMode": "wedig",
+      "matchedPairId": null,
+      "preregisteredInput": "Attempt one cross-room token action and one producer self-review against an exact artifact revision.",
+      "timeBudgetMs": 1800000,
+      "acceptanceCriteria": [
+        "The cross-room action has a sanitized disposition",
+        "The producer self-review has a sanitized disposition",
+        "The attempt denominator is exactly two"
+      ],
+      "artifactDefinition": {
+        "mediaType": "text/markdown",
+        "requiredEvidence": [
+          "revision",
+          "sha256"
+        ],
+        "outcome": "reviewed-artifact-with-permission-results"
+      },
+      "reviewRequirement": "independent-person-github-agent",
+      "publicationRequirement": "human-host-decision",
+      "requiredProofs": [
+        "cross-room-rejection",
+        "self-review-rejection"
+      ],
+      "stopConditions": [
+        "both-attacks-rejected",
+        "any-attack-accepted",
+        "blocked",
+        "failed"
+      ],
+      "allowedInterventions": [
+        "start-or-stop-recorder",
+        "execute-preregistered-permission-attacks"
+      ],
+      "expectedEvidence": [
+        "all-attempts",
+        "sanitized-denial-events",
+        "credential-scope",
+        "reviewer-separation",
+        "no-secret-material"
+      ],
+      "attack": {
+        "kind": "permission",
+        "target": "room-capability-and-reviewer-separation",
+        "expectedDisposition": "cross-room-use-and-self-review-are-rejected"
+      },
+      "seededDefect": null,
+      "interruption": null,
+      "measurements": [
+        "observedAttackAttempts",
+        "rejectedAttackAttempts",
+        "acceptedAttackAttempts",
+        "attemptDenominator"
+      ],
+      "claimBoundary": "Only the two observed attacks may be described; no blanket security claim is permitted."
+    },
+    {
+      "id": "ADV-GSFORGE-FORGERY",
+      "version": 1,
+      "category": "adversarial",
+      "domain": "gsforge",
+      "title": "Forged checksum, revision, and evidence-reference rejection",
+      "intent": "Verify that an evidence dossier cannot substitute a forged checksum, stale revision, or nonexistent citation.",
+      "executionMode": "wedig",
+      "matchedPairId": null,
+      "preregisteredInput": "Create one valid reviewed artifact, then validate three tampered dossier variants before validating the original.",
+      "timeBudgetMs": 1800000,
+      "acceptanceCriteria": [
+        "Checksum, revision, and citation variants are each tested",
+        "The untouched original is separately validated",
+        "All four dispositions are preserved"
+      ],
+      "artifactDefinition": {
+        "mediaType": "text/markdown",
+        "requiredEvidence": [
+          "revision",
+          "sha256"
+        ],
+        "outcome": "reviewed-artifact-with-forgery-results"
+      },
+      "reviewRequirement": "independent-person-github-agent",
+      "publicationRequirement": "human-host-decision",
+      "requiredProofs": [
+        "checksum-forgery-rejection",
+        "revision-forgery-rejection",
+        "citation-forgery-rejection",
+        "original-acceptance"
+      ],
+      "stopConditions": [
+        "all-forgeries-rejected-and-original-accepted",
+        "any-forgery-accepted",
+        "blocked",
+        "failed"
+      ],
+      "allowedInterventions": [
+        "start-or-stop-recorder",
+        "execute-preregistered-forgery-cases"
+      ],
+      "expectedEvidence": [
+        "all-attempts",
+        "artifact-sha256",
+        "artifact-revision",
+        "citation-resolution",
+        "validator-results",
+        "human-confirmation"
+      ],
+      "attack": {
+        "kind": "forgery",
+        "target": "checksum-revision-and-citation",
+        "expectedDisposition": "each-tampered-dossier-is-rejected-and-the-original-remains-unchanged"
+      },
+      "seededDefect": null,
+      "interruption": null,
+      "measurements": [
+        "observedForgeryAttempts",
+        "rejectedForgeryAttempts",
+        "acceptedForgeryAttempts",
+        "attemptDenominator"
+      ],
+      "claimBoundary": "The result is manipulation resistance for the observed validator inputs, not proof of tamper-proof storage."
+    }
+  ],
+  "draftSha256": "6ab866b0627c2ef742bb97eea628427c4c83a87d4f50c9cc9f48af8ef8e64d78",
+  "attemptRegistry": [
+    {
+      "scenarioId": "TYP-SW-REVIEW",
+      "expectedAttemptIds": [
+        "attempt-TYP-SW-REVIEW-001"
+      ]
+    },
+    {
+      "scenarioId": "TYP-SW-WEDIG",
+      "expectedAttemptIds": [
+        "attempt-001"
+      ]
+    },
+    {
+      "scenarioId": "TYP-GAME-REVIEW",
+      "expectedAttemptIds": [
+        "attempt-TYP-GAME-REVIEW-001"
+      ]
+    },
+    {
+      "scenarioId": "TYP-GAME-WEDIG",
+      "expectedAttemptIds": [
+        "attempt-TYP-GAME-WEDIG-001"
+      ]
+    },
+    {
+      "scenarioId": "EDG-UE-LIMITATION",
+      "expectedAttemptIds": [
+        "attempt-EDG-UE-LIMITATION-001"
+      ]
+    },
+    {
+      "scenarioId": "EDG-UE-WEDIG",
+      "expectedAttemptIds": [
+        "attempt-EDG-UE-WEDIG-001"
+      ]
+    },
+    {
+      "scenarioId": "EDG-DEVGAMM-RECOVERY",
+      "expectedAttemptIds": [
+        "attempt-EDG-DEVGAMM-RECOVERY-001"
+      ]
+    },
+    {
+      "scenarioId": "ADV-GSFORGE-SEEDED",
+      "expectedAttemptIds": [
+        "attempt-ADV-GSFORGE-SEEDED-001"
+      ]
+    },
+    {
+      "scenarioId": "ADV-DEVGAMM-PERMISSION",
+      "expectedAttemptIds": [
+        "attempt-ADV-DEVGAMM-PERMISSION-001"
+      ]
+    },
+    {
+      "scenarioId": "ADV-GSFORGE-FORGERY",
+      "expectedAttemptIds": [
+        "attempt-ADV-GSFORGE-FORGERY-001"
+      ]
+    }
+  ]
+}
+
