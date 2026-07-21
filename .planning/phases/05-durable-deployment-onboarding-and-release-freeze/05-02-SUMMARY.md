@@ -30,11 +30,12 @@ patterns-established:
   - "Exact recovery ownership: inspect executable, command line, repository, port, configuration, and metrics before stopping or accepting a child."
   - "Safe readiness projection: expose only release identity, five named states, observation time, and aggregate readiness."
 
-requirements-completed: [OPS-01, OPS-02]
+requirements-completed: [OPS-01]
+requirements-partial: [OPS-02]
 
 coverage:
   - id: D1
-    description: Exact idempotent Scheduled Task lifecycle and bounded listener/tunnel recovery preserve unrelated tasks and processes.
+    description: The automated portion of exact Scheduled Task lifecycle and bounded listener/tunnel recovery preserves unrelated tasks and processes.
     requirement: OPS-02
     verification:
       - kind: integration
@@ -62,7 +63,7 @@ coverage:
     human_judgment: true
     rationale: "The plan explicitly retains the real credential, reboot, and pre-login proof for Plan 05-07 so live production is not disturbed during automated execution."
 
-duration: 36min
+duration: 76min
 completed: 2026-07-21
 status: complete
 ---
@@ -73,9 +74,9 @@ status: complete
 
 ## Performance
 
-- **Duration:** 36 min
+- **Duration:** 76 min
 - **Started:** 2026-07-21T13:24:06Z
-- **Completed:** 2026-07-21T13:59:53Z
+- **Completed:** 2026-07-21T14:40:27Z
 - **Tasks:** 3
 - **Files modified:** 4
 
@@ -94,6 +95,8 @@ Each task was committed atomically:
 3. **Task 3: Emit atomic explicit readiness for operator and public projection** - `4ba89e4`, `f24fc46` (feat, fix)
 
 Additional scope-preservation correction: `464d431` (fix)
+
+Pre-merge audit remediation: `4674cbe`, `4ee87e9` (test, fix)
 
 **Plan metadata:** committed with this summary
 
@@ -138,10 +141,42 @@ Additional scope-preservation correction: `464d431` (fix)
 - **Verification:** The unsafe manifest is rejected, the canary is absent, and the prior complete snapshot remains byte-identical.
 - **Committed in:** `f24fc46`
 
+**4. [Rule 1 - Correctness] Preserved the complete registered action and trigger collections**
+- **Found during:** Pre-merge audit
+- **Issue:** Registered-task projection inspected only the first action and silently dropped unknown triggers, allowing extra entries to pass exact status.
+- **Fix:** Canonicalized every action and trigger, retained unknown entries, and rejected any duplicate or additional item.
+- **Files modified:** `scripts/wedig-production-task.ps1`, `tests/phase5-readiness.spec.ts`
+- **Verification:** Injected duplicate action and unknown extra-trigger status checks both fail closed, followed by idempotent repair.
+- **Committed in:** `4674cbe`, `4ee87e9`
+
+**5. [Rule 1 - Correctness] Required a frozen manifest for readiness**
+- **Found during:** Pre-merge audit
+- **Issue:** A valid signed candidate with `frozen: false` and no `frozenAt` could satisfy every readiness row.
+- **Fix:** Required an actual Boolean `true` and a valid UTC `frozenAt` before accepting the manifest.
+- **Files modified:** `scripts/classroom-status.ps1`, `tests/phase5-readiness.spec.ts`
+- **Verification:** The signed unfrozen fixture is non-ready, publishes no candidate identity, and retains the previous complete snapshot.
+- **Committed in:** `4674cbe`, `4ee87e9`
+
+**6. [Rule 2 - Safety] Made fixture PID cleanup resistant to PID reuse**
+- **Found during:** Pre-merge audit
+- **Issue:** Test teardown terminated stored PIDs without confirming that the process still belonged to the fixture.
+- **Fix:** Captured process name, exact command line, and creation time, then rechecked all three before every cleanup termination.
+- **Files modified:** `tests/phase5-readiness.spec.ts`
+- **Verification:** A simulated changed start time is refused and the unrelated sentinel remains alive.
+- **Committed in:** `4674cbe`
+
+**7. [Rule 1 - Traceability] Kept OPS-02 partial until real pre-login proof**
+- **Found during:** Pre-merge audit
+- **Issue:** The summary marked OPS-02 completed even though the real OS-managed credential and reboot proof is explicitly deferred.
+- **Fix:** Marked only OPS-01 complete, recorded OPS-02 as partial, and retained its human-judgment coverage item for Plan 05-07.
+- **Files modified:** `.planning/phases/05-durable-deployment-onboarding-and-release-freeze/05-02-SUMMARY.md`
+- **Verification:** Coverage classification routes D3 to human verification.
+- **Committed in:** Plan summary audit commit
+
 ---
 
-**Total deviations:** 3 auto-fixed (1 blocking, 1 correctness, 1 security)
-**Impact on plan:** All fixes preserve the planned scope and strengthen exact identity and privacy guarantees.
+**Total deviations:** 7 auto-fixed (1 blocking, 3 correctness, 2 security/safety, 1 traceability)
+**Impact on plan:** All fixes preserve the planned scope, strengthen exact identity and privacy guarantees, and avoid overstating OPS-02 completion.
 
 ## Issues Encountered
 
@@ -155,7 +190,7 @@ No live setup was performed. Plan 05-07 must supply the OS-managed task credenti
 
 ## Next Phase Readiness
 
-- Automated lifecycle, repair, atomic publication, privacy, parser, and type checks are green.
+- Automated lifecycle, complete task-shape inspection, repair, frozen identity, atomic publication, PID-safe cleanup, privacy, parser, and type checks are green.
 - Plan 05-07 can perform the controlled real Scheduled Task install and pre-login reboot proof without changing the checked-in contract.
 
 ## Self-Check: PASSED
@@ -164,6 +199,7 @@ No live setup was performed. Plan 05-07 must supply the OS-managed task credenti
 - `npx playwright test tests/phase5-readiness.spec.ts --workers=1`: 4 passed.
 - `npm run typecheck`: passed.
 - All three PowerShell scripts parse successfully; `git diff --check` passes.
+- Injected extra actions/triggers and signed unfrozen manifests fail closed; changed PID identity is refused during cleanup.
 - No `.gitignore` diff exists against `d89013c183becd31d93c5546fbefddb5fa30cb96`.
 - All implementation commits are present and no live production task, port, tunnel, or data was mutated.
 
