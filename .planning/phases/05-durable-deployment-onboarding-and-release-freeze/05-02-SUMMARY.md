@@ -18,7 +18,7 @@ tech-stack:
   patterns: [exact process identity, fixture-only task emulation, atomic readiness replacement]
 
 key-files:
-  created: [scripts/wedig-production-task.ps1, tests/phase5-readiness.spec.ts]
+  created: [scripts/wedig-production-task.ps1, scripts/wedig-scheduler-roundtrip.ps1, tests/phase5-readiness.spec.ts]
   modified: [scripts/start-wedig-production.ps1, scripts/classroom-status.ps1]
 
 key-decisions:
@@ -44,6 +44,9 @@ coverage:
       - kind: integration
         ref: "tests/phase5-readiness.spec.ts#listener refusal and exact server tunnel recovery preserve unrelated children"
         status: pass
+      - kind: integration
+        ref: "tests/phase5-readiness.spec.ts#isolated Scheduler service round-trip preserves schema trigger order"
+        status: pass
     human_judgment: false
   - id: D2
     description: Atomic readiness distinguishes five operational surfaces, validates exact frozen identity, and emits no private diagnostics.
@@ -63,7 +66,7 @@ coverage:
     human_judgment: true
     rationale: "The plan explicitly retains the real credential, reboot, and pre-login proof for Plan 05-07 so live production is not disturbed during automated execution."
 
-duration: 117min
+duration: 137min
 completed: 2026-07-21
 status: complete
 ---
@@ -74,11 +77,11 @@ status: complete
 
 ## Performance
 
-- **Duration:** 117 min
+- **Duration:** 137 min
 - **Started:** 2026-07-21T13:24:06Z
-- **Completed:** 2026-07-21T15:21:14Z
+- **Completed:** 2026-07-21T15:41:26Z
 - **Tasks:** 3
-- **Files modified:** 4
+- **Files modified:** 5
 
 ## Accomplishments
 
@@ -102,11 +105,14 @@ Second pre-merge audit remediation: `9b1f6dc`, `07883cd`, `e6676b8` (test, fix, 
 
 Final XML compatibility remediation: `972bb97`, `207e633` (test, fix)
 
+Authoritative Scheduler normalization remediation: `3bf8d22`, `64ad7cb` (test, fix)
+
 **Plan metadata:** committed with this summary
 
 ## Files Created/Modified
 
 - `scripts/wedig-production-task.ps1` - Installs, exports, fully validates, reports, and removes one exact task path/name XML contract; fixture modes provide non-destructive proof.
+- `scripts/wedig-scheduler-roundtrip.ps1` - Creates one uniquely named disposable Scheduler folder/task, reports service-normalized trigger order, and removes both in `finally`.
 - `scripts/start-wedig-production.ps1` - Ensures exact configured listener and tunnel executable/start-time/decoded-argv identities with safe Windows argument quoting.
 - `scripts/classroom-status.ps1` - Verifies release, app, database, artifact, connector, and public/tunnel state and atomically publishes strict readiness.
 - `tests/phase5-readiness.spec.ts` - Exercises lifecycle shape, process preservation, recovery, privacy, mismatch, and interrupted-publication behavior on isolated ports and paths.
@@ -115,7 +121,7 @@ Final XML compatibility remediation: `972bb97`, `207e633` (test, fix)
 
 - The task action includes `-ExpectedPort` so task configuration drift cannot silently redirect the production ensure action.
 - Task status is based on the complete exported Scheduler XML at one exact folder/name, not partial CIM projections.
-- Scheduler-populated Author/Date registration metadata is safety-validated and normalized away, while schema-significant trigger order remains exact.
+- Scheduler-populated metadata/defaults are safety-normalized while outer trigger order is limited to the canonical form and exact service-observed equivalents.
 - Node and cloudflared are launched directly with Windows-correct quoting and can be stopped only after an immediate full-identity recheck.
 - Signed manifest values are treated as untrusted public-output inputs and must pass strict identifier, commit, timestamp, and compatibility validation.
 - Actual task installation and reboot were not performed because production continuity is protected and the plan assigns that manual evidence to Plan 05-07.
@@ -204,17 +210,25 @@ Final XML compatibility remediation: `972bb97`, `207e633` (test, fix)
 - **Verification:** Empty, spaced, embedded-quote, and trailing-backslash arguments round-trip through real fixture launches and exact identity checks.
 - **Committed in:** `9b1f6dc`, `e6676b8`
 
-**11. [Rule 1 - Correctness] Made strict task XML compatible with Scheduler export normalization**
+**11. [Rule 1 - Correctness] Made registration metadata compatible with Scheduler export normalization**
 - **Found during:** Final re-audit
-- **Issue:** The generated `TimeTrigger` used a schema-invalid child sequence, while strict registration comparison rejected documented Author/Date fields added by the Scheduler service.
-- **Fix:** Emitted and validated `StartBoundary`, `Enabled`, then ordered `Repetition`; accepted only one safe optional Author and Date and normalized both out of semantic drift.
+- **Issue:** Strict registration comparison rejected documented Author/Date fields added by the Scheduler service; the preliminary trigger-order assumption still required a real service check.
+- **Fix:** Accepted only one safe optional Author and Date and normalized both out of semantic drift, then routed trigger ordering to the isolated round-trip in deviation 12.
 - **Files modified:** `scripts/wedig-production-task.ps1`, `tests/phase5-readiness.spec.ts`
 - **Verification:** Desired and service-enriched XML round-trip; wrong order, unexpected/duplicate fields, unsafe Author, and invalid Date fail closed.
 - **Committed in:** `972bb97`, `207e633`
 
+**12. [Rule 1 - Correctness] Made real Scheduler normalization authoritative**
+- **Found during:** Final XSD re-audit and local Scheduler sampling
+- **Issue:** The published base-type sequence and actual Windows exports differ: this host omitted default `Enabled` and `StopAtDurationEnd`, while other exports place explicit Enabled after StartBoundary.
+- **Fix:** Kept the generator XSD-canonical, accepted only the canonical or demonstrated Windows outer forms, and compared repetition children as an exact semantic set with optional false-default normalization.
+- **Files modified:** `scripts/wedig-production-task.ps1`, `scripts/wedig-scheduler-roundtrip.ps1`, `tests/phase5-readiness.spec.ts`
+- **Verification:** The unique real Scheduler fixture passed and was removed; supported forms/permutations pass while repetition-first, duplicate, and unknown children fail closed.
+- **Committed in:** `3bf8d22`, `64ad7cb`
+
 ---
 
-**Total deviations:** 11 auto-fixed (1 blocking, 6 correctness, 3 security/safety, 1 traceability)
+**Total deviations:** 12 auto-fixed (1 blocking, 7 correctness, 3 security/safety, 1 traceability)
 **Impact on plan:** All fixes preserve the planned scope, strengthen exact identity and privacy guarantees, and avoid overstating OPS-02 completion.
 
 ## Issues Encountered
@@ -229,18 +243,19 @@ No live setup was performed. Plan 05-07 must supply the OS-managed task credenti
 
 ## Next Phase Readiness
 
-- Automated lifecycle, schema-compatible exported-task XML inspection, exact process/argv recovery, frozen identity, atomic publication, PID-safe cleanup, privacy, parser, and type checks are green.
+- Automated lifecycle, service-normalized exported-task inspection, exact process/argv recovery, frozen identity, atomic publication, PID-safe cleanup, privacy, parser, and type checks are green.
 - Plan 05-07 can perform the controlled real Scheduled Task install and pre-login reboot proof without changing the checked-in contract.
 
 ## Self-Check: PASSED
 
-- All four implementation files and the focused specification exist.
-- `npx playwright test tests/phase5-readiness.spec.ts --workers=1`: 4 passed.
+- All five implementation files and the focused specification exist.
+- `npx playwright test tests/phase5-readiness.spec.ts --workers=1`: 5 passed in 63.2s.
 - `npm run typecheck`: passed.
-- All three PowerShell scripts parse successfully; `git diff --check` passes.
+- All four PowerShell scripts parse successfully; `git diff --check` passes.
 - Injected extra actions/triggers and signed unfrozen manifests fail closed; changed PID identity is refused during cleanup.
 - Disabled/unknown task XML, same-name other-folder URI, near-match argv spoofing, and changed pre-stop server/tunnel identities fail closed.
-- Scheduler-added Author/Date round-trip without false drift; wrong TimeTrigger order and unexpected/duplicate registration fields fail closed.
+- Scheduler-added Author/Date and defaulted trigger/repetition fields round-trip without false drift; unsupported order and unexpected/duplicate fields fail closed.
+- The real unique Scheduler fixture passed and a read-only cleanup check found no fixture folders afterward.
 - Windows quoting passed empty, embedded-quote, and trailing-backslash round-trip fixtures.
 - No `.gitignore` diff exists against `d89013c183becd31d93c5546fbefddb5fa30cb96`.
 - All implementation commits are present and no live production task, port, tunnel, or data was mutated.
