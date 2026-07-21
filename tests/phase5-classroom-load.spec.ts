@@ -38,7 +38,12 @@ const WORKLOAD_FIXTURE = {
 } as const;
 const EXPECTED_OPERATIONS_PER_ATTEMPT = 474;
 const EXPECTED_RECEIPTS_PER_ATTEMPT = 208;
+const EXPECTED_LATENCY_SAMPLES = { health: 20, snapshot: 200, mutation: 192, publicPage: 5 } as const;
 test.describe.configure({ mode: "serial" });
+
+function latencyFixture(count: number, floor: number) {
+  return Array.from({ length: count }, (_, index) => floor + (index % 7) + 1);
+}
 
 function passingAttempt(attempt: number) {
   return {
@@ -54,14 +59,19 @@ function passingAttempt(attempt: number) {
     },
     workload: Object.fromEntries(Object.entries(WORKLOAD_FIXTURE).map(([name, planned]) => [name, { planned, attempted: planned, passed: planned, failed: 0 }])),
     sizes: { requestBytes: 1, responseBytes: 1, payloadBytes: 1, userTextCodePoints: 1, artifactBytes: 12 * 64 * 1024 },
-    latencySamples: { health: [10, 20], snapshot: [100, 200], mutation: [300, 400], publicPage: [500, 600] },
+    latencySamples: {
+      health: latencyFixture(EXPECTED_LATENCY_SAMPLES.health, 10),
+      snapshot: latencyFixture(EXPECTED_LATENCY_SAMPLES.snapshot, 100),
+      mutation: latencyFixture(EXPECTED_LATENCY_SAMPLES.mutation, 300),
+      publicPage: latencyFixture(EXPECTED_LATENCY_SAMPLES.publicPage, 500),
+    },
     unexpected5xx: 0,
     timeouts: 0,
     eventContinuity: { readers: 12, contiguous: true, gaps: [] as Array<{ category: string }> },
     receiptUniqueness: { accepted: EXPECTED_RECEIPTS_PER_ATTEMPT, unique: EXPECTED_RECEIPTS_PER_ATTEMPT, duplicates: [] },
     artifactChecksums: { expected: 12, matched: 12, mismatches: [] },
     failures: [] as Array<{ operation: string; category: string; status: number | null }>,
-    receiptIds: Array.from({ length: EXPECTED_RECEIPTS_PER_ATTEMPT }, (_, index) => `receipt-${attempt}-${index + 1}`),
+    receiptIds: Array.from({ length: EXPECTED_RECEIPTS_PER_ATTEMPT }, (_, index) => `r${attempt}-${index}`),
   };
 }
 
@@ -83,6 +93,7 @@ function moduleAction(action: string, input?: unknown): ActionResult {
         reportKeys: module.REPORT_KEYS,
         expectedOperationsPerAttempt: module.EXPECTED_OPERATIONS_PER_ATTEMPT,
         expectedReceiptsPerAttempt: module.EXPECTED_RECEIPTS_PER_ATTEMPT,
+        expectedLatencySamples: module.EXPECTED_LATENCY_SAMPLES,
       }),
       validateProfiles: () => input.map(({ name, patch }) => {
         const candidate = structuredClone(module.CLASSROOM_PROFILE);
@@ -117,6 +128,9 @@ function moduleAction(action: string, input?: unknown): ActionResult {
         for (const segment of path.slice(0, -1)) owner = owner[segment];
         const key = path.at(-1);
         if (action === "delete") delete owner[key];
+        else if (action === "drop_sample") owner[key] = owner[key].slice(0, -1);
+        else if (action === "add_sample") owner[key] = [...owner[key], 1];
+        else if (action === "zero_sample") owner[key] = owner[key].map((sample, index) => index === 0 ? 0 : sample);
         else owner[key] = value;
         try {
           const report = module.aggregateClassroomAttempts([candidate, structuredClone(input.control)]);
@@ -170,11 +184,13 @@ test("classroom-v1 locks the exact finite operation totals and release threshold
     thresholds: Record<string, unknown>;
     expectedOperationsPerAttempt: number;
     expectedReceiptsPerAttempt: number;
+    expectedLatencySamples: Record<string, number>;
   }>(moduleAction("contract"));
 
   expect(contract.profile).toEqual(CLASSROOM_PROFILE_FIXTURE);
   expect(contract.expectedOperationsPerAttempt).toBe(EXPECTED_OPERATIONS_PER_ATTEMPT);
   expect(contract.expectedReceiptsPerAttempt).toBe(EXPECTED_RECEIPTS_PER_ATTEMPT);
+  expect(contract.expectedLatencySamples).toEqual(EXPECTED_LATENCY_SAMPLES);
   expect(contract.thresholds).toEqual({
     unexpected5xx: 0,
     timeouts: 0,
@@ -366,7 +382,7 @@ test("claimability rejects every missing extra or altered classroom profile work
     { name: "empty receipts", path: ["receiptIds"], action: "set", value: [] },
     { name: "empty receipt counts", path: ["receiptUniqueness"], action: "set", value: { accepted: 0, unique: 0, duplicates: [] } },
     { name: "receipt count below expected", path: ["receiptUniqueness", "accepted"], action: "set", value: EXPECTED_RECEIPTS_PER_ATTEMPT - 1 },
-    { name: "receipt duplicate", path: ["receiptIds", String(EXPECTED_RECEIPTS_PER_ATTEMPT - 1)], action: "set", value: "receipt-1-1" },
+    { name: "receipt duplicate", path: ["receiptIds", String(EXPECTED_RECEIPTS_PER_ATTEMPT - 1)], action: "set", value: "r1-0" },
     { name: "failures omitted", path: ["failures"], action: "delete" },
     { name: "unexpected failures field", path: ["unknownFailures"], action: "set", value: 1 },
     { name: "unexpected 5xx omitted", path: ["unexpected5xx"], action: "delete" },
@@ -381,6 +397,33 @@ test("claimability rejects every missing extra or altered classroom profile work
   const passing = valueOf<Record<string, unknown>>(moduleAction("aggregate", [base, control]));
   expect(passing.claimable).toBe(true);
   expect(passing.totals).toEqual({ planned: 948, attempted: 948, passed: 948, failed: 0 });
+});
+
+test("claimability requires the exact complete latency sample denominator for every measured class", () => {
+  const base = passingAttempt(1), control = passingAttempt(2);
+  const mutations: Array<{ name: string; path: Array<string>; action: string; value?: unknown }> = [];
+  for (const name of Object.keys(EXPECTED_LATENCY_SAMPLES)) {
+    mutations.push(
+      { name: `${name} omitted`, path: ["latencySamples", name], action: "delete" },
+      { name: `${name} missing sample`, path: ["latencySamples", name], action: "drop_sample" },
+      { name: `${name} extra sample`, path: ["latencySamples", name], action: "add_sample" },
+      { name: `${name} failed sample`, path: ["latencySamples", name], action: "zero_sample" },
+    );
+  }
+  mutations.push({ name: "unknown measured class", path: ["latencySamples", "other"], action: "set", value: [1] });
+  const outcomes = valueOf<Array<{ name: string; claimable: boolean; failedAttempts: number; failures: number }>>(
+    moduleAction("claimMutations", { base, control, mutations }),
+  );
+  expect(outcomes).toHaveLength(17);
+  expect(outcomes.every((outcome) => !outcome.claimable && outcome.failedAttempts >= 1 && outcome.failures >= 1)).toBe(true);
+  const passing = valueOf<Record<string, unknown>>(moduleAction("aggregate", [base, control]));
+  expect(passing.claimable).toBe(true);
+  expect(passing.latency).toEqual({
+    health: { p50: 14, p95: 17, max: 17, sampleCount: 40 },
+    snapshot: { p50: 104, p95: 107, max: 107, sampleCount: 400 },
+    mutation: { p50: 304, p95: 307, max: 307, sampleCount: 384 },
+    publicPage: { p50: 503, p95: 505, max: 505, sampleCount: 10 },
+  });
 });
 
 test("Markdown evidence reports the measured envelope units thresholds and every redacted failure without averages", () => {

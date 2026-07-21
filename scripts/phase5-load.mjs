@@ -41,6 +41,13 @@ export const EXPECTED_RECEIPTS_PER_ATTEMPT = CLASSROOM_PROFILE.members
   + CLASSROOM_PROFILE.tasks
   + CLASSROOM_PROFILE.artifacts;
 
+export const EXPECTED_LATENCY_SAMPLES = Object.freeze({
+  health: CLASSROOM_PROFILE.healthChecks,
+  snapshot: CLASSROOM_PROFILE.snapshots,
+  mutation: CLASSROOM_PROFILE.presenceWrites + CLASSROOM_PROFILE.messages + CLASSROOM_PROFILE.tasks + CLASSROOM_PROFILE.artifacts,
+  publicPage: CLASSROOM_PROFILE.publicPages,
+});
+
 export const METRIC_DEFINITIONS = Object.freeze({
   requestBytes: "UTF-8 bytes via Buffer.byteLength(serialized request, utf8)",
   responseBytes: "UTF-8 bytes via Buffer.byteLength(serialized response, utf8)",
@@ -314,6 +321,7 @@ function safeAttempt(attempt, expectedAttempt) {
   const latencyShapeValid = exactKeys(attempt?.latencySamples, LATENCY_CLASSES)
     && LATENCY_CLASSES.every((name) => {
       try {
+        if (!Array.isArray(attempt.latencySamples[name]) || attempt.latencySamples[name].length !== EXPECTED_LATENCY_SAMPLES[name]) return false;
         latencySummary(attempt.latencySamples[name]);
         return true;
       } catch {
