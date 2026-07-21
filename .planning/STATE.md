@@ -5,15 +5,15 @@ milestone_name: milestone
 current_phase: 04
 current_phase_name: Reviewed Artifacts and Causal Collaboration UX
 status: executing
-stopped_at: Completed 04-01-PLAN.md
-last_updated: "2026-07-21T07:56:31.371Z"
+stopped_at: Completed 04-02-PLAN.md
+last_updated: "2026-07-21T08:15:16.461Z"
 last_activity: 2026-07-21
 last_activity_desc: Phase 4 planning and validation contracts completed
 progress:
   total_phases: 4
   completed_phases: 3
   total_plans: 37
-  completed_plans: 32
+  completed_plans: 33
 ---
 
 # Project State
@@ -28,11 +28,11 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 ## Current Position
 
 Phase: 04 (Reviewed Artifacts and Causal Collaboration UX) — EXECUTING
-Plan: 1 of 6
+Plan: 2 of 6
 Status: Ready to execute
 Last activity: 2026-07-21 — Phase 4 planning and validation contracts completed
 
-Progress: [█████████░] 86%
+Progress: [█████████░] 89%
 
 ## Performance Metrics
 
@@ -89,6 +89,7 @@ Progress: [█████████░] 86%
 | Phase 03 P12 | 19min | 3 tasks | 7 files |
 | Phase 03 P13 | 102min | 3 tasks | 11 files |
 | Phase 04 P01 | 25min | 3 tasks | 6 files |
+| Phase 04 P02 | 18min | 3 tasks | 11 files |
 
 ## Accumulated Context
 
@@ -143,6 +144,9 @@ Recent decisions affecting current work:
 - [Phase 04]: A lineage has one current head in v1; concurrent successors from the same predecessor do not branch. — Deterministic exact-revision review and publication require a unique current head.
 - [Phase 04]: Browser submissions record null run provenance, while resident-agent submissions require an active same-room/member/task run. — The server must not invent browser provenance or accept spoofed agent execution identity.
 - [Phase 04]: The compatibility artifact.submitted event remains alongside artifact.revision_submitted during Phase 4 reader migration. — Existing reviewer wakeup routing stays valid while exact-revision consumers move to the new canonical event.
+- [Phase 04]: Every approved room member may review, but the producer cannot review its own exact revision. — Authorization remains transport-neutral while the domain enforces real reviewer separation.
+- [Phase 04]: Only a host browser may append publication decisions; MCP intentionally exposes no publication tool. — Human publication is a non-delegable governance boundary.
+- [Phase 04]: Completion uses the current lineage head independent approval and exact host publication rather than mutable status mirrors. — A successor cannot inherit review or publication from its predecessor.
 
 ### Pending Todos
 
@@ -165,6 +169,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-21T07:56:31.362Z
-Stopped at: Completed 04-01-PLAN.md
+Last session: 2026-07-21T08:15:16.449Z
+Stopped at: Completed 04-02-PLAN.md
 Resume file: None
