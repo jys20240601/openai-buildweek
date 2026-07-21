@@ -315,7 +315,9 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     // projected presence value; a transient working claim never reaches the working office state.
     const members = (next.members ?? []).map((member): LiveMember => ({
       id: member.id, displayName: member.displayName, role: member.role, agentLabel: member.agentLabel || "AI",
-      online: agentsRef.current.find((agent) => agent.memberId === member.id)?.agentPresence !== "disconnected" && member.online !== false,
+      // A resident connector can disconnect while its human owner is still present in the room.
+      // Keep the mole's visibility on the room heartbeat; agentPresence owns only the agent state.
+      online: member.online !== false,
       state: (() => {
         const projected = agentsRef.current.find((agent) => agent.memberId === member.id)?.agentPresence;
         if (projected) return PRESENCE_OFFICE_STATE[projected];

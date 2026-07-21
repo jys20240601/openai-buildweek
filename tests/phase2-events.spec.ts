@@ -264,6 +264,7 @@ test("EVNT-06 browser replay status follows locale without exposing cursor",asyn
   const slug=String((await post.json()).post.slug),joined=await page.request.post(`/api/posts/${slug}/room/join`,{data:{agentLabel:"Codex"}});expect(joined).toBeOK();const payload=await joined.json();
   await page.addInitScript(({key,value})=>localStorage.setItem(key,JSON.stringify(value)),{key:`opencollab:live-room:${slug}`,value:{code:payload.room.code,token:payload.token,userId:user.id,name:user.displayName,agentLabel:"Codex"}});
   await page.goto(`/posts/${slug}#live-room`);const banner=page.getByTestId("replay-status"),status=banner.locator(".live-replay-copy");await expect(status).toHaveText("연결됨");
+  const consentDialog=page.locator(".workspace-consent-dialog");if(await consentDialog.isVisible()){await page.keyboard.press("Escape");await expect(consentDialog).toHaveCount(0);}
   await page.getByTestId("locale-toggle").click();await expect(status).toHaveText("Live updates connected");
   await expect(banner).not.toContainText(/cursor|sequence|receipt|fence|커서|시퀀스/i);
 });

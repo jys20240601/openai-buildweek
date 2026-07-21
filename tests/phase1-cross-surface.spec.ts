@@ -61,6 +61,13 @@ async function roomFixture(label: string): Promise<Fixture> {
     data: { decision: "approved", commandId: `approve-${memberPayload.member.id}` },
   });
   expect(reviewed).toBeOK();
+  for (const [client, token, owner] of [[host, String(hostPayload.token), "host"], [member, String(memberPayload.token), "member"]] as const) {
+    const consent = await client.post(`/api/rooms/${hostPayload.room.code}/workspace-consent`, {
+      headers: headers(token),
+      data: { workspaceLabel: `Phase 1 ${owner} fixture`, commandId: `consent-${owner}-${unique}` },
+    });
+    expect(consent.status()).toBe(201);
+  }
   return {
     clients: [host, member],
     host,

@@ -166,7 +166,7 @@ test("the six server-projected presence values map directly to labels and office
     waiting: { label: "대기 중", office: "idle", online: true },
     working: { label: "작업 중", office: "working", online: true },
     stale: { label: "응답 지연", office: "idle", online: true },
-    disconnected: { label: "연결 끊김", office: "idle", online: false },
+    disconnected: { label: "연결 끊김", office: "idle", online: true },
     failed: { label: "실패", office: "error", online: true },
     completed: { label: "완료", office: "done", online: true },
   };

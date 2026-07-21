@@ -41,6 +41,25 @@ async function storedSession(page: Page, slug: string): Promise<RoomSession> {
   return page.evaluate((value) => JSON.parse(localStorage.getItem(`opencollab:live-room:${value}`) || "{}") as RoomSession, slug);
 }
 
+async function acceptWorkspaceConsent(page: Page) {
+  const dialog = page.locator(".workspace-consent-dialog");
+  const opened = await dialog.waitFor({ state: "visible", timeout: 10_000 }).then(() => true, () => false);
+  if (!opened) await page.locator("button.consent-review").click();
+  await expect(dialog).toBeVisible({ timeout: 10_000 });
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await dialog.locator(".workspace-label input").fill("Phase 1 regression workspace");
+    await dialog.locator(".consent-check input").check();
+    const submit = dialog.locator("button.consent-primary");
+    await expect(submit).toBeEnabled();
+    await submit.click();
+    const closed = await dialog.waitFor({ state: "detached", timeout: 10_000 }).then(() => true, () => false);
+    if (closed) return;
+    const retry = dialog.locator(".consent-error button");
+    if (await retry.isVisible()) await retry.click();
+  }
+  await expect(dialog).toHaveCount(0);
+}
+
 async function createPost(client: APIRequestContext, suffix: string) {
   const response = await client.post("/api/posts", {
     data: {
@@ -74,6 +93,7 @@ async function uiFixture(browser: Browser, baseURL: string, label: string): Prom
   await host.getByRole("button", { name: "협업 참여" }).click();
   await expect(host.getByTestId("live-room")).toContainText(hostName, { timeout: 10_000 });
   const hostSession = await storedSession(host, slug);
+  await acceptWorkspaceConsent(host);
 
   await member.goto(path);
   await member.getByRole("button", { name: "협업 참여" }).click();
@@ -143,6 +163,7 @@ test("membership, protected state, legal task actions, stale recovery, and focus
     await expect(request).toBeVisible({ timeout: 10_000 });
     await request.getByRole("button", { name: "승인" }).click();
     await expect(member.getByTestId("live-room")).toContainText(protectedCanary, { timeout: 10_000 });
+    await acceptWorkspaceConsent(member);
     const approvedSession = await storedSession(member, fixture.slug);
 
     await host.getByLabel("작업 담당자").selectOption({ label: memberName });
@@ -216,6 +237,7 @@ test("rendered task controls collect real reasons for change request, rejection,
     const request = host.getByTestId("join-requests").filter({ hasText: memberName });
     await request.getByRole("button", { name: "승인" }).click();
     await expect(member.getByTestId("live-room")).toHaveAttribute("data-membership", "active", { timeout: 10_000 });
+    await acceptWorkspaceConsent(member);
 
     await host.getByLabel("작업 담당자").selectOption({ label: memberName });
     await host.getByLabel("작업 제목").fill("전환 사유 검증");
@@ -261,7 +283,7 @@ test("rendered task controls collect real reasons for change request, rejection,
 });
 
 test("artifact retries reuse one operation key until the submitted input changes", async ({ browser }, testInfo) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   const fixture = await uiFixture(browser, String(testInfo.project.use.baseURL), "artifact-retry");
   const { host, member, code, memberName } = fixture;
   const keys: string[] = [];
@@ -269,6 +291,7 @@ test("artifact retries reuse one operation key until the submitted input changes
     await host.getByTestId("join-requests").filter({ hasText: memberName }).getByRole("button", { name: "승인" }).click();
     await expect(member.getByTestId("live-room")).toHaveAttribute("data-membership", "active", { timeout: 10_000 });
     const session = await storedSession(member, fixture.slug);
+    await acceptWorkspaceConsent(member);
     await member.route(`**/api/rooms/${code}/artifacts`, async (route) => {
       if (route.request().method() !== "POST") { await route.continue(); return; }
       const input = route.request().postDataJSON() as { idempotencyKey: string };
@@ -287,20 +310,21 @@ test("artifact retries reuse one operation key until the submitted input changes
     const submit = panel.getByRole("button", { name: "작업물 제출" });
     await text.fill("ambiguous artifact");
     await submit.click();
-    await expect(panel.getByTestId("artifact-row")).toHaveCount(1, { timeout: 10_000 });
+    await expect(panel.getByTestId("artifact-row")).toHaveCount(1, { timeout: 30_000 });
     await submit.click();
     await expect.poll(() => keys.length).toBe(2);
     expect(keys[1]).toBe(keys[0]);
-    await expect(submit).toBeEnabled();
+    await expect(submit).toBeEnabled({ timeout: 15_000 });
     await expect(text).toHaveValue("");
 
     await text.fill("committed before edit");
     await submit.click();
-    await expect(panel.getByTestId("artifact-row")).toHaveCount(2, { timeout: 10_000 });
+    await expect(panel.getByTestId("artifact-row")).toHaveCount(2, { timeout: 30_000 });
     await text.fill("changed after loss");
     await submit.click();
     await expect.poll(() => keys.length).toBe(4);
     expect(keys[3]).not.toBe(keys[2]);
+    await expect(submit).toBeEnabled({ timeout: 15_000 });
     const stored = await member.context().request.get(`/api/rooms/${code}/artifacts`, { headers: authorization(session.token) });
     expect(stored).toBeOK();
     expect((await stored.json()).artifacts).toHaveLength(3);
@@ -323,6 +347,7 @@ test("loading, retryable, revoked, credential, and host audit panels fail closed
     await expect(request).toBeVisible({ timeout: 10_000 });
     await request.getByRole("button", { name: "승인" }).click();
     await expect(member.getByTestId("live-room")).toContainText(memberName, { timeout: 10_000 });
+    await acceptWorkspaceConsent(member);
 
     await host.context().request.post(`/api/rooms/${code}/messages`, {
       headers: authorization(hostSession.token),
@@ -358,7 +383,7 @@ test("loading, retryable, revoked, credential, and host audit panels fail closed
 
     await host.getByRole("heading", { name: "연결 관리" }).scrollIntoViewIfNeeded();
     const credentialRows = host.getByTestId("credential-row");
-    await expect(credentialRows).toHaveCount(3, { timeout: 10_000 });
+    await expect(credentialRows).toHaveCount(4, { timeout: 10_000 });
     const credentialsResponse = await host.context().request.get(`/api/rooms/${code}/credentials`, { headers: authorization(hostSession.token) });
     expect(credentialsResponse).toBeOK();
     const credentials = (await credentialsResponse.json()).credentials as Array<{ id: string; credentialClass: string; current: boolean }>;
@@ -371,7 +396,7 @@ test("loading, retryable, revoked, credential, and host audit panels fail closed
     await expect(oneDialog).toContainText("이 연결 해제: 선택한 세션만 즉시 종료합니다. 다른 연결은 유지됩니다.");
     await oneDialog.getByRole("button", { name: "선택한 연결 해제" }).click();
     await expect(launchRows.filter({ hasText: "해제됨" })).toHaveCount(1);
-    await expect(credentialRows.filter({ hasText: "활성" })).toHaveCount(2);
+    await expect(credentialRows.filter({ hasText: "활성" })).toHaveCount(3);
 
     await host.getByRole("button", { name: "모든 연결 해제" }).click();
     const allDialog = host.getByRole("dialog", { name: "모든 연결 해제" });
@@ -472,6 +497,7 @@ test("a mention call pauses while chat has focus and resumes after blur", async 
   try {
     await host.getByTestId("join-requests").filter({ hasText: memberName }).getByRole("button", { name: "승인" }).click();
     await expect(member.getByTestId("live-room")).toHaveAttribute("data-membership", "active", { timeout: 10_000 });
+    await acceptWorkspaceConsent(member);
     const chat = member.getByLabel("공용 채팅");
     await chat.focus();
     const callBody = `@${memberName} 회의 자리로 와 줘`;
@@ -497,6 +523,7 @@ test("runtime reduced-motion changes stop active Phaser traversal", async ({ bro
   try {
     await host.getByTestId("join-requests").filter({ hasText: memberName }).getByRole("button", { name: "승인" }).click();
     await expect(member.getByTestId("live-room")).toHaveAttribute("data-membership", "active", { timeout: 10_000 });
+    await acceptWorkspaceConsent(member);
     const game = member.getByTestId("pixel-office-game");
     await game.focus();
     await member.keyboard.down("d");
@@ -519,6 +546,7 @@ test("a lost mention-assignment response retries with the same operation and no 
   try {
     await host.getByTestId("join-requests").filter({ hasText: memberName }).getByRole("button", { name: "승인" }).click();
     await expect(member.getByTestId("live-room")).toHaveAttribute("data-membership", "active", { timeout: 10_000 });
+    await acceptWorkspaceConsent(member);
     let responseLost = false;
     await host.route(`**/api/rooms/${code}/mention-assignments`, async (route) => {
       if(responseLost){await route.continue();return;}
