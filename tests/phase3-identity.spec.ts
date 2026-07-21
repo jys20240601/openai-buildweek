@@ -1,4 +1,5 @@
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { expect, request as playwrightRequest, test, type APIRequestContext } from "@playwright/test";
 
@@ -82,6 +83,27 @@ async function mcpResult(response: Awaited<ReturnType<typeof mcp>>) {
   const rpc = JSON.parse(data!.slice(6)) as { result?: { structuredContent?: Record<string, unknown>; isError?: boolean }; error?: unknown };
   return rpc.result ?? { structuredContent: { error: rpc.error }, isError: true };
 }
+
+function seedWakeup(code: string, memberId: string, label: string) {
+  const database = new DatabaseSync(databasePath), id = randomUUID(), now = new Date().toISOString();
+  try {
+    const room = database.prepare("SELECT id FROM rooms WHERE code=?").get(code) as { id: string };
+    const source = database.prepare("SELECT id FROM room_events WHERE room_id=? ORDER BY sequence DESC LIMIT 1").get(room.id) as { id: string };
+    database.prepare(`INSERT INTO agent_wakeups(id,room_id,source_event_id,target_member_id,wakeup_kind,state,version,fence_generation,created_at)
+      VALUES(?,?,?,?,?,'queued',0,0,?)`).run(id, room.id, source.id, memberId, `task.${label}`, now);
+    return id;
+  } finally { database.close(); }
+}
+
+async function claimRun(api: APIRequestContext, code: string, memberId: string, agentToken: string, label: string) {
+  const response = await api.post(`/api/rooms/${code}/runs`, { headers: auth(agentToken), data: {
+    wakeupId: seedWakeup(code, memberId, label), expectedVersion: 0, expectedFence: 0, commandId: `claim-${label}`,
+  } });
+  expect(response.status()).toBe(201);
+  return response.json() as Promise<{ token: string; run: { id: string; version: number; fenceGeneration: number } }>;
+}
+
+const ownAgent = (items: Array<Record<string, unknown>>, memberId: string) => items.find((item) => item.memberId === memberId)!;
 
 test("AGNT-08 runtime identity is verified only by the closed server allowlist", async () => {
   const room = await fixture("runtime");
@@ -208,4 +230,103 @@ test("connector handshake is idempotent and REST MCP share receipts projections 
   } finally {
     await room.api.dispose();
   }
+});
+
+test("AGNT-07 six presence values follow one server-only precedence without client timers", async () => {
+  const room = await fixture("presence");
+  try {
+    expect(ownAgent(await agents(room.api, room.code, room.token), room.memberId)).toMatchObject({ agentPresence: "disconnected" });
+    const agent = await issueAgent(room.api, room.code, room.token, "presence-agent");
+    expect((await report(room.api, room.code, agent.token, "presence-report")).status()).toBe(201);
+    expect(ownAgent(await agents(room.api, room.code, room.token), room.memberId)).toMatchObject({ agentPresence: "waiting" });
+
+    const task = await room.api.post(`/api/rooms/${room.code}/tasks`, { headers: auth(room.token), data: {
+      ownerMemberId: room.memberId, title: "Presence must ignore tasks", acceptanceCriteria: "Still waiting", commandId: "presence-task",
+    } });
+    expect(task.status()).toBe(201);
+    expect(await room.api.post(`/api/rooms/${room.code}/heartbeat`, { headers: auth(agent.token), data: {
+      state: "working", detail: "client claim", commandId: "presence-heartbeat",
+    } })).toBeOK();
+    expect(ownAgent(await agents(room.api, room.code, room.token), room.memberId)).toMatchObject({ agentPresence: "waiting" });
+
+    const claimed = await claimRun(room.api, room.code, room.memberId, agent.token, "presence-run");
+    const running = await room.api.patch(`/api/rooms/${room.code}/runs/${claimed.run.id}`, { headers: auth(claimed.token), data: {
+      action: "transition", toState: "running", expectedVersion: claimed.run.version, expectedFence: claimed.run.fenceGeneration,
+      commandId: "presence-running", toolActions: 0,
+    } });
+    expect(running).toBeOK();
+    expect(ownAgent(await agents(room.api, room.code, room.token), room.memberId)).toMatchObject({ agentPresence: "working" });
+
+    const database = new DatabaseSync(databasePath);
+    try {
+      const old = new Date(Date.now() - 10 * 60_000).toISOString(), now = new Date().toISOString();
+      database.prepare("UPDATE connector_sessions SET last_activity_at=? WHERE member_id=? AND ended_at IS NULL").run(old, room.memberId);
+      expect(ownAgent(await agents(room.api, room.code, room.token), room.memberId)).toMatchObject({ agentPresence: "working" });
+      database.prepare("UPDATE agent_runs SET state='done',active_credential_id=NULL,terminal_reason='completed',completed_at=?,updated_at=? WHERE id=?").run(now, now, claimed.run.id);
+      expect(ownAgent(await agents(room.api, room.code, room.token), room.memberId)).toMatchObject({ agentPresence: "stale" });
+      database.prepare("UPDATE connector_sessions SET last_activity_at=? WHERE member_id=? AND ended_at IS NULL").run(now, room.memberId);
+      expect(ownAgent(await agents(room.api, room.code, room.token), room.memberId)).toMatchObject({ agentPresence: "completed" });
+      database.prepare("UPDATE agent_runs SET state='failed',terminal_reason='execution_failed',completed_at=NULL,failed_at=?,updated_at=? WHERE id=?").run(now, now, claimed.run.id);
+      expect(ownAgent(await agents(room.api, room.code, room.token), room.memberId)).toMatchObject({ agentPresence: "failed" });
+      database.prepare("UPDATE connector_sessions SET ended_at=?,end_reason='connector_shutdown' WHERE member_id=? AND ended_at IS NULL").run(now, room.memberId);
+      expect(ownAgent(await agents(room.api, room.code, room.token), room.memberId)).toMatchObject({ agentPresence: "disconnected" });
+    } finally { database.close(); }
+  } finally { await room.api.dispose(); }
+});
+
+test("AGNT-06 host revoke atomically ends connector authority and scopes run diagnostics", async () => {
+  const room = await fixture("revoke"), member = await joinMember(room, "revoke");
+  try {
+    const memberAgent = await issueAgent(member.api, room.code, member.token, "revoke-member-agent");
+    const hostAgent = await issueAgent(room.api, room.code, room.token, "revoke-host-agent");
+    expect((await report(member.api, room.code, memberAgent.token, "revoke-member-report")).status()).toBe(201);
+    const claimed = await claimRun(member.api, room.code, member.memberId, memberAgent.token, "revoke-run");
+    const runningResponse = await member.api.patch(`/api/rooms/${room.code}/runs/${claimed.run.id}`, { headers: auth(claimed.token), data: {
+      action: "transition", toState: "running", expectedVersion: claimed.run.version, expectedFence: claimed.run.fenceGeneration,
+      commandId: "revoke-running", resumeThreadId: "11111111-1111-4111-8111-111111111111", toolActions: 0,
+    } });
+    expect(runningResponse).toBeOK();
+    const running = (await runningResponse.json()).run as { version: number; fenceGeneration: number };
+
+    const memberRuns = (await (await member.api.get(`/api/rooms/${room.code}/runs`, { headers: auth(member.token) })).json()).runs as Array<Record<string, unknown>>;
+    for (const field of ["roomId", "wakeupId", "sourceEventId", "causeEventId", "cursor", "fenceGeneration", "version", "resumeThreadId"])
+      expect(memberRuns[0]).not.toHaveProperty(field);
+    const hostRuns = (await (await room.api.get(`/api/rooms/${room.code}/runs`, { headers: auth(room.token) })).json()).runs as Array<Record<string, unknown>>;
+    const target = hostRuns.find((run) => run.id === claimed.run.id)!;
+    expect(target).not.toHaveProperty("resumeThreadId");
+    expect(target.allowedActions).toEqual(expect.arrayContaining(["cancel", "revoke"]));
+    const ownerRuns = (await (await member.api.get(`/api/rooms/${room.code}/runs`, { headers: auth(memberAgent.token) })).json()).runs as Array<Record<string, unknown>>;
+    expect(ownerRuns.find((run) => run.id === claimed.run.id)).toMatchObject({ resumeThreadId: "11111111-1111-4111-8111-111111111111" });
+
+    const route = `/api/rooms/${room.code}/runs/${claimed.run.id}`, input = {
+      action: "revoke", expectedVersion: running.version, expectedFence: running.fenceGeneration, commandId: "revoke-authority",
+    };
+    expect((await member.api.patch(route, { headers: auth(member.token), data: input })).status()).toBe(403);
+    expect((await room.api.patch(route, { headers: auth(hostAgent.token), data: input })).status()).toBe(403);
+    const stale = await room.api.patch(route, { headers: auth(room.token), data: { ...input, expectedVersion: running.version - 1, commandId: "revoke-stale" } });
+    expect(stale.status()).toBe(409);
+    expect(await stale.json()).toMatchObject({ errorCode: "STALE_VERSION" });
+
+    const revoked = await room.api.patch(route, { headers: auth(room.token), data: input });
+    expect(revoked).toBeOK();
+    const outcome = await revoked.json();
+    expect(outcome).toMatchObject({ memberId: member.memberId, terminatedRuns: 1, replayed: false, receipt: expect.any(Object) });
+    const replay = await mcpResult(await mcp(room.api, room.token, "revoke_connector_authority", { runId: claimed.run.id, ...input }));
+    expect(replay.structuredContent).toMatchObject({ memberId: member.memberId, terminatedRuns: 1, replayed: true, receipt: outcome.receipt });
+
+    const database = new DatabaseSync(databasePath);
+    try {
+      expect(database.prepare("SELECT revoked_at FROM credentials WHERE id=?").get(memberAgent.credentialId)).toMatchObject({ revoked_at: expect.any(String) });
+      expect(database.prepare("SELECT ended_at,end_reason FROM connector_sessions WHERE member_id=? ORDER BY started_at DESC LIMIT 1").get(member.memberId))
+        .toMatchObject({ ended_at: expect.any(String), end_reason: "authority_revoked" });
+      expect(database.prepare("SELECT state,terminal_reason,version,fence_generation,active_credential_id FROM agent_runs WHERE id=?").get(claimed.run.id))
+        .toMatchObject({ state: "cancelled", terminal_reason: "credential_revoked", version: running.version + 1, fence_generation: running.fenceGeneration + 1, active_credential_id: null });
+      expect(database.prepare("SELECT COUNT(*) count FROM room_events WHERE room_id=(SELECT id FROM rooms WHERE code=?) AND event_type='agent.authority.revoked'").get(room.code)).toMatchObject({ count: 1 });
+    } finally { database.close(); }
+    const nextWakeup = seedWakeup(room.code, member.memberId, "revoke-next");
+    expect((await member.api.post(`/api/rooms/${room.code}/runs`, { headers: auth(memberAgent.token), data: {
+      wakeupId: nextWakeup, expectedVersion: 0, expectedFence: 0, commandId: "revoked-next-claim",
+    } })).status()).toBe(401);
+    expect(ownAgent(await agents(room.api, room.code, room.token), member.memberId)).toMatchObject({ connected: false, agentPresence: "disconnected" });
+  } finally { await Promise.all([room.api.dispose(), member.api.dispose()]); }
 });
