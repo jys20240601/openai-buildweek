@@ -249,7 +249,13 @@ test("responsive overflow contains fifty rows and adversarial long text locally"
   await page.route(`**/api/posts/${fixture.slug}/artifacts`, async (route) => route.fulfill({
     status: 200,
     contentType: "application/json",
-    body: JSON.stringify({ scope: "public", artifacts: [{ id: "artifact-long", authorName: "나".repeat(200), fileName: `${"긴-파일-이름-".repeat(28)}.md`, mediaType: "text/markdown", byteSize: 1024, status: "approved", reviewNote: null, createdAt: "2026-07-20T00:00:00.000Z" }] }),
+    body: JSON.stringify({ scope: "public", artifacts: [{
+      id: "artifact-long", outcome: "published", authorName: "나".repeat(200), fileName: `${"긴-파일-이름-".repeat(28)}.md`, mediaType: "text/markdown",
+      byteSize: 1024, sha256: "a".repeat(64), createdAt: "2026-07-20T00:00:00.000Z", revisionNumber: 1, previousRevisionNumber: null,
+      task: null, run: null, runAvailability: "browser_submission", independentReviews: [], independentReviewAvailability: "none_recorded",
+      publication: { hostName: "공개 담당자", note: "반응형 공개 근거", createdAt: "2026-07-20T00:01:00.000Z", decisionVersion: 1, provenanceAvailability: "recorded" },
+      limitations: null, limitationsAvailability: "none_recorded", priorDecisions: [], legacy: false,
+    }] }),
   }));
   await page.goto(`/posts/${fixture.slug}`);
   await expect(page.getByTestId("task-card")).toHaveCount(50);
