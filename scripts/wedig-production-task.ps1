@@ -173,12 +173,12 @@ function New-ExactTaskXml {
   [void](Add-TaskXmlElement $document $logon "Enabled" "true")
   [void](Add-TaskXmlElement $document $logon "UserId" $PrincipalUser)
   $time = Add-TaskXmlElement $document $triggers "TimeTrigger"
+  [void](Add-TaskXmlElement $document $time "StartBoundary" ((Get-Date).AddMinutes(1).ToString("yyyy-MM-ddTHH:mm:ss")))
+  [void](Add-TaskXmlElement $document $time "Enabled" "true")
   $repetition = Add-TaskXmlElement $document $time "Repetition"
   [void](Add-TaskXmlElement $document $repetition "Interval" "PT1M")
   [void](Add-TaskXmlElement $document $repetition "Duration" "P3650D")
   [void](Add-TaskXmlElement $document $repetition "StopAtDurationEnd" "false")
-  [void](Add-TaskXmlElement $document $time "StartBoundary" ((Get-Date).AddMinutes(1).ToString("yyyy-MM-ddTHH:mm:ss")))
-  [void](Add-TaskXmlElement $document $time "Enabled" "true")
   $principals = Add-TaskXmlElement $document $task "Principals"
   $principal = Add-TaskXmlElement $document $principals "Principal"
   $principal.SetAttribute("id", "Author")
@@ -221,6 +221,12 @@ function Test-ExactChildNames {
   return $actual.Count -eq $wanted.Count -and ($actual -join "|") -ceq ($wanted -join "|")
 }
 
+function Test-ExactChildOrder {
+  param($Node, [string[]]$Expected)
+  $actual = @(Get-ElementChildren $Node | ForEach-Object { $_.LocalName })
+  return $actual.Count -eq $Expected.Count -and ($actual -join "|") -ceq ($Expected -join "|")
+}
+
 function Get-OnlyChild {
   param($Node, [string]$Name)
   $matches = @(Get-ElementChildren $Node | Where-Object { $_.LocalName -ceq $Name })
@@ -241,6 +247,28 @@ function Test-ChildText {
   return $null -ne $child -and [string]$child.InnerText -ceq $Expected -and (Test-ExactAttributes $child @()) -and (Get-ElementChildren $child).Count -eq 0
 }
 
+function Test-ServiceRegistrationMetadata {
+  param($Registration)
+  $authorNodes = @(Get-ElementChildren $Registration | Where-Object { $_.LocalName -ceq "Author" })
+  $dateNodes = @(Get-ElementChildren $Registration | Where-Object { $_.LocalName -ceq "Date" })
+  if ($authorNodes.Count -gt 1 -or $dateNodes.Count -gt 1) { return $false }
+  if ($authorNodes.Count -eq 1) {
+    $author = $authorNodes[0]
+    $value = [string]$author.InnerText
+    if (-not (Test-ExactAttributes $author @()) -or (Get-ElementChildren $author).Count -ne 0 -or
+        $value.Length -lt 1 -or $value.Length -gt 256 -or $value -cne $value.Trim() -or $value -match '[\x00-\x1F\x7F<>]') { return $false }
+  }
+  if ($dateNodes.Count -eq 1) {
+    $date = $dateNodes[0]
+    $value = [string]$date.InnerText
+    $parsed = [DateTimeOffset]::MinValue
+    if (-not (Test-ExactAttributes $date @()) -or (Get-ElementChildren $date).Count -ne 0 -or
+        $value -notmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})$' -or
+        -not [DateTimeOffset]::TryParse($value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsed)) { return $false }
+  }
+  return $true
+}
+
 function Test-ExactTaskXml {
   param([string]$XmlText)
   if ([string]::IsNullOrWhiteSpace($XmlText)) { return $false }
@@ -254,9 +282,14 @@ function Test-ExactTaskXml {
     foreach ($element in @($document.SelectNodes("//*"))) { if ($element.NamespaceURI -cne $namespace) { return $false } }
 
     $registration = Get-OnlyChild $task "RegistrationInfo"
-    if (-not (Test-ExactAttributes $registration @()) -or -not (Test-ExactChildNames $registration @("URI", "Description")) -or
+    $registrationNames = @(Get-ElementChildren $registration | ForEach-Object { $_.LocalName })
+    if (-not (Test-ExactAttributes $registration @()) -or
+        @($registrationNames | Where-Object { $_ -cnotin @("URI", "Description", "Author", "Date") }).Count -gt 0 -or
+        @($registrationNames | Where-Object { $_ -ceq "URI" }).Count -ne 1 -or
+        @($registrationNames | Where-Object { $_ -ceq "Description" }).Count -ne 1 -or
         -not (Test-ChildText $registration "URI" "$TaskPath$TaskName") -or
-        -not (Test-ChildText $registration "Description" "Exact one-shot WeDig production ensure task")) { return $false }
+        -not (Test-ChildText $registration "Description" "Exact one-shot WeDig production ensure task") -or
+        -not (Test-ServiceRegistrationMetadata $registration)) { return $false }
 
     $triggers = Get-OnlyChild $task "Triggers"
     if (-not (Test-ExactAttributes $triggers @()) -or -not (Test-ExactChildNames $triggers @("BootTrigger", "LogonTrigger", "TimeTrigger"))) { return $false }
@@ -266,7 +299,7 @@ function Test-ExactTaskXml {
     if (-not (Test-ExactAttributes $boot @()) -or -not (Test-ExactChildNames $boot @("Enabled")) -or -not (Test-ChildText $boot "Enabled" "true") -or
         -not (Test-ExactAttributes $logon @()) -or -not (Test-ExactChildNames $logon @("Enabled", "UserId")) -or
         -not (Test-ChildText $logon "Enabled" "true") -or -not (Test-ChildText $logon "UserId" $PrincipalUser) -or
-        -not (Test-ExactAttributes $time @()) -or -not (Test-ExactChildNames $time @("Repetition", "StartBoundary", "Enabled")) -or
+        -not (Test-ExactAttributes $time @()) -or -not (Test-ExactChildOrder $time @("StartBoundary", "Enabled", "Repetition")) -or
         -not (Test-ChildText $time "Enabled" "true")) { return $false }
     $boundary = Get-OnlyChild $time "StartBoundary"
     $parsedBoundary = [DateTime]::MinValue
@@ -274,7 +307,7 @@ function Test-ExactTaskXml {
         [string]$boundary.InnerText -notmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$' -or
         -not [DateTime]::TryParse([string]$boundary.InnerText, [ref]$parsedBoundary)) { return $false }
     $repetition = Get-OnlyChild $time "Repetition"
-    if (-not (Test-ExactAttributes $repetition @()) -or -not (Test-ExactChildNames $repetition @("Interval", "Duration", "StopAtDurationEnd")) -or
+    if (-not (Test-ExactAttributes $repetition @()) -or -not (Test-ExactChildOrder $repetition @("Interval", "Duration", "StopAtDurationEnd")) -or
         -not (Test-ChildText $repetition "Interval" "PT1M") -or -not (Test-ChildText $repetition "Duration" "P3650D") -or
         -not (Test-ChildText $repetition "StopAtDurationEnd" "false")) { return $false }
 
