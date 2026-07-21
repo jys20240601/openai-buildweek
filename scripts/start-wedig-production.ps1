@@ -3,6 +3,7 @@ param(
   [string]$SettingsPath,
   [ValidateRange(0, 65535)]
   [int]$ExpectedPort = 0,
+  [string]$QuoteArgumentsJson,
   [switch]$Json
 )
 
@@ -12,6 +13,47 @@ $ErrorActionPreference = "Stop"
 function Full-Path {
   param([string]$Value)
   return [IO.Path]::GetFullPath($Value)
+}
+
+function ConvertTo-WindowsCommandLineArgument {
+  param([AllowEmptyString()][string]$Value)
+  if ($Value.Length -gt 0 -and $Value -notmatch '[\s"]') { return $Value }
+  $builder = [Text.StringBuilder]::new()
+  [void]$builder.Append('"')
+  $backslashes = 0
+  foreach ($character in $Value.ToCharArray()) {
+    if ($character -eq '\') {
+      $backslashes++
+      continue
+    }
+    if ($character -eq '"') {
+      [void]$builder.Append(('\' * (($backslashes * 2) + 1)))
+      [void]$builder.Append('"')
+    } else {
+      if ($backslashes -gt 0) { [void]$builder.Append(('\' * $backslashes)) }
+      [void]$builder.Append($character)
+    }
+    $backslashes = 0
+  }
+  if ($backslashes -gt 0) { [void]$builder.Append(('\' * ($backslashes * 2))) }
+  [void]$builder.Append('"')
+  return $builder.ToString()
+}
+
+function ConvertTo-WindowsCommandLine {
+  param([string[]]$Values)
+  return (($Values | ForEach-Object { ConvertTo-WindowsCommandLineArgument $_ }) -join " ")
+}
+
+if ($QuoteArgumentsJson) {
+  try {
+    $parsedQuoteValues = $QuoteArgumentsJson | ConvertFrom-Json
+    $quoteValues = @()
+    foreach ($value in $parsedQuoteValues) { $quoteValues += [string]$value }
+  } catch { throw "The argument quoting fixture is invalid." }
+  $quoted = ConvertTo-WindowsCommandLine $quoteValues
+  if ($Json) { Write-Output ([ordered]@{ commandLine = $quoted } | ConvertTo-Json -Compress) } else { Write-Output $quoted }
+  exit 0
 }
 
 $projectRoot = Full-Path (Split-Path -Parent $PSScriptRoot)
@@ -25,18 +67,15 @@ $expectedBuildId = $null
 $expectedSchemaVersion = $null
 $localOrigin = "http://127.0.0.1:3108"
 $publicOrigin = "https://wedig.dev"
-$serverExecutable = "C:\Program Files\nodejs\npm.cmd"
-$serverArguments = @("run", "classroom:prod")
-$expectedServerExecutableName = "node.exe"
-$expectedServerCommandFragments = @($projectRoot, "next", "start", "--port 3108")
+$serverExecutable = Full-Path ((Get-Command node.exe -ErrorAction Stop).Source)
+$serverArguments = @((Join-Path $projectRoot "node_modules\next\dist\bin\next"), "start", "--hostname", "0.0.0.0", "--port", "3108")
 $cloudflaredExecutable = Join-Path $env:LOCALAPPDATA "cloudflared\cloudflared.exe"
 $tunnelConfig = Join-Path $env:USERPROFILE ".cloudflared\config.yml"
 $tunnelName = "wedig-prod"
 $tunnelMetricsPort = 20242
 $tunnelMetricsUrl = "http://127.0.0.1:20242/metrics"
 $tunnelArguments = @("tunnel", "--config", $tunnelConfig, "--metrics", "127.0.0.1:20242", "run", $tunnelName)
-$expectedTunnelExecutableName = "cloudflared.exe"
-$expectedTunnelCommandFragments = @($tunnelConfig, $tunnelName, "127.0.0.1:20242")
+$stopIdentityFixturePath = $null
 
 if ($SettingsPath) {
   $SettingsPath = Full-Path $SettingsPath
@@ -54,15 +93,12 @@ if ($SettingsPath) {
   $publicOrigin = ([string]$settings.publicOrigin).TrimEnd("/")
   $serverExecutable = Full-Path ([string]$settings.server.executable)
   $serverArguments = @($settings.server.arguments | ForEach-Object { [string]$_ })
-  $expectedServerExecutableName = [string]$settings.server.expectedExecutableName
-  $expectedServerCommandFragments = @($settings.server.expectedCommandFragments | ForEach-Object { [string]$_ })
   $cloudflaredExecutable = Full-Path ([string]$settings.tunnel.executable)
   $tunnelConfig = Full-Path ([string]$settings.tunnel.configPath)
   $tunnelName = [string]$settings.tunnel.name
   $tunnelArguments = @($settings.tunnel.arguments | ForEach-Object { [string]$_ })
-  $expectedTunnelExecutableName = [string]$settings.tunnel.expectedExecutableName
-  $expectedTunnelCommandFragments = @($settings.tunnel.expectedCommandFragments | ForEach-Object { [string]$_ })
   $tunnelMetricsUrl = [string]$settings.tunnel.metricsUrl
+  if ($settings.stopIdentityFixturePath) { $stopIdentityFixturePath = Full-Path ([string]$settings.stopIdentityFixturePath) }
 }
 
 if ($port -lt 1 -or $port -gt 65535 -or $startupTimeoutSeconds -lt 1 -or $startupTimeoutSeconds -gt 120) {
@@ -72,6 +108,7 @@ if ($ExpectedPort -gt 0 -and $port -ne $ExpectedPort) { throw "The launcher port
 if ($SettingsPath -and $port -eq 3108 -and $projectRoot -cne (Full-Path (Split-Path -Parent $PSScriptRoot))) {
   throw "A custom settings file cannot redirect the production port to another repository."
 }
+if ($stopIdentityFixturePath -and $port -eq 3108) { throw "A stop-identity fixture cannot target the production port." }
 
 New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
 $emptyInput = Join-Path $outputDir "wedig-empty-input.txt"
@@ -83,37 +120,104 @@ function Write-WeDigLog {
   Add-Content -LiteralPath (Join-Path $outputDir "wedig-startup.log") -Value "[$timestamp] $Message" -Encoding utf8
 }
 
-function Join-ProcessArguments {
-  param([string[]]$Values)
-  return (($Values | ForEach-Object {
-    if ($_ -match '[\s"]') { '"' + ($_.Replace('"', '\"')) + '"' } else { $_ }
-  }) -join " ")
+if (-not ("WeDig.NativeCommandLine" -as [type])) {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+namespace WeDig {
+  public static class NativeCommandLine {
+    [DllImport("shell32.dll", SetLastError = true)]
+    private static extern IntPtr CommandLineToArgvW([MarshalAs(UnmanagedType.LPWStr)] string commandLine, out int argumentCount);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr memory);
+    public static string[] Split(string commandLine) {
+      int count;
+      IntPtr argv = CommandLineToArgvW(commandLine, out count);
+      if (argv == IntPtr.Zero) throw new InvalidOperationException("Command line parsing failed.");
+      try {
+        var values = new List<string>(count);
+        for (int index = 0; index < count; index++) {
+          IntPtr value = Marshal.ReadIntPtr(argv, index * IntPtr.Size);
+          values.Add(Marshal.PtrToStringUni(value));
+        }
+        return values.ToArray();
+      } finally { LocalFree(argv); }
+    }
+  }
+}
+'@
 }
 
-function Test-CommandIdentity {
-  param($Process, [string]$ExecutableName, [string[]]$Fragments)
-  if (-not $Process -or [string]$Process.Name -ine $ExecutableName) { return $false }
-  $command = [string]$Process.CommandLine
-  foreach ($fragment in $Fragments) {
-    if ([string]::IsNullOrWhiteSpace($fragment) -or $command.IndexOf($fragment, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
-      return $false
+function Get-ProcessIdentity {
+  param([int]$ProcessId)
+  $process = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
+  if (-not $process -or [string]::IsNullOrWhiteSpace([string]$process.ExecutablePath) -or
+      [string]::IsNullOrWhiteSpace([string]$process.CommandLine) -or -not $process.CreationDate) { return $null }
+  try {
+    $created = if ($process.CreationDate -is [DateTime]) {
+      ([DateTime]$process.CreationDate).ToUniversalTime()
+    } else {
+      [Management.ManagementDateTimeConverter]::ToDateTime([string]$process.CreationDate).ToUniversalTime()
     }
+    return [pscustomobject][ordered]@{
+      processId = [int]$process.ProcessId
+      executablePath = Full-Path ([string]$process.ExecutablePath)
+      creationTimeUtc = $created.ToString("o")
+      argv = @([WeDig.NativeCommandLine]::Split([string]$process.CommandLine))
+    }
+  } catch { return $null }
+}
+
+function Test-ExactLaunchIdentity {
+  param($Identity, [string]$ExecutablePath, [string[]]$Arguments)
+  if (-not $Identity -or [string]$Identity.executablePath -ine (Full-Path $ExecutablePath)) { return $false }
+  $actual = @($Identity.argv | ForEach-Object { [string]$_ })
+  $expected = @((Full-Path $ExecutablePath)) + @($Arguments)
+  if ($actual.Count -ne $expected.Count) { return $false }
+  for ($index = 0; $index -lt $expected.Count; $index++) {
+    if ($index -eq 0) {
+      if ([string]$actual[$index] -ine [string]$expected[$index]) { return $false }
+    } elseif ([string]$actual[$index] -cne [string]$expected[$index]) { return $false }
   }
   return $true
 }
 
+function Test-SameProcessIdentity {
+  param($Expected, $Actual)
+  if (-not $Expected -or -not $Actual -or [int]$Expected.processId -ne [int]$Actual.processId -or
+      [string]$Expected.executablePath -ine [string]$Actual.executablePath -or
+      [string]$Expected.creationTimeUtc -cne [string]$Actual.creationTimeUtc) { return $false }
+  return (ConvertTo-Json @($Expected.argv) -Compress) -ceq (ConvertTo-Json @($Actual.argv) -Compress)
+}
+
+function Read-StopIdentity {
+  param($Discovered)
+  if (-not $stopIdentityFixturePath) { return $Discovered }
+  try { return Get-Content -Raw -LiteralPath $stopIdentityFixturePath | ConvertFrom-Json } catch { throw "The stop-identity fixture is invalid." }
+}
+
+function Stop-ExactProcess {
+  param($Expected, [string]$ExecutablePath, [string[]]$Arguments)
+  $current = Get-ProcessIdentity ([int]$Expected.processId)
+  if (-not (Test-SameProcessIdentity $Expected $current) -or -not (Test-ExactLaunchIdentity $current $ExecutablePath $Arguments)) {
+    throw "Refused to stop a PID whose executable, creation time, or normalized argv changed."
+  }
+  Stop-Process -Id ([int]$current.processId) -Force
+}
+
 function Get-PortProcesses {
   $found = @()
-  foreach ($connection in @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)) {
-    $process = Get-CimInstance Win32_Process -Filter "ProcessId = $($connection.OwningProcess)" -ErrorAction SilentlyContinue
-    if ($process) { $found += $process }
+  foreach ($processId in @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | ForEach-Object { [int]$_.OwningProcess } | Sort-Object -Unique)) {
+    $identity = Get-ProcessIdentity $processId
+    if ($identity) { $found += $identity }
   }
-  return @($found | Sort-Object ProcessId -Unique)
+  return @($found)
 }
 
 function Get-WeDigListenerProcess {
-  foreach ($process in @(Get-PortProcesses)) {
-    if (Test-CommandIdentity $process $expectedServerExecutableName $expectedServerCommandFragments) { return $process }
+  foreach ($identity in @(Get-PortProcesses)) {
+    if (Test-ExactLaunchIdentity $identity $serverExecutable $serverArguments) { return $identity }
   }
   return $null
 }
@@ -141,14 +245,16 @@ function Wait-ForHealth {
 }
 
 function Start-WeDigServer {
-  Start-Process -FilePath $serverExecutable -ArgumentList (Join-ProcessArguments $serverArguments) -WorkingDirectory $projectRoot `
+  Start-Process -FilePath $serverExecutable -ArgumentList (ConvertTo-WindowsCommandLine $serverArguments) -WorkingDirectory $projectRoot `
     -WindowStyle Hidden -RedirectStandardInput $emptyInput -RedirectStandardOutput (Join-Path $outputDir "wedig-prod-server.log") `
     -RedirectStandardError (Join-Path $outputDir "wedig-prod-server-error.log") | Out-Null
 }
 
 function Get-ExactTunnelProcess {
-  foreach ($process in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -ieq $expectedTunnelExecutableName })) {
-    if (Test-CommandIdentity $process $expectedTunnelExecutableName $expectedTunnelCommandFragments) { return $process }
+  $candidateName = [IO.Path]::GetFileName($cloudflaredExecutable).Replace("'", "''")
+  foreach ($process in @(Get-CimInstance Win32_Process -Filter "Name = '$candidateName'" -ErrorAction SilentlyContinue)) {
+    $identity = Get-ProcessIdentity ([int]$process.ProcessId)
+    if (Test-ExactLaunchIdentity $identity $cloudflaredExecutable $tunnelArguments) { return $identity }
   }
   return $null
 }
@@ -201,7 +307,7 @@ if ($listeners.Count -gt 0 -and -not $wedigListener) {
 }
 
 if ($wedigListener -and -not (Get-Health $localOrigin)) {
-  Stop-Process -Id $wedigListener.ProcessId -Force
+  Stop-ExactProcess (Read-StopIdentity $wedigListener) $serverExecutable $serverArguments
   $wedigListener = $null
 }
 if (-not $wedigListener) {
@@ -222,11 +328,11 @@ if (-not (Test-Path -LiteralPath $cloudflaredExecutable -PathType Leaf) -or -not
 }
 $namedTunnel = Get-ExactTunnelProcess
 if ($namedTunnel -and (Get-TunnelConnectionCount) -lt 1) {
-  Stop-Process -Id $namedTunnel.ProcessId -Force
+  Stop-ExactProcess (Read-StopIdentity $namedTunnel) $cloudflaredExecutable $tunnelArguments
   $namedTunnel = $null
 }
 if (-not $namedTunnel) {
-  Start-Process -FilePath $cloudflaredExecutable -ArgumentList (Join-ProcessArguments $tunnelArguments) -WorkingDirectory $projectRoot `
+  Start-Process -FilePath $cloudflaredExecutable -ArgumentList (ConvertTo-WindowsCommandLine $tunnelArguments) -WorkingDirectory $projectRoot `
     -WindowStyle Hidden -RedirectStandardInput $emptyInput -RedirectStandardOutput (Join-Path $outputDir "wedig-tunnel.log") `
     -RedirectStandardError (Join-Path $outputDir "wedig-tunnel-error.log") | Out-Null
 }
