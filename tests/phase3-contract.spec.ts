@@ -34,6 +34,13 @@ async function joinMember(room: Awaited<ReturnType<typeof fixture>>, label: stri
   expect(issued.status()).toBe(201);
   return { api, token: String(payload.token), memberId: String(payload.member.id), agentToken: String((await issued.json()).token) };
 }
+async function reportConnector(api: APIRequestContext, code: string, token: string, commandId: string) {
+  const response = await api.post(`/api/rooms/${code}/connector`, { headers: auth(token), data: {
+    connectorVersion: "1.0.0", runtimeName: "codex", runtimeVersion: "0.144.6",
+    codexAvailable: true, nodeSupported: true, loginPresent: true, commandId,
+  } });
+  expect(response.status()).toBe(201);
+}
 type Proposal = { ownerMemberId: string; role: string; taskTitle: string; acceptanceCriteria: string };
 const proposal = (ownerMemberId: string, role: string): Proposal => ({ ownerMemberId, role, taskTitle: `${role} task`, acceptanceCriteria: `${role} accepted` });
 
@@ -57,6 +64,8 @@ async function tools(api: APIRequestContext, token: string) {
 
 async function twoAgents(label: string) {
   const room = await fixture(label), first = await joinMember(room, `${label}-alpha`), second = await joinMember(room, `${label}-beta`);
+  await reportConnector(first.api, room.code, first.agentToken, `connector-${label}-alpha`);
+  await reportConnector(second.api, room.code, second.agentToken, `connector-${label}-beta`);
   return { room, first, second };
 }
 
