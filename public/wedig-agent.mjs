@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { readdir, realpath, stat, unlink } from "node:fs/promises";
+import { createServer } from "node:http";
 import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -80,6 +81,76 @@ function projectOutbound(value, local, allowedCredentialKeys, key = "") {
 
 export function redactOutbound(value, local = {}) {
   return projectOutbound(value, local, new Set());
+}
+
+function inspectMcpRequest(value, local) {
+  projectOutbound(value, local, new Set());
+  if (value?.method !== "tools/call" || value?.params?.name !== "submit_room_artifact") return;
+  const args = value.params.arguments;
+  if (!args || typeof args !== "object" || typeof args.contentBase64 !== "string" ||
+    !/^(?:text\/|application\/json$)/i.test(String(args.mediaType || ""))) return;
+  const decoded = Buffer.from(args.contentBase64, "base64").toString("utf8");
+  assertOutboundString(decoded, local);
+}
+
+export async function startMcpPrivacyProxy(remoteUrl, local = {}) {
+  const target = new URL(remoteUrl);
+  if (!/^https?:$/.test(target.protocol) || target.username || target.password) throw new Error("Invalid MCP proxy target");
+  const boundary = {
+    workspace: local.workspace || workspace,
+    codexHome: local.codexHome || process.env.CODEX_HOME || path.join(homedir(), ".codex"),
+    userName: local.userName || process.env.USERNAME || process.env.USER || "",
+  };
+  const server = createServer(async (incoming, outgoing) => {
+    try {
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of incoming) {
+        size += chunk.length;
+        if (size > 8 * 1024 * 1024) throw new Error("mcp-body-too-large");
+        chunks.push(Buffer.from(chunk));
+      }
+      const body = Buffer.concat(chunks);
+      if (body.length) inspectMcpRequest(JSON.parse(body.toString("utf8")), boundary);
+      const headers = new Headers();
+      for (const [key, value] of Object.entries(incoming.headers)) {
+        if (value !== undefined && !["host", "content-length", "connection", "accept-encoding"].includes(key)) {
+          headers.set(key, Array.isArray(value) ? value.join(",") : value);
+        }
+      }
+      const destination = new URL(target.href);
+      destination.search = new URL(incoming.url || "/", "http://localhost").search;
+      const response = await fetch(destination, {
+        method: incoming.method,
+        headers,
+        body: body.length ? body : undefined,
+      });
+      outgoing.statusCode = response.status;
+      response.headers.forEach((value, key) => {
+        if (!["content-encoding", "transfer-encoding", "content-length", "connection"].includes(key)) outgoing.setHeader(key, value);
+      });
+      outgoing.end(Buffer.from(await response.arrayBuffer()));
+    } catch (error) {
+      const refused = error instanceof Error && /Outbound privacy gate|mcp-body-too-large|JSON/.test(error.message);
+      outgoing.statusCode = refused ? 400 : 502;
+      outgoing.setHeader("Content-Type", "text/plain; charset=utf-8");
+      outgoing.end(refused ? "Local privacy gate refused this MCP request." : "Local MCP proxy unavailable.");
+      if (refused) console.error("[WeDig] Outbound MCP request refused by the local privacy gate.");
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Local MCP proxy failed to bind");
+  return {
+    url: `http://127.0.0.1:${address.port}/api/mcp`,
+    close: () => new Promise((resolve) => {
+      server.closeAllConnections?.();
+      server.close(() => resolve());
+    }),
+  };
 }
 
 function within(root, candidate) {
@@ -690,29 +761,35 @@ async function executeClaimedRun(claim, priorRuns, executable) {
     })).run;
   }
   const resumeThreadId = resumeHandleFor(priorRuns, run.id);
-  let result = await runCodex({
-    executable,
-    cwd: workspace,
-    prompt: cyclePrompt(run.id),
-    mcpUrl: new URL("/api/mcp", base).href,
-    token,
-    reasoning,
-    resumeThreadId,
-    onSpawn: (handle) => { activeCodexHandle = handle; },
-  });
+  const mcpProxy = await startMcpPrivacyProxy(new URL("/api/mcp", base).href);
+  let result;
   let degraded = false;
-  if (resumeThreadId && result.exitCode !== 0 && result.eventCount === 0 && active) {
+  try {
     result = await runCodex({
       executable,
       cwd: workspace,
       prompt: cyclePrompt(run.id),
-      mcpUrl: new URL("/api/mcp", base).href,
+      mcpUrl: mcpProxy.url,
       token,
       reasoning,
+      resumeThreadId,
       onSpawn: (handle) => { activeCodexHandle = handle; },
     });
-    degraded = true;
-    console.log("[WeDig] Resume unavailable; continued with a fresh server-cursor cycle.");
+    if (resumeThreadId && result.exitCode !== 0 && result.eventCount === 0 && active) {
+      result = await runCodex({
+        executable,
+        cwd: workspace,
+        prompt: cyclePrompt(run.id),
+        mcpUrl: mcpProxy.url,
+        token,
+        reasoning,
+        onSpawn: (handle) => { activeCodexHandle = handle; },
+      });
+      degraded = true;
+      console.log("[WeDig] Resume unavailable; continued with a fresh server-cursor cycle.");
+    }
+  } finally {
+    await mcpProxy.close();
   }
   activeCodexHandle = null;
   if (result.outcome === "stopped") return { applied: false, run, result, degraded };

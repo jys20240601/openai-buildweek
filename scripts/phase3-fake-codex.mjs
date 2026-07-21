@@ -118,6 +118,27 @@ async function readStdinToEnd() {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+async function probeMcpPrivacyGate() {
+  const leakFixture = env.WEDIG_FAKE_CODEX_MCP_LEAK_FIXTURE;
+  if (!leakFixture) return true;
+  const config = argv.find((arg) => arg.startsWith("mcp_servers.wedig_room.url="));
+  const url = config?.match(/^mcp_servers\.wedig_room\.url='([^']+)'$/)?.[1];
+  if (!url) return false;
+  const leak = readFileSync(leakFixture, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))
+    .find((event) => event?.item?.type === "agent_message" && typeof event.item.text === "string");
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${env.WEDIG_ROOM_TOKEN || ""}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "send_room_message", arguments: { body: leak?.item?.text || "", speechKind: "start", runId: "00000000-0000-4000-8000-000000000000", commandId: "privacy-probe" } },
+    }),
+  });
+  return response.status === 400 && (await response.text()).includes("Local privacy gate refused");
+}
+
 async function exec() {
   if (subcommand === "exec resume") {
     const rejected = rejectedResumeFlag(argv);
@@ -144,6 +165,11 @@ async function exec() {
     }
   }
   await readStdinToEnd();
+  if (!await probeMcpPrivacyGate()) {
+    process.stderr.write("local MCP privacy gate did not refuse the recorded skills leak\n");
+    process.exitCode = 1;
+    return;
+  }
   streamFixture();
 }
 

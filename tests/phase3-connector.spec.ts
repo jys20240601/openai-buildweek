@@ -711,7 +711,10 @@ test("consent gates execution, confines the workspace, and keeps local facts out
         code: room.code,
         workspace,
         origin: proxy.origin,
-        extraEnv: { WEDIG_FAKE_CODEX_REQUIRE_AGENTS_MARKER: "LOCAL_GUIDANCE_ONLY" },
+        extraEnv: {
+          WEDIG_FAKE_CODEX_REQUIRE_AGENTS_MARKER: "LOCAL_GUIDANCE_ONLY",
+          WEDIG_FAKE_CODEX_MCP_LEAK_FIXTURE: fixture("skills-leak.jsonl"),
+        },
       });
       expect((await activeRun.closed).code).toBe(0);
       const execs = argvEntries().slice(beforeActive).filter((entry) => entry.subcommand.startsWith("exec"));
@@ -726,6 +729,7 @@ test("consent gates execution, confines the workspace, and keeps local facts out
       expect(wire).not.toMatch(/\\\\[^\\\s]+\\/);
       expect(wire).not.toContain("C:/Users/J");
       expect(wire).not.toMatch(/rollout|doctor|stderr|reasoning_summary|LOCAL_GUIDANCE_ONLY/i);
+      expect(proxy.requests.some((entry) => entry.pathname === "/api/mcp")).toBe(false);
       const allowed = [
         /^\/api\/agent-launch\/exchange$/,
         new RegExp(`^/api/rooms/${room.code}/(?:workspace-consent|connector|event-range|runs|agent-token)`),
