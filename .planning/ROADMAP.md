@@ -228,7 +228,7 @@ Plans:
 
 **Wave 3** *(blocked on Wave 2 completion)*
 
-- [ ] 04-03-PLAN.md — Causal timeline and server-derived mention movement
+- [x] 04-03-PLAN.md — Causal timeline and server-derived mention movement
 
 **Wave 4** *(blocked on Wave 3 completion)*
 

@@ -5,15 +5,15 @@ milestone_name: milestone
 current_phase: 04
 current_phase_name: Reviewed Artifacts and Causal Collaboration UX
 status: executing
-stopped_at: Completed 04-02-PLAN.md
-last_updated: "2026-07-21T08:15:16.461Z"
+stopped_at: Completed 04-03-PLAN.md
+last_updated: "2026-07-21T08:32:00.000Z"
 last_activity: 2026-07-21
-last_activity_desc: Phase 4 planning and validation contracts completed
+last_activity_desc: Phase 4 causal timeline and server-owned mention movement completed
 progress:
   total_phases: 4
   completed_phases: 3
   total_plans: 37
-  completed_plans: 33
+  completed_plans: 34
 ---
 
 # Project State
@@ -28,17 +28,17 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 ## Current Position
 
 Phase: 04 (Reviewed Artifacts and Causal Collaboration UX) — EXECUTING
-Plan: 2 of 6
+Plan: 3 of 6
 Status: Ready to execute
-Last activity: 2026-07-21 — Phase 4 planning and validation contracts completed
+Last activity: 2026-07-21 — Phase 4 causal timeline and server-owned mention movement completed
 
-Progress: [█████████░] 89%
+Progress: [█████████░] 92%
 
 ## Performance Metrics
 
 **Velocity:**
 
-- Total plans completed: 31
+- Total plans completed: 34
 - Average duration: 29 min
 - Total execution time: 2.2 hours
 
@@ -90,6 +90,7 @@ Progress: [█████████░] 89%
 | Phase 03 P13 | 102min | 3 tasks | 11 files |
 | Phase 04 P01 | 25min | 3 tasks | 6 files |
 | Phase 04 P02 | 18min | 3 tasks | 11 files |
+| Phase 04 P03 | 10min | 3 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -147,6 +148,8 @@ Recent decisions affecting current work:
 - [Phase 04]: Every approved room member may review, but the producer cannot review its own exact revision. — Authorization remains transport-neutral while the domain enforces real reviewer separation.
 - [Phase 04]: Only a host browser may append publication decisions; MCP intentionally exposes no publication tool. — Human publication is a non-delegable governance boundary.
 - [Phase 04]: Completion uses the current lineage head independent approval and exact host publication rather than mutable status mirrors. — A successor cannot inherit review or publication from its predecessor.
+- [Phase 04]: Exact normalized mentions refuse duplicate names, multiple targets, self targets, and ineligible members. — Text may select one participant but never coordinates or authority.
+- [Phase 04]: The protected causal timeline projects room_events.sequence and joins speech from authorized message rows. — Replay must not create a second log or copy message bodies into event payloads.
 
 ### Pending Todos
 
@@ -170,5 +173,5 @@ Items acknowledged and carried forward from previous milestone close:
 ## Session Continuity
 
 Last session: 2026-07-21T08:15:16.449Z
-Stopped at: Completed 04-02-PLAN.md
+Stopped at: Completed 04-03-PLAN.md
 Resume file: None
