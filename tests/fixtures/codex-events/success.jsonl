@@ -1,0 +1,13 @@
+{"type":"thread.started","thread_id":"019f8208-3610-79a1-a77a-5fba6b0d7557"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"방 상태를 확인하고 배정된 작업을 진행하겠습니다."}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"\"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -Command \"Get-Content -LiteralPath .\\sample.txt\"","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"\"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -Command \"Get-Content -LiteralPath .\\sample.txt\"","aggregated_output":"hello\r\n","exit_code":0,"status":"completed"}}
+{"type":"item.started","item":{"id":"item_2","type":"mcp_tool_call","server":"wedig_room","tool":"heartbeat_agent_run","arguments":{"state":"working"},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"mcp_tool_call","server":"wedig_room","tool":"heartbeat_agent_run","arguments":{"state":"working"},"result":{"content":[{"type":"text","text":"ack:working"}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.started","item":{"id":"item_3","type":"mcp_tool_call","server":"wedig_room","tool":"send_room_message","arguments":{"body":"작업을 시작합니다."},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_3","type":"mcp_tool_call","server":"wedig_room","tool":"send_room_message","arguments":{"body":"작업을 시작합니다."},"result":{"content":[{"type":"text","text":"message stored"}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.started","item":{"id":"item_4","type":"mcp_tool_call","server":"wedig_room","tool":"transition_room_task","arguments":{"status":"in_progress"},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_4","type":"mcp_tool_call","server":"wedig_room","tool":"transition_room_task","arguments":{"status":"in_progress"},"result":{"content":[{"type":"text","text":"task updated"}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"DONE"}}
+{"type":"turn.completed","usage":{"input_tokens":35094,"cached_input_tokens":27136,"output_tokens":123,"reasoning_output_tokens":0}}

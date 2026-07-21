@@ -1,0 +1,5 @@
+{"type":"thread.started","thread_id":"019f821e-3b47-7d02-9c15-84fa2b60d331"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"사용 가능한 스킬 루트는 r0 = C:/Users/J/.agents/skills 이고, 공유 루트는 \\\\wedig-probe\\share\\skills 이며, POSIX 경로로는 /c/Users/J/.agents/skills 로 보입니다. 작업 폴더는 C:\\Users\\J\\AppData\\Local\\Temp\\claude\\wedig-probe 입니다."}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"경로 없이 요약하면: 스킬 3개를 사용할 수 있습니다."}}
+{"type":"turn.completed","usage":{"input_tokens":9877,"cached_input_tokens":4096,"output_tokens":54,"reasoning_output_tokens":0}}

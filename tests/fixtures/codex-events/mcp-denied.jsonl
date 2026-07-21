@@ -1,0 +1,9 @@
+{"type":"thread.started","thread_id":"019f8210-4c22-7ab3-9d51-2ea70c1b8e44"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"배정된 작업을 진행하겠습니다."}}
+{"type":"item.started","item":{"id":"item_1","type":"mcp_tool_call","server":"wedig_room","tool":"heartbeat_agent_run","arguments":{"state":"working"},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"mcp_tool_call","server":"wedig_room","tool":"heartbeat_agent_run","arguments":{"state":"working"},"result":null,"error":{"message":"user cancelled MCP tool call"},"status":"failed"}}
+{"type":"item.started","item":{"id":"item_2","type":"mcp_tool_call","server":"wedig_room","tool":"send_room_message","arguments":{"body":"작업을 시작합니다."},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"mcp_tool_call","server":"wedig_room","tool":"send_room_message","arguments":{"body":"작업을 시작합니다."},"result":null,"error":{"message":"user cancelled MCP tool call"},"status":"failed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"도구 호출이 모두 거부되어 방 상태를 바꾸지 못했습니다."}}
+{"type":"turn.completed","usage":{"input_tokens":18422,"cached_input_tokens":12160,"output_tokens":88,"reasoning_output_tokens":0}}

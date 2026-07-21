@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"019f8208-3610-79a1-a77a-5fba6b0d7557"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"이전 턴에서 sample.txt 를 읽어 hello 를 확인했고, 배정된 작업을 in_progress 로 전환했습니다."}}
+{"type":"turn.completed","usage":{"input_tokens":36110,"cached_input_tokens":34944,"output_tokens":41,"reasoning_output_tokens":0}}

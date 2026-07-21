@@ -1,0 +1,8 @@
+{"type":"thread.started","thread_id":"019f8223-91ac-7e55-a07d-1b8c3e4d2200"}
+{"type":"turn.started"}
+{"type":"item.updated","item":{"id":"item_0","type":"command_execution","command":"\"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -Command \"Start-Sleep -Seconds 1\"","aggregated_output":"partial","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"reasoning_summary","text":"방 상태를 먼저 확인한 뒤 작업 전환을 시도해야 한다고 판단했다."}}
+{"type":"item.completed","item":{"id":"item_2","type":"web_search","query":"codex exec resume flag surface"}}
+{"type":"codex.future_event","payload":{"note":"fabricated event type reserved for reducer tolerance"}}
+{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"턴을 끝내지 못했습니다."}}
+{"type":"turn.failed","error":{"message":"stream disconnected before completion"}}
