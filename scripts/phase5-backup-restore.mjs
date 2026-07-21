@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
@@ -12,12 +13,14 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import path from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 
 const MANIFEST_NAME = "manifest.json";
 const MANIFEST_DIGEST_NAME = "manifest.sha256";
 const DATABASE_NAME = "database.sqlite";
+const RESTORED_DATABASE_NAME = "opencollab.sqlite";
 const SNAPSHOT_SCHEMA_VERSION = 1;
 const PRODUCTION_PORT = 3108;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
@@ -371,6 +374,268 @@ function validateBackupInputs(values) {
   return { workspace, databasePath, artifactRoot, backupRoot, destination, staging };
 }
 
+function validateVerifyInputs(values) {
+  const workspace = path.resolve(values.workspace);
+  const snapshotRoot = path.resolve(values.snapshot);
+  assertExistingCanonical(workspace, "directory", "WORKSPACE_NOT_FOUND");
+  assertExistingCanonical(snapshotRoot, "directory", "SNAPSHOT_NOT_FOUND");
+  return { workspace, snapshotRoot };
+}
+
+function validateRestoreInputs(values) {
+  const workspace = path.resolve(values.workspace);
+  const snapshotRoot = path.resolve(values.snapshot);
+  const restoreRoot = path.resolve(values["restore-root"]);
+  const target = path.resolve(values.target);
+  const dist = path.resolve(values.dist);
+  const portText = values.port;
+  if (!/^\d+$/u.test(portText)) fail("INVALID_PORT");
+  const port = Number(portText);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) fail("INVALID_PORT");
+  if (port === PRODUCTION_PORT) fail("PRODUCTION_PORT_REFUSED");
+  assertExistingCanonical(workspace, "directory", "WORKSPACE_NOT_FOUND");
+  assertExistingCanonical(snapshotRoot, "directory", "SNAPSHOT_NOT_FOUND");
+  assertNotProductionTarget(restoreRoot, workspace);
+  assertNotProductionTarget(target, workspace);
+  assertNotProductionTarget(dist, workspace);
+  if (overlaps(snapshotRoot, restoreRoot) || overlaps(snapshotRoot, target)) fail("SOURCE_TARGET_OVERLAP");
+  if (!contained(target, restoreRoot) || existsSync(target)) fail("RESTORE_TARGET_REFUSED");
+  if (!contained(dist, target) || existsSync(dist)) fail("DIST_TARGET_REFUSED");
+
+  const restoreRootExists = existsSync(restoreRoot);
+  if (restoreRootExists) {
+    assertExistingCanonical(restoreRoot, "directory", "RESTORE_ROOT_REFUSED");
+  } else {
+    const restoreParent = path.dirname(restoreRoot);
+    assertExistingCanonical(restoreParent, "directory", "RESTORE_ROOT_REFUSED");
+    if (samePath(restoreParent, restoreRoot)) fail("RESTORE_ROOT_REFUSED");
+  }
+  const targetParent = path.dirname(target);
+  if (existsSync(targetParent)) {
+    assertExistingCanonical(targetParent, "directory", "RESTORE_TARGET_REFUSED");
+    if (!contained(targetParent, restoreRoot, true)) fail("RESTORE_TARGET_REFUSED");
+  } else if (!samePath(targetParent, restoreRoot) || restoreRootExists) {
+    fail("RESTORE_TARGET_REFUSED");
+  }
+  return { workspace, snapshotRoot, restoreRoot, restoreRootExists, target, dist, port };
+}
+
+function copyRestoredState(snapshotRoot, stagingRoot, manifest) {
+  const dataRoot = path.join(stagingRoot, "data");
+  const artifactRoot = path.join(dataRoot, "artifacts");
+  mkdirSync(artifactRoot, { recursive: true });
+  const sourceDatabase = manifestFile(snapshotRoot, manifest.database.path);
+  const restoredDatabase = path.join(dataRoot, RESTORED_DATABASE_NAME);
+  copyFileSync(sourceDatabase, restoredDatabase);
+  for (const artifact of manifest.artifacts) {
+    const source = manifestFile(snapshotRoot, artifact.path);
+    const relative = artifact.path.split("/").slice(1);
+    const destination = path.resolve(artifactRoot, ...relative);
+    if (!contained(destination, artifactRoot)) fail("INVALID_ARTIFACT_PATH");
+    mkdirSync(path.dirname(destination), { recursive: true });
+    copyFileSync(source, destination);
+  }
+  return { dataRoot, artifactRoot, restoredDatabase };
+}
+
+function verifyRestoredState(paths, manifest) {
+  assertExistingCanonical(paths.restoredDatabase, "file", "RESTORED_DATABASE_NOT_FOUND");
+  const databaseBytes = readFileSync(paths.restoredDatabase);
+  if (databaseBytes.length !== manifest.database.byteSize || sha256(databaseBytes) !== manifest.database.sha256) {
+    fail("RESTORED_DATABASE_HASH_MISMATCH");
+  }
+  const database = new DatabaseSync(paths.restoredDatabase, { readOnly: true });
+  try {
+    if (integrity(database) !== "ok") fail("DATABASE_INTEGRITY_FAILED");
+    if (schemaVersion(database) !== manifest.database.schemaVersion) fail("SCHEMA_VERSION_MISMATCH");
+    if (JSON.stringify(artifactRows(database)) !== JSON.stringify(manifest.artifacts)) fail("ARTIFACT_ROW_PARITY_FAILED");
+    if (JSON.stringify(representativeRow(database)) !== JSON.stringify(manifest.representative)) {
+      fail("REPRESENTATIVE_PARITY_FAILED");
+    }
+  } finally {
+    database.close();
+  }
+  const expectedFiles = [RESTORED_DATABASE_NAME, ...manifest.artifacts.map((artifact) => artifact.path)].sort();
+  const tree = walkSnapshot(paths.dataRoot);
+  if (JSON.stringify(tree.files) !== JSON.stringify(expectedFiles) ||
+    JSON.stringify(tree.directories) !== JSON.stringify(expectedDirectories(manifest.artifacts))) {
+    fail("RESTORED_ALLOWLIST_MISMATCH");
+  }
+  for (const artifact of manifest.artifacts) {
+    const relative = artifact.path.split("/").slice(1);
+    const restored = path.resolve(paths.artifactRoot, ...relative);
+    if (!contained(restored, paths.artifactRoot)) fail("INVALID_ARTIFACT_PATH");
+    assertExistingCanonical(restored, "file", "RESTORED_ARTIFACT_NOT_FOUND");
+    const bytes = readFileSync(restored);
+    if (bytes.length !== artifact.byteSize || sha256(bytes) !== artifact.sha256) fail("RESTORED_ARTIFACT_HASH_MISMATCH");
+  }
+}
+
+function publicArtifactRows(database, postSlug, artifactId) {
+  const suffix = artifactId ? " AND a.id=?" : "";
+  const query = database.prepare(`SELECT a.id,a.room_id,a.original_name,a.stored_name,a.media_type,a.byte_size,a.sha256
+    FROM artifacts a
+    JOIN rooms r ON r.id=a.room_id
+    JOIN artifact_publication_decisions p ON p.artifact_id=a.id
+    WHERE r.post_slug=? AND p.decision='publish' AND p.artifact_version=a.version
+      AND p.decision_version=(SELECT MAX(latest.decision_version) FROM artifact_publication_decisions latest WHERE latest.artifact_id=a.id)
+      ${suffix}
+    ORDER BY p.created_at,p.id,a.id`);
+  return artifactId ? query.all(postSlug, artifactId) : query.all(postSlug);
+}
+
+function sendJson(response, status, value) {
+  const body = Buffer.from(JSON.stringify(value), "utf8");
+  response.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": String(body.length),
+    "cache-control": "no-store",
+  });
+  response.end(body);
+}
+
+async function serveDrillCommand(options) {
+  const values = exactOptions(options, ["database", "artifacts", "port"]);
+  const databasePath = path.resolve(values.database);
+  const artifactRoot = path.resolve(values.artifacts);
+  if (!/^\d+$/u.test(values.port)) fail("INVALID_PORT");
+  const port = Number(values.port);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65_535 || port === PRODUCTION_PORT) fail("INVALID_PORT");
+  assertExistingCanonical(databasePath, "file", "DATABASE_NOT_FOUND");
+  assertExistingCanonical(artifactRoot, "directory", "ARTIFACT_ROOT_NOT_FOUND");
+  const database = new DatabaseSync(databasePath, { readOnly: true });
+  if (integrity(database) !== "ok") {
+    database.close();
+    fail("DATABASE_INTEGRITY_FAILED");
+  }
+  const server = createServer((request, response) => {
+    try {
+      if (request.method !== "GET") {
+        sendJson(response, 405, { error: "METHOD_NOT_ALLOWED" });
+        return;
+      }
+      const requestUrl = new URL(request.url || "/", "http://127.0.0.1");
+      const parts = requestUrl.pathname.split("/").filter(Boolean).map((part) => decodeURIComponent(part));
+      if (parts.length !== 4 && parts.length !== 5 || parts[0] !== "api" || parts[1] !== "posts" || parts[3] !== "artifacts") {
+        sendJson(response, 404, { error: "NOT_FOUND" });
+        return;
+      }
+      const postSlug = parts[2];
+      if (parts.length === 4) {
+        const artifacts = publicArtifactRows(database, postSlug).map((row) => ({
+          id: String(row.id),
+          originalName: String(row.original_name),
+          mediaType: String(row.media_type),
+          byteSize: Number(row.byte_size),
+          sha256: String(row.sha256),
+        }));
+        sendJson(response, 200, { scope: "public", artifacts });
+        return;
+      }
+      const rows = publicArtifactRows(database, postSlug, parts[4]);
+      if (rows.length !== 1) {
+        sendJson(response, 404, { error: "NOT_FOUND" });
+        return;
+      }
+      const row = rows[0];
+      const candidate = path.resolve(artifactRoot, safeSegment(String(row.room_id)), safeSegment(String(row.stored_name)));
+      if (!contained(candidate, artifactRoot)) fail("INVALID_ARTIFACT_PATH");
+      assertExistingCanonical(candidate, "file", "ARTIFACT_NOT_FOUND");
+      const bytes = readFileSync(candidate);
+      if (bytes.length !== Number(row.byte_size) || sha256(bytes) !== String(row.sha256)) fail("ARTIFACT_HASH_MISMATCH");
+      response.writeHead(200, {
+        "content-type": String(row.media_type),
+        "content-length": String(bytes.length),
+        "content-disposition": `attachment; filename="${encodeURIComponent(String(row.original_name))}"`,
+        "cache-control": "no-store",
+      });
+      response.end(bytes);
+    } catch {
+      if (!response.headersSent) sendJson(response, 500, { error: "RESTORE_DRILL_REQUEST_FAILED" });
+      else response.destroy();
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => {
+      server.off("error", reject);
+      console.log(JSON.stringify({ event: "restore-server.ready", port }));
+      resolve();
+    });
+  });
+  await new Promise((resolve) => {
+    const stop = () => server.close(() => resolve());
+    process.once("SIGTERM", stop);
+    process.once("SIGINT", stop);
+  });
+  database.close();
+  return { command: "serve-drill" };
+}
+
+function startCandidate(paths, port) {
+  const child = spawn(process.execPath, [path.resolve(process.argv[1]), "serve-drill",
+    "--database", paths.restoredDatabase, "--artifacts", paths.artifactRoot, "--port", String(port)], {
+    cwd: process.cwd(),
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => { stdout += chunk; });
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  const ready = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new CliError("RESTORE_SERVER_TIMEOUT")), 10_000);
+    const inspect = () => {
+      if (!stdout.includes('"event":"restore-server.ready"')) return;
+      clearTimeout(timer);
+      child.off("exit", exited);
+      resolve();
+    };
+    const exited = () => {
+      clearTimeout(timer);
+      reject(new CliError(stderr ? "RESTORE_SERVER_FAILED" : "RESTORE_SERVER_EXITED"));
+    };
+    child.stdout.on("data", inspect);
+    child.once("exit", exited);
+  });
+  return { child, ready };
+}
+
+async function stopCandidate(child) {
+  if (child.exitCode !== null) return;
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  child.kill();
+  const timer = new Promise((resolve) => setTimeout(resolve, 3_000, "timeout"));
+  if (await Promise.race([exited, timer]) === "timeout" && child.exitCode === null) child.kill("SIGKILL");
+}
+
+async function proveRepresentative(port, representative) {
+  const base = `http://127.0.0.1:${port}/api/posts/${encodeURIComponent(representative.postSlug)}/artifacts`;
+  const listResponse = await fetch(base, { signal: AbortSignal.timeout(5_000) });
+  if (!listResponse.ok) fail("REPRESENTATIVE_LIST_FAILED");
+  const list = await listResponse.json();
+  const item = Array.isArray(list?.artifacts) ? list.artifacts.find((artifact) => artifact?.id === representative.artifactId) : undefined;
+  if (!item || item.sha256 !== representative.sha256 || item.byteSize !== representative.byteSize) {
+    fail("REPRESENTATIVE_LIST_MISMATCH");
+  }
+  const downloadResponse = await fetch(`${base}/${encodeURIComponent(representative.artifactId)}?download=1`, {
+    signal: AbortSignal.timeout(5_000),
+  });
+  if (!downloadResponse.ok) fail("REPRESENTATIVE_DOWNLOAD_FAILED");
+  const bytes = Buffer.from(await downloadResponse.arrayBuffer());
+  if (bytes.length !== representative.byteSize || sha256(bytes) !== representative.sha256) {
+    fail("REPRESENTATIVE_DOWNLOAD_MISMATCH");
+  }
+  return {
+    artifactId: representative.artifactId,
+    sha256: representative.sha256,
+    byteSize: representative.byteSize,
+    downloadVerified: true,
+  };
+}
+
 async function backupCommand(options) {
   const values = exactOptions(options, ["database", "artifacts", "backup-root", "destination", "workspace"]);
   const paths = validateBackupInputs(values);
@@ -427,6 +692,73 @@ async function backupCommand(options) {
   }
 }
 
+function verifyCommand(options) {
+  const values = exactOptions(options, ["snapshot", "workspace"]);
+  const paths = validateVerifyInputs(values);
+  const verified = verifySnapshot(paths.snapshotRoot);
+  return {
+    command: "verify",
+    schemaVersion: verified.schemaVersion,
+    artifactCount: verified.artifactCount,
+    integrity: verified.integrity,
+    representative: verified.representative,
+  };
+}
+
+async function restoreDrillCommand(options) {
+  const values = exactOptions(options, ["snapshot", "restore-root", "target", "dist", "port", "workspace"]);
+  const restore = validateRestoreInputs(values);
+  const verified = verifySnapshot(restore.snapshotRoot);
+  if (!restore.restoreRootExists) mkdirSync(restore.restoreRoot);
+  assertExistingCanonical(restore.restoreRoot, "directory", "RESTORE_ROOT_REFUSED");
+  assertNewChild(restore.target, restore.restoreRoot, "RESTORE_TARGET_REFUSED");
+  const staging = path.join(restore.restoreRoot, `.phase5-restore-stage-${randomUUID()}`);
+  assertNewChild(staging, restore.restoreRoot, "STAGING_REFUSED");
+  const distRelative = path.relative(restore.target, restore.dist);
+  if (!distRelative || path.isAbsolute(distRelative) || distRelative === ".." || distRelative.startsWith(`..${path.sep}`)) {
+    fail("DIST_TARGET_REFUSED");
+  }
+  const stagedDist = path.resolve(staging, distRelative);
+  if (!contained(stagedDist, staging)) fail("DIST_TARGET_REFUSED");
+  let promoted = false;
+  let candidate;
+  mkdirSync(staging);
+  try {
+    const restoredPaths = copyRestoredState(restore.snapshotRoot, staging, verified.manifest);
+    verifyRestoredState(restoredPaths, verified.manifest);
+    candidate = startCandidate(restoredPaths, restore.port);
+    let representative;
+    try {
+      await candidate.ready;
+      representative = await proveRepresentative(restore.port, verified.representative);
+    } finally {
+      await stopCandidate(candidate.child);
+    }
+    mkdirSync(stagedDist, { recursive: true });
+    const result = {
+      command: "restore-drill",
+      integrity: "ok",
+      schemaVersion: verified.schemaVersion,
+      artifactCount: verified.artifactCount,
+      representative,
+    };
+    writeFileSync(path.join(stagedDist, "restore-report.json"), `${JSON.stringify(result, null, 2)}\n`, {
+      encoding: "utf8",
+      flag: "wx",
+      mode: 0o600,
+    });
+    if (existsSync(restore.target)) fail("RESTORE_TARGET_REFUSED");
+    renameSync(staging, restore.target);
+    promoted = true;
+    return result;
+  } finally {
+    if (candidate) await stopCandidate(candidate.child);
+    if (!promoted && existsSync(staging) && contained(staging, restore.restoreRoot)) {
+      rmSync(staging, { recursive: true, force: true });
+    }
+  }
+}
+
 function usage() {
   return [
     "WeDig coordinated backup and isolated restore drill",
@@ -446,8 +778,12 @@ async function main() {
   const [major, minor] = process.versions.node.split(".").map(Number);
   if (major < 22 || major === 22 && minor < 16) fail("NODE_22_16_REQUIRED");
   const { command, options } = parseArgs(process.argv.slice(2));
-  if (command !== "backup") fail("UNKNOWN_COMMAND");
-  const result = await backupCommand(options);
+  let result;
+  if (command === "backup") result = await backupCommand(options);
+  else if (command === "verify") result = verifyCommand(options);
+  else if (command === "restore-drill") result = await restoreDrillCommand(options);
+  else if (command === "serve-drill") result = await serveDrillCommand(options);
+  else fail("UNKNOWN_COMMAND");
   console.log(JSON.stringify(result));
 }
 
