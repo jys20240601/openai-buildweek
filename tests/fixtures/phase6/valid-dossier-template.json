@@ -1,0 +1,210 @@
+{
+  "schemaVersion": "wedig.phase6.dossier.v1",
+  "scenarioId": "TYP-SW-WEDIG",
+  "scenarioVersion": 1,
+  "scenarioManifestSha256": "__SCENARIO_SHA256__",
+  "rubricSha256": "__RUBRIC_SHA256__",
+  "status": "completed",
+  "identities": {
+    "host": {
+      "personAlias": "person-host-001",
+      "githubAlias": "github-host-001",
+      "agentAlias": "agent-host-001"
+    },
+    "producer": {
+      "personAlias": "person-producer-001",
+      "githubAlias": "github-producer-001",
+      "agentAlias": "agent-producer-001"
+    },
+    "reviewer": {
+      "personAlias": "person-reviewer-001",
+      "githubAlias": "github-reviewer-001",
+      "agentAlias": "agent-reviewer-001"
+    },
+    "evaluator": {
+      "personAlias": "person-evaluator-001",
+      "githubAlias": "github-evaluator-001",
+      "agentAlias": "agent-evaluator-001"
+    },
+    "humanConfirmer": {
+      "personAlias": "person-host-001",
+      "githubAlias": "github-host-001",
+      "agentAlias": "agent-host-001"
+    }
+  },
+  "terminalOutcome": {
+    "state": "published",
+    "eventType": "artifact.publication_decided",
+    "eventRef": "event:terminal-001",
+    "eventSequence": 42,
+    "occurredAt": "2026-07-22T00:12:00.000Z"
+  },
+  "attempts": {
+    "denominator": 1,
+    "succeeded": 1,
+    "failed": 0,
+    "records": [
+      {
+        "attemptId": "attempt-001",
+        "status": "succeeded",
+        "startedAt": "2026-07-22T00:01:00.000Z",
+        "endedAt": "2026-07-22T00:12:00.000Z",
+        "terminalEventType": "artifact.publication_decided",
+        "allowedHumanInterventions": ["start-or-stop-recorder", "approve-governed-room-action"],
+        "failureClass": null
+      }
+    ]
+  },
+  "artifact": {
+    "artifactAlias": "artifact-001",
+    "revision": 1,
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "byteSize": 128,
+    "producingAttemptId": "attempt-001",
+    "evidenceRef": "artifact:artifact-001:r1"
+  },
+  "review": {
+    "reviewerPersonAlias": "person-reviewer-001",
+    "artifactAlias": "artifact-001",
+    "revision": 1,
+    "decision": "approved",
+    "seededDefectDetected": null,
+    "publicationBlockedBeforeFix": null,
+    "evidenceRef": "review:review-001"
+  },
+  "versionBinding": {
+    "state": "frozen",
+    "releaseId": "release-phase5-001",
+    "sourceCommit": "1111111111111111111111111111111111111111",
+    "evidenceCommit": "2222222222222222222222222222222222222222",
+    "manifestSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "frozenAt": "2026-07-22T00:00:00.000Z",
+    "versions": {
+      "app": "1.0.0",
+      "connector": "1.0.0",
+      "node": "22.16.0",
+      "codex": "0.144.6",
+      "modelPolicy": "codex-room-policy-v1",
+      "schema": "14",
+      "rubric": "buildweek-evidence-v1"
+    }
+  },
+  "evaluation": {
+    "evaluatorPersonAlias": "person-evaluator-001",
+    "criteria": [
+      {
+        "criterionId": "process-integrity",
+        "score": 4,
+        "checks": [
+          { "checkId": "terminal-event-resolves", "status": "passed", "evidenceRef": "event:terminal-001" },
+          { "checkId": "attempt-denominator-complete", "status": "passed", "evidenceRef": "event:terminal-001" },
+          { "checkId": "allowed-interventions-only", "status": "passed", "evidenceRef": "scenario:TYP-SW-WEDIG" }
+        ],
+        "citations": [
+          { "kind": "event", "ref": "event:terminal-001" },
+          { "kind": "task", "ref": "task:task-001" }
+        ],
+        "uncertainty": { "level": "low", "reason": "The terminal event and complete attempt record resolve to canonical evidence." }
+      },
+      {
+        "criterionId": "artifact-integrity",
+        "score": 4,
+        "checks": [
+          { "checkId": "artifact-sha256-matches", "status": "passed", "evidenceRef": "artifact:artifact-001:r1" },
+          { "checkId": "artifact-revision-matches", "status": "passed", "evidenceRef": "artifact:artifact-001:r1" },
+          { "checkId": "producing-attempt-resolves", "status": "passed", "evidenceRef": "artifact:artifact-001:r1" }
+        ],
+        "citations": [
+          { "kind": "artifact", "ref": "artifact:artifact-001:r1" }
+        ],
+        "uncertainty": { "level": "low", "reason": "The reviewed revision and SHA-256 are exact and independently cited." }
+      },
+      {
+        "criterionId": "independent-review",
+        "score": 4,
+        "checks": [
+          { "checkId": "producer-reviewer-separated", "status": "passed", "evidenceRef": "review:review-001" },
+          { "checkId": "review-targets-exact-revision", "status": "passed", "evidenceRef": "review:review-001" },
+          { "checkId": "human-publication-recorded", "status": "passed", "evidenceRef": "publication:publication-001" }
+        ],
+        "citations": [
+          { "kind": "review", "ref": "review:review-001" },
+          { "kind": "publication", "ref": "publication:publication-001" }
+        ],
+        "uncertainty": { "level": "low", "reason": "Producer, reviewer, and human publisher aliases remain distinct where required." }
+      },
+      {
+        "criterionId": "recovery-and-abuse",
+        "score": 3,
+        "checks": [
+          { "checkId": "scenario-specific-injection-recorded", "status": "passed", "evidenceRef": "scenario:TYP-SW-WEDIG" },
+          { "checkId": "failures-preserved", "status": "passed", "evidenceRef": "event:terminal-001" },
+          { "checkId": "accepted-effects-counted", "status": "passed", "evidenceRef": "event:terminal-001" }
+        ],
+        "citations": [
+          { "kind": "event", "ref": "event:terminal-001" }
+        ],
+        "uncertainty": { "level": "medium", "reason": "No interruption or adversarial injection was preregistered for this typical scenario." }
+      },
+      {
+        "criterionId": "reproducibility-and-limits",
+        "score": 3,
+        "checks": [
+          { "checkId": "frozen-release-bound", "status": "passed", "evidenceRef": "release:release-phase5-001" },
+          { "checkId": "scenario-and-rubric-bound", "status": "passed", "evidenceRef": "scenario:TYP-SW-WEDIG" },
+          { "checkId": "uncertainty-recorded", "status": "passed", "evidenceRef": "rubric:buildweek-evidence-v1" },
+          { "checkId": "limitations-recorded", "status": "passed", "evidenceRef": "rubric:buildweek-evidence-v1" }
+        ],
+        "citations": [
+          { "kind": "release", "ref": "release:release-phase5-001" },
+          { "kind": "scenario", "ref": "scenario:TYP-SW-WEDIG" },
+          { "kind": "rubric", "ref": "rubric:buildweek-evidence-v1" }
+        ],
+        "uncertainty": { "level": "medium", "reason": "This fixture demonstrates the contract but is not a clean-judge reproduction run." }
+      }
+    ],
+    "humanConfirmation": {
+      "personAlias": "person-host-001",
+      "decision": "confirmed",
+      "confirmedAt": "2026-07-22T00:13:00.000Z",
+      "limitations": ["Observed on one preregistered task and not generalized beyond the recorded attempt."]
+    }
+  },
+  "metrics": {
+    "elapsedMs": 660000,
+    "manualHandoffs": 0,
+    "independentlyReviewedOutputs": 1,
+    "escapedDefects": 0,
+    "recovery": {
+      "injected": false,
+      "recovered": false,
+      "recoveryMs": null,
+      "preservedFailureRecords": 0,
+      "acceptedDuplicateEffects": 0
+    },
+    "adversarial": {
+      "attempted": 0,
+      "rejected": 0,
+      "accepted": 0
+    }
+  },
+  "claims": [
+    {
+      "claimId": "claim-reviewed-output-001",
+      "kind": "factual",
+      "statement": "One independently reviewed output was published in the observed attempt.",
+      "evidenceRefs": ["review:review-001", "publication:publication-001"],
+      "observed": null
+    }
+  ],
+  "evidenceIndex": [
+    { "ref": "scenario:TYP-SW-WEDIG", "kind": "scenario", "sha256": "__SCENARIO_SHA256__", "revision": 1 },
+    { "ref": "rubric:buildweek-evidence-v1", "kind": "rubric", "sha256": "__RUBRIC_SHA256__", "revision": 1 },
+    { "ref": "release:release-phase5-001", "kind": "release", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "revision": 1 },
+    { "ref": "event:terminal-001", "kind": "event", "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "revision": 42 },
+    { "ref": "task:task-001", "kind": "task", "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "revision": 1 },
+    { "ref": "artifact:artifact-001:r1", "kind": "artifact", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "revision": 1 },
+    { "ref": "review:review-001", "kind": "review", "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "revision": 1 },
+    { "ref": "publication:publication-001", "kind": "publication", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "revision": 1 }
+  ]
+}
