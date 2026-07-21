@@ -285,8 +285,11 @@ function githubRepository() {
 }
 
 function gh(args, code) {
-  const executable = process.env.WEDIG_GH_EXECUTABLE || "gh";
-  const prefix = process.env.WEDIG_GH_PREFIX ? [process.env.WEDIG_GH_PREFIX] : [];
+  const executableOverride = process.env.WEDIG_GH_EXECUTABLE;
+  const prefixOverride = process.env.WEDIG_GH_PREFIX;
+  if ((executableOverride || prefixOverride) && readJson(absolute("package.json"), "unsafe-test-hook")?.name !== "phase5-release-safety") reject("unsafe-test-hook");
+  const executable = executableOverride || "gh";
+  const prefix = prefixOverride ? [prefixOverride] : [];
   const result = spawnSync(executable, [...prefix, ...args], { cwd: root, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
   if (result.status !== 0) reject(code);
   return result.stdout;
@@ -305,6 +308,7 @@ function ingestCiEvidence(args) {
   const sourceCommit = resolveCommit(parsed["--source-commit"]);
   const runId = Number(parsed["--run-id"]), runAttempt = Number(parsed["--run-attempt"]);
   if (!Number.isSafeInteger(runId) || runId < 1 || !Number.isSafeInteger(runAttempt) || runAttempt < 1) reject("invalid-ci-selector");
+  assertDirtyAllowlist(CANDIDATE_DIRTY_ALLOWLIST);
   const candidate = readManifest(false);
   if (candidate.manifest.sourceCommit !== sourceCommit || candidate.manifest.versions.node !== EXACT_NODE_VERSION) reject("ci-source-mismatch");
   let directory;
@@ -461,8 +465,11 @@ function validateSettingsPath(settingsPath, manifest) {
 }
 
 function powershell(args) {
-  const executable = process.env.WEDIG_POWERSHELL_EXECUTABLE || "powershell.exe";
-  const prefix = process.env.WEDIG_POWERSHELL_PREFIX ? [process.env.WEDIG_POWERSHELL_PREFIX] : [];
+  const executableOverride = process.env.WEDIG_POWERSHELL_EXECUTABLE;
+  const prefixOverride = process.env.WEDIG_POWERSHELL_PREFIX;
+  if ((executableOverride || prefixOverride) && readJson(absolute("package.json"), "unsafe-test-hook")?.name !== "phase5-release-safety") reject("unsafe-test-hook");
+  const executable = executableOverride || "powershell.exe";
+  const prefix = prefixOverride ? [prefixOverride] : [];
   const result = spawnSync(executable, [...prefix, ...args], { cwd: root, encoding: "utf8" });
   if (result.status !== 0) reject("task-status-failed");
   let value;
@@ -597,6 +604,8 @@ function freeze(args) {
   const beforeTask = taskProof(parsed["--task-proof-before"], settings, candidate.manifest, "task-proof-before");
   const afterTask = taskProof(parsed["--task-proof-after"], settings, candidate.manifest, "task-proof-after");
   if (beforeTask.taskIdentitySha256 !== afterTask.taskIdentitySha256) reject("task-identity-drift");
+  powershell(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", absolute("scripts/wedig-production-task.ps1"),
+    "-Mode", "Status", "-SettingsPath", settings.canonicalPath, "-Json"]);
   if (!path.resolve(parsed["--candidate-readiness"]).toLowerCase().endsWith(".candidate")) reject("candidate-readiness-invalid");
   validateReadiness(path.resolve(parsed["--candidate-readiness"]), candidate.manifest.releaseId, "candidate", !resumed);
 
@@ -612,9 +621,11 @@ function freeze(args) {
     const uat = readEvidenceInput(uatPath);
     if (uat.value?.candidate?.manifestSha256 !== candidate.digest || uat.value?.candidate?.frozenManifestSha256 !== null) reject("candidate-uat-digest-mismatch");
     const journeyEndedAt = uat.value?.timing?.endedAt, rebootEndedAt = uat.value?.timing?.rebootEndedAt;
+    const now = Date.now(), afterObservedAt = Date.parse(afterTask.observedAt), frozenAt = Date.parse(parsed["--frozen-at"]);
     if (!iso(journeyEndedAt) || !iso(rebootEndedAt) || !iso(parsed["--frozen-at"]) ||
       Date.parse(rebootEndedAt) < Date.parse(journeyEndedAt) || Date.parse(parsed["--frozen-at"]) < Date.parse(rebootEndedAt) ||
-      Date.parse(beforeTask.observedAt) > Date.parse(rebootEndedAt) || Date.parse(afterTask.observedAt) < Date.parse(rebootEndedAt)) reject("freeze-before-uat");
+      Date.parse(beforeTask.observedAt) > Date.parse(rebootEndedAt) || afterObservedAt < Date.parse(rebootEndedAt) ||
+      now - afterObservedAt > 5 * 60_000 || afterObservedAt > now + 5_000 || frozenAt < afterObservedAt || frozenAt > now + 5_000) reject("freeze-before-uat");
     runValidator("validate-candidate", uatPath, absolute(MANIFEST), absolute(DIGEST), undefined, undefined, proof);
     const frozen = { ...candidate.manifest, frozen: true, frozenAt: parsed["--frozen-at"] };
     const frozenBytes = canonical(parseManifest(frozen, true)), frozenDigest = sha256(frozenBytes);

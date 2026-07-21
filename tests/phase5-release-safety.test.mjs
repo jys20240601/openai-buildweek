@@ -133,7 +133,7 @@ function ciEvidence(sourceCommit, overrides = {}) {
 }
 
 function fakeGh(cwd) {
-  const script = path.join(cwd, "fake-gh.mjs");
+  const script = path.join(fixtureRoot, `fake-gh-${randomUUID()}.mjs`);
   writeFileSync(script, `
 import { mkdirSync, writeFileSync } from "node:fs";
 const args=process.argv.slice(2), evidence=JSON.parse(process.env.WEDIG_FAKE_GH_EVIDENCE);
@@ -403,10 +403,11 @@ test("real validator stages and resumes freeze, verifies task identity, and publ
   const before = JSON.parse(readFileSync(beforeProof, "utf8"));
   before.observedAt = new Date(Date.parse(uat.timing.rebootEndedAt) - 30_000).toISOString();
   writeJson(beforeProof, before);
+  const after = JSON.parse(readFileSync(afterProof, "utf8"));
 
   const candidateReadiness = path.join(fixtureRoot, `readiness-${randomUUID()}.candidate`);
   readyOutput(candidateReadiness, "candidate", prepared.manifest.releaseId);
-  const frozenAt = new Date(Date.parse(uat.timing.rebootEndedAt) + 120_000).toISOString();
+  const frozenAt = new Date(Math.max(Date.now(), Date.parse(after.observedAt)) + 1_000).toISOString();
   const freezeArgs = [
     "--input", uatPath,
     "--manifest-sha256", prepared.digestPath,
@@ -417,7 +418,7 @@ test("real validator stages and resumes freeze, verifies task identity, and publ
     "--frozen-at", frozenAt,
     ...proofArgs(tracePath, footagePath),
   ];
-  const interrupted = controller(cwd, "freeze", freezeArgs, { WEDIG_FREEZE_INTERRUPT_AFTER: "manifest" });
+  const interrupted = controller(cwd, "freeze", freezeArgs, { ...powershellEnv, WEDIG_FREEZE_INTERRUPT_AFTER: "manifest" });
   assert.notEqual(interrupted.status, 0);
   assert.match(interrupted.stderr, /freeze-interrupted/);
   assert.equal(existsSync(path.join(cwd, ".data", "phase5-freeze", "transaction.json")), true);
@@ -426,7 +427,7 @@ test("real validator stages and resumes freeze, verifies task identity, and publ
   staleReadiness.observedAt = "2020-01-01T00:00:00.000Z";
   writeJson(candidateReadiness, staleReadiness);
 
-  const resumed = controller(cwd, "freeze", freezeArgs);
+  const resumed = controller(cwd, "freeze", freezeArgs, powershellEnv);
   assert.equal(resumed.status, 0, `${resumed.stderr || resumed.stdout}\n${git(cwd, "status", "--short")}`);
   const frozenManifest = JSON.parse(readFileSync(prepared.manifestPath, "utf8"));
   assert.equal(frozenManifest.frozen, true);
