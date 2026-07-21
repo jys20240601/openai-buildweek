@@ -1,4 +1,5 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
@@ -52,7 +53,10 @@ const fixture = createPhase6Fixture({
 });
 
 function run(args: string[]): RunResult {
-  const resolved = args[0] === "dossier" && !args.includes("--issued") ? [...args, "--issued", fixture.issuedPath] : args;
+  let resolved = args[0] === "dossier" && !args.includes("--issued") ? [...args, "--issued", fixture.issuedPath] : args;
+  if (["issued", "dossier"].includes(args[0]) && !args.includes("--release-manifest")) {
+    resolved = [...resolved, "--release-manifest", fixture.releasePath, "--release-digest", fixture.releaseDigestPath];
+  }
   return spawnSync(process.execPath, [validatorPath, ...resolved], {
     cwd: repositoryRoot,
     encoding: "utf8",
@@ -182,6 +186,25 @@ test("claim gate rejects unsupported x10, exactly-once, automatic-block, and bla
 
 test("multiplier gate accepts only the exact matched baseline with both attempt denominators", () => {
   const value = dossier();
+  const evidenceRoot = path.join(testRoot, "evidence");
+  const addMetric = (ref: string, kind: string, name: string, payload: unknown) => {
+    const file = path.join(evidenceRoot, name);
+    const bytes = Buffer.from(`${JSON.stringify(payload)}\n`);
+    writeFileSync(file, bytes);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    (value as unknown as { evidenceIndex: unknown[] }).evidenceIndex.push({
+      ref, kind, sha256, byteSize: bytes.byteLength, revision: 1,
+      source: { type: "local", path: path.relative(repositoryRoot, file).replaceAll(path.sep, "/") },
+    });
+  };
+  addMetric("metric:baseline-sw", "baseline-metric", "baseline-metric.json", {
+    matchedPairId: "PAIR-SOFTWARE-01", armId: "BASE-SW-MANUAL", metric: "manualElapsedMedianMs",
+    unit: "milliseconds", value: 1200, attemptDenominator: 1,
+  });
+  addMetric("metric:wedig-sw", "wedig-metric", "wedig-metric.json", {
+    matchedPairId: "PAIR-SOFTWARE-01", scenarioId: "TYP-SW-WEDIG", metric: "wedigElapsedMedianMs",
+    unit: "milliseconds", value: 600, attemptDenominator: 1,
+  });
   value.claims[0].kind = "multiplier";
   value.claims[0].statement = "2x observed baseline-to-WeDig elapsed-time ratio for PAIR-SOFTWARE-01.";
   value.claims[0].observed = {

@@ -82,6 +82,10 @@ test("issued contract requires and authenticates the exact Phase 5 frozen manife
   (invented.binding as Json).releaseId = "invented-release";
   expectRejected(run(["issued", "--input", write("invented-issued", invented), ...releaseArgs()]), "ISSUED_RELEASE_BINDING");
 
+  const inventedEvidenceCommit = structuredClone(fixture.issued);
+  (inventedEvidenceCommit.binding as Json).evidenceCommit = fixture.sourceCommit;
+  expectRejected(run(["issued", "--input", write("invented-evidence-commit", inventedEvidenceCommit), ...releaseArgs()]), "ISSUED_COMMIT_BINDING");
+
   const badDigest = path.join(outputRoot, "bad-release.sha256");
   writeFileSync(badDigest, `${"f".repeat(64)}\n`);
   expectRejected(run(["issued", "--input", fixture.issuedPath, "--release-manifest", fixture.releasePath, "--release-digest", badDigest]), "RELEASE_DIGEST");
@@ -233,4 +237,15 @@ test("artifact byteSize must equal the actual artifact evidence byte size", () =
   const value = fixture.dossier();
   (value.artifact as Json).byteSize = ((value.artifact as Json).byteSize as number) + 1;
   expectRejected(run(dossierArgs(write("artifact-byte-size", value))), "DOSSIER_ARTIFACT_BYTES");
+});
+
+test("Phase 6 execution plans invoke release-bound stage output verification", () => {
+  const planRoot = path.join(root, ".planning", "phases", "06-repeatable-evaluation-and-build-week-evidence");
+  const phase3 = readFileSync(path.join(planRoot, "06-03-PLAN.md"), "utf8");
+  expect(phase3).toContain("--release-manifest release/wedig-release.json --release-digest release/wedig-release.sha256");
+  for (const [plan, stage] of [["06-04-PLAN.md", "adversarial"], ["06-05-PLAN.md", "baseline"], ["06-06-PLAN.md", "final"]] as const) {
+    const text = readFileSync(path.join(planRoot, plan), "utf8");
+    expect(text).toContain(`outputs --index evaluation/phase6-output-index.json --stage ${stage}`);
+  }
+  expect(readFileSync(path.join(planRoot, "06-06-PLAN.md"), "utf8")).toContain("--stage judge");
 });

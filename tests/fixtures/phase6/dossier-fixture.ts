@@ -36,8 +36,10 @@ export function createPhase6Fixture({
   const evidenceRoot = path.join(outputRoot, "evidence");
   mkdirSync(evidenceRoot, { recursive: true });
 
-  const evidenceCommit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
-  const sourceCommit = execFileSync("git", ["rev-parse", "HEAD^"], { cwd: root, encoding: "utf8" }).trim();
+  const provenancePath = "tests/fixtures/phase6/provenance/wedig-release.json";
+  const evidenceCommit = execFileSync("git", ["log", "-1", "--format=%H", "--", provenancePath], { cwd: root, encoding: "utf8" }).trim();
+  const provenance = JSON.parse(execFileSync("git", ["show", `${evidenceCommit}:${provenancePath}`], { cwd: root, encoding: "utf8" })) as Json;
+  const sourceCommit = provenance.sourceCommit as string;
   const versions = {
     app: "1.0.0",
     connector: "1.0.0",
