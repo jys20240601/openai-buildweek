@@ -163,35 +163,32 @@ Plans:
 **Wave 2** *(blocked on Wave 1 completion)*
 
 - [ ] 03-03-PLAN.md — Codex supervision core: approval mode, JSONL reducer, shell-free spawn, bounded stop
-
-**Wave 3** *(blocked on Wave 2 completion)*
-
 - [ ] 03-04-PLAN.md — Connector handshake, preflight facts, and allowlist-verified runtime identity
 - [ ] 03-05-PLAN.md — Per-room workspace consent as a revocable scoped capability
 
-**Wave 4** *(blocked on Wave 3 completion)*
+**Wave 3** *(blocked on Wave 2 completion)*
 
 - [ ] 03-06-PLAN.md — Cursor-driven claim loop, resume by recorded handle, split 401 handling
 - [ ] 03-07-PLAN.md — Bounded role negotiation and atomic host ratification
 
-**Wave 5** *(blocked on Wave 4 completion)*
+**Wave 4** *(blocked on Wave 3 completion)*
 
 - [ ] 03-08-PLAN.md — Typed lifecycle speech with server-side pre-persistence refusal
 
-**Wave 6** *(blocked on Wave 5 completion)*
+**Wave 5** *(blocked on Wave 4 completion)*
 
 - [ ] 03-09-PLAN.md — Six-state server presence projection and host authority revocation
-- [ ] 03-10-PLAN.md — Consent-gated workspace containment and local redaction gate
+- [ ] 03-10-PLAN.md — Consent-gated workspace containment, local redaction gate, bounded rollout retention
 
-**Wave 7** *(blocked on Wave 6 completion)*
+**Wave 6** *(blocked on Wave 5 completion)*
 
 - [ ] 03-11-PLAN.md — Preflight, verified identity, presence binding, and consent sheet
 
-**Wave 8** *(blocked on Wave 7 completion)*
+**Wave 7** *(blocked on Wave 6 completion)*
 
 - [ ] 03-12-PLAN.md — Role contract card, speech chips, truthful revoke, and visual backstops
 
-**Wave 9** *(blocked on Wave 8 completion)*
+**Wave 8** *(blocked on Wave 7 completion)*
 
 - [ ] 03-13-PLAN.md — Two-connector loop, restart recovery, release gate, and real-CLI check
 
