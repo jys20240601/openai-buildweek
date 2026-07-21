@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  copyFileSync,
   existsSync,
   closeSync,
   mkdirSync,
@@ -574,6 +573,8 @@ test("readiness always emits five safe rows and atomically retains the last comp
     "ha_connections",
     "Read-ExactNodeVersion",
     "^v(\\d+\\.\\d+\\.\\d+)$",
+    '[IO.Path]::GetExtension($NodeExecutable) -ine ".exe"',
+    '[IO.Path]::GetFileName($NodeExecutable) -ine "node.exe"',
   ]) expect(source, contract).toContain(contract);
   if (!isWindows) return;
 
@@ -610,9 +611,8 @@ test("readiness always emits five safe rows and atomically retains the last comp
   writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(manifestSource).digest("hex")}\n`);
   const snapshotPath = path.join(fixtureRoot, "readiness.json");
   const configPath = path.join(fixtureRoot, "readiness-config.json");
-  const exactNodeExecutable = path.join(fixtureRoot, "NODE.EXE");
-  copyFileSync(process.execPath, exactNodeExecutable);
-  expect(path.basename(exactNodeExecutable)).toBe("NODE.EXE");
+  const exactNodeExecutable = process.execPath;
+  expect(path.basename(exactNodeExecutable).toLowerCase()).toBe("node.exe");
   const readinessSettings = {
     baseUrl: `http://127.0.0.1:${port}`,
     publicOrigin: `http://127.0.0.1:${port}`,
