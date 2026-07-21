@@ -17,7 +17,7 @@ tech-stack:
   added: []
   patterns:
     - Canonically sort each durable fact kind before assigning local sequential aliases
-    - Promote JSON and Markdown together by atomically renaming one validated staged directory
+    - Publish immutable content-addressed generations through one atomically replaced current pointer
 key-files:
   created:
     - scripts/phase5-trace-export.mjs
@@ -25,8 +25,8 @@ key-files:
   modified: []
 key-decisions:
   - "Evidence contains a fixed allowlist projection only; source identifiers remain internal join material and are rejected if they reach final bytes."
-  - "A publication-sequence anchor must resolve through an unbroken causal event chain to a completed run, approved revision, independent review, and host publication."
-  - "The complete JSON/Markdown pair is the atomic unit, so promotion renames a contained staged directory instead of two independent files."
+  - "A publication-sequence anchor resolves the production relational graph across event ordering, cause/correlation metadata, entity receipt links, run/task lineage, independent review, and host publication."
+  - "The complete JSON/Markdown pair is an immutable generation; a crash-released SQLite writer lock serializes one atomic current-pointer replacement."
 patterns-established:
   - "Alias graph: separate deterministic counters for actors, requests, receipts, correlations, audits, events, runs, tasks, lineages, artifacts, reviews, and publications."
   - "Safe failure surface: every CLI failure emits one stable sentinel without paths, source values, exceptions, or stack traces."
@@ -37,7 +37,7 @@ coverage:
     requirement: OPS-04
     verification:
       - kind: integration
-        ref: "tests/phase5-ops-evidence.spec.ts#RED phase5 trace requires missing exporter implementation"
+        ref: "tests/phase5-ops-evidence.spec.ts#production-shaped chain exports real artifact-target review and publication events"
         status: pass
     human_judgment: false
   - id: D2
@@ -49,14 +49,14 @@ coverage:
         status: pass
     human_judgment: false
   - id: D3
-    description: "Repeated and parallel same-snapshot exports are byte-identical, and injected pre-promotion interruption preserves the old pair or leaves no target."
+    description: "Repeated and parallel same-target exports are byte-identical, and interruption after generation, pointer staging, or pointer swap always exposes one complete generation or no target."
     requirement: OPS-04
     verification:
       - kind: integration
-        ref: "npx playwright test tests/phase5-ops-evidence.spec.ts (5 passed)"
+        ref: "npx playwright test tests/phase5-ops-evidence.spec.ts (6 passed)"
         status: pass
     human_judgment: false
-duration: 24min
+duration: 68min
 completed: 2026-07-21
 status: complete
 ---
@@ -67,9 +67,9 @@ status: complete
 
 ## Performance
 
-- **Duration:** 24 min
+- **Duration:** 68 min
 - **Started:** 2026-07-21T13:24:06Z
-- **Completed:** 2026-07-21T13:48:03Z
+- **Completed:** 2026-07-21T14:31:49Z
 - **Tasks:** 3
 - **Files created/modified:** 2
 
@@ -78,7 +78,8 @@ status: complete
 - Added a read-only finite CLI that anchors an exact publication sequence and resolves its audit/request, command-receipt, event/cause/correlation, run, task, artifact lineage/revision/checksum, independent review, host decision, and public outcome facts.
 - Assigned stable per-kind aliases only after canonical sorting, emitted an exact-key JSON graph plus fact-only Markdown, and sourced every timestamp from durable rows.
 - Rejected missing terminals, orphaned links, incomplete receipts, invalid revisions/checksums, self-review, unsafe selected values, schema drift, and zero-result traces with a sanitized one-line error.
-- Staged and fsynced both formats under a unique contained directory, revalidated final bytes, and promoted the pair atomically while preserving an existing complete target on injected interruption.
+- Proved the exporter against the real production stores: review/publication events target the artifact with null cause, entity receipt links differ from event request IDs, and host publication remains valid while artifact status is `pending_review` and the independent decision is dissent.
+- Fsynced immutable content-addressed generations and serialized same-target writers with a SQLite transaction whose OS lock releases on crash; one atomic pointer swap keeps old or new complete evidence visible at every boundary.
 
 ## Task Commits
 
@@ -87,26 +88,53 @@ Each task was committed atomically:
 1. **Task 1: Define complete-chain and disclosure-negative trace fixtures** - `d5ecd87` (test)
 2. **Task 2: Export a fixed alias-first causal projection** - `ff7f593` (feat)
 3. **Task 3: Make output deterministic and atomic under parallelism/interruption** - `a8619c2` (fix)
+4. **Pre-merge RED: Lock production event and promotion semantics** - `6262ff7` (test)
+5. **Pre-merge fix: Align production causality and crash-safe promotion** - `9de22de` (fix)
+6. **Verification fix: Narrow production run fixture results** - `10a0017` (test)
 
 ## Files Created/Modified
 
-- `tests/phase5-ops-evidence.spec.ts` - Isolated causal fixtures and exact-schema, alias-graph, privacy, broken-link, deterministic, repeat, parallel, and interruption assertions.
-- `scripts/phase5-trace-export.mjs` - Read-only alias projection, disclosure/schema validation, fact-only Markdown derivation, and whole-pair atomic promotion.
+- `tests/phase5-ops-evidence.spec.ts` - Synthetic and real-store causal fixtures plus exact-schema, alias-graph, privacy, broken-link, deterministic, same-target parallel, and every-boundary interruption assertions.
+- `scripts/phase5-trace-export.mjs` - Read-only relational alias projection, disclosure/schema validation, fact-only Markdown derivation, immutable generations, and atomic current-pointer promotion.
 
 ## Decisions Made
 
 - Used publication event sequence as the finite trace anchor; ambiguity, absence, non-publish decisions, or missing upstream facts fail rather than widening collection.
+- Followed production's durable relations instead of inventing a linear chain: task/run causes, artifact lineage correlation, event ordering, entity receipt IDs, review rows, and publication rows collectively establish the trace.
 - Selected only causal metadata required for joins and evidence facts; body, name, note, credential, prompt, reasoning, path, payload, result, fingerprint, and resume-thread columns are never queried for evidence.
 - Kept raw source IDs solely inside the process for referential joins and added a final scalar/byte scan that rejects any source value reaching output.
-- Used directory rename as the atomic pair primitive so JSON and Markdown cannot become independently visible.
+- Kept every validated generation immutable and atomically replaced only `current.json`; readers resolving either the old or new pointer always find both formats.
 
 ## Deviations from Plan
 
-None - the implementation stayed within the two planned files and the required summary.
+### Pre-merge audit corrections
+
+**1. [Rule 1 - Bug] Replaced fabricated review/publication event causality with production relations**
+- **Issue:** The first fixture invented `review`/`publication` event targets and direct causes, while production emits both against the artifact with null cause and a shared lineage correlation. It also treated event request IDs as receipt command IDs and used `run` instead of production's `agent-run` target.
+- **Fix:** Added a fixture that executes the real collaboration/run stores, selected relevant ordered task/run/artifact events, followed only actual cause links, and resolved task/artifact/review/publication receipts through their durable entity IDs.
+- **Verification:** The real-store trace reaches publication sequence 15 with artifact-target/null-cause review and publication events.
+- **Committed in:** `6262ff7`, `9de22de`
+
+**2. [Rule 1 - Bug] Removed legacy artifact approval assumptions**
+- **Issue:** The exporter required `artifacts.status='approved'` and an approved independent review even though the current publication workflow records exact independent decisions separately and can publish a `pending_review` revision after dissent.
+- **Fix:** Required an exact-version independent review plus the exact effective host `publish` decision, without treating the legacy artifact status or review decision label as publication authority.
+- **Verification:** The production fixture exports `pending_review`, independent `dissent`, and final `published` truthfully.
+- **Committed in:** `9de22de`
+
+**3. [Rule 1 - Bug] Replaced the two-rename target gap with generation-pointer promotion**
+- **Issue:** Moving the prior target aside before renaming the new directory created a crash window with a missing target and did not serialize writers sharing one output root.
+- **Fix:** Added immutable checksum-addressed generation directories, a crash-released SQLite `BEGIN IMMEDIATE` writer lock, and one atomic `current.json` replacement. Old generations remain readable across the swap.
+- **Verification:** Three same-root writers pass concurrently; faults after generation, pointer staging, and pointer swap expose the prior complete pair, the new complete pair, or no initial target—never a partial pair.
+- **Committed in:** `6262ff7`, `9de22de`
+
+---
+
+**Total deviations:** 3 pre-merge audit corrections (3 bugs)
+**Impact on plan:** The output remains alias-only and deterministic while matching production rows and strengthening crash/concurrency safety; no feature scope was added.
 
 ## Issues Encountered
 
-- The plan's exact `spawnSync('npx.cmd', ...)` RED wrapper fails before Playwright starts with `EINVAL` under the local Node 24 Windows runtime. The installed Playwright CLI JSON reporter discovered all five non-skipped cases and proved the intended `PHASE5_RED_TRACE_EXPECTED` absent-exporter failure; after implementation, the normal focused and full `npx playwright` commands pass.
+- The plan's exact `spawnSync('npx.cmd', ...)` RED wrapper fails before Playwright starts with `EINVAL` under the local Node 24 Windows runtime. The installed Playwright CLI JSON reporter proved the intended `PHASE5_RED_TRACE_EXPECTED` absent-exporter failure; after implementation and remediation, the normal full `npx playwright` command passes all six cases.
 
 ## User Setup Required
 
@@ -121,10 +149,10 @@ None. Operators provide an explicit database path, output root, room selector, a
 ## Self-Check: PASSED
 
 - Created paths verified: `scripts/phase5-trace-export.mjs` and `tests/phase5-ops-evidence.spec.ts`.
-- Commits verified: `d5ecd87`, `ff7f593`, and `a8619c2`.
-- Focused verification: 4 passed with no skips or errors.
-- Full verification: 5 passed with no skips or errors.
-- Static verification: `npm run typecheck` passed.
+- Commits verified: `d5ecd87`, `ff7f593`, `a8619c2`, `6262ff7`, `9de22de`, and `10a0017`.
+- Focused verification: 5 passed with no skips or errors.
+- Full verification: 6 passed with no skips or errors, including the real production stores and all pointer boundaries.
+- Static verification: `npm run typecheck` and `node --check scripts/phase5-trace-export.mjs` passed.
 - The negative self-check marker is absent.
 
 ---
