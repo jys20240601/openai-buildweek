@@ -23,6 +23,7 @@ key-files:
     - src/app/api/release/route.ts
     - tests/phase5-release-panel.spec.ts
   modified:
+    - playwright.config.ts
     - src/lib/db.ts
     - src/lib/collab-store.ts
     - src/components/post-artifacts.tsx
@@ -106,6 +107,12 @@ Each task was committed atomically:
 - `src/lib/i18n.ts` - Complete Korean and English release-panel copy.
 - `src/app/game.css` - Approved release evidence layout, state colors, responsive behavior, focus, and reduced motion.
 - `tests/phase2-events.spec.ts` - Updates the central migration-count regression assertion for migration 14.
+- `playwright.config.ts` - Gives Playwright workers and the managed server one inherited test-only database/artifact identity.
+- `tests/phase1-credentials-audit.spec.ts` - Restores its temporary database override before the worker runs later files.
+- `tests/phase1-cross-surface.spec.ts` - Checks the retained single Results projection after duplicate removal.
+- `tests/phase4-schema.spec.ts` - Advances the current migration-count contract to 14.
+- `tests/phase4-results.spec.ts` - Waits safely for its direct legacy SQLite write under parallel server traffic.
+- `tests/phase4-review.spec.ts` - Scopes negative mutation assertions to the exact artifact under test.
 
 ## Decisions Made
 
@@ -121,28 +128,44 @@ Each task was committed atomically:
 **1. [Rule 1 - Bug] Removed an existing duplicate Results projection**
 - **Found during:** Task 3 (release-panel full browser contract)
 - **Issue:** `ResultView` and `PostArtifacts` each rendered a `ProjectionPanel`, violating the required single projection and duplicating completion evidence.
-- **Fix:** Removed the outer `results` projection and retained the existing `projection-artifacts` panel immediately before the release evidence.
-- **Files modified:** `src/components/result-view.tsx`
-- **Verification:** All 9 Phase 5 release-panel cases and all 5 Phase 4 Results regressions pass.
-- **Committed in:** `4431a36`
+- **Fix:** Removed the outer `results` projection, retained the existing `projection-artifacts` panel, and aligned the prior cross-surface equality checks with that single canonical projection.
+- **Files modified:** `src/components/result-view.tsx`, `tests/phase1-cross-surface.spec.ts`
+- **Verification:** The original nine-failure bundle passes 26/26 and the full Playwright gate passes 130/130 runnable cases.
+- **Committed in:** `4431a36`, `d5cab2e`
 
 **2. [Rule 3 - Blocking] Advanced the prior migration-count regression**
 - **Found during:** Task 2 (migration 14 verification)
-- **Issue:** The Phase 2 idempotency assertion hard-coded 13 migrations and would reject the required next migration.
-- **Fix:** Updated the expected central migration count to 14.
-- **Files modified:** `tests/phase2-events.spec.ts`
-- **Verification:** Migration 14 is exercised by the passing Phase 5 API/evidence integration case; production build passes.
-- **Committed in:** `e332224`
+- **Issue:** Phase 2 and Phase 4 regression assertions hard-coded 13 migrations and rejected the required next migration.
+- **Fix:** Updated both current-schema expectations to 14 while retaining the migration 13 lineage assertions.
+- **Files modified:** `tests/phase2-events.spec.ts`, `tests/phase4-schema.spec.ts`
+- **Verification:** Both Phase 4 schema cases and the Phase 5 API/evidence integration case pass; production build passes.
+- **Committed in:** `e332224`, `d5cab2e`
+
+**3. [Rule 3 - Blocking] Unified managed-server and worker test storage without weakening authorization**
+- **Found during:** Post-wave full-suite integration gate
+- **Issue:** Direct domain fixtures used the worker's default database/artifact paths while the managed Next.js server used isolated paths, producing false 401s and undefined artifact roots. One credential test also leaked a temporary database override into later files on the same worker.
+- **Fix:** Exported one test-only path identity before worker fork, passed the same paths to the managed server, and restored the credential fixture's prior environment in `finally`.
+- **Files modified:** `playwright.config.ts`, `tests/phase1-credentials-audit.spec.ts`
+- **Verification:** Authorization remains unchanged; the original bundle passes 26/26, the same-worker credential/retry/legacy sequence passes 3/3, and `npm test` passes.
+- **Committed in:** `d5cab2e`, `c7c6059`
+
+**4. [Rule 1 - Bug] Removed parallel-suite false failures from direct SQLite assertions**
+- **Found during:** Post-wave full-suite integration gate
+- **Issue:** A direct legacy write had no busy timeout, and a negative review test compared the global review count while unrelated workers legitimately wrote reviews.
+- **Fix:** Applied the existing 5-second SQLite wait policy to the legacy fixture and scoped the negative invariant to its exact artifact.
+- **Files modified:** `tests/phase4-results.spec.ts`, `tests/phase4-review.spec.ts`
+- **Verification:** Phase 4 review passes 5/5; the combined regression bundle passes 26/26; `npm test` passes with no failures.
+- **Committed in:** `d5cab2e`, `be2bd05`
 
 ---
 
-**Total deviations:** 2 auto-fixed (1 bug, 1 blocking regression update)
-**Impact on plan:** Both changes were necessary to satisfy the fixed public hierarchy and numbered migration contract; no feature scope was added.
+**Total deviations:** 4 auto-fixed (2 bugs, 2 blocking regression updates)
+**Impact on plan:** All changes preserve production authorization and behavior while making the release migration and full-suite verification deterministic. No feature scope was added.
 
 ## Issues Encountered
 
 - The plan's `spawnSync('npx.cmd', ...)` RED verifier returns `EINVAL` under local Node 24 on Windows. The same JSON-reporter assertion was run through the installed Playwright Node CLI and proved nine discovered, non-skipped cases with the intended marked product failure.
-- A Phase 4 legacy regression initially opened a literal `undefined` SQLite path because its test process lacked `OPENCOLLAB_DB_PATH`. Re-running with one explicit isolated DB shared by test and server passed all five Phase 4 Results cases.
+- The post-wave gate exposed worker/server database identity drift, a leaked fixture environment override, and two global parallel assertions. The fixes keep every managed test run on isolated storage and avoid touching live production state.
 
 ## User Setup Required
 
@@ -157,8 +180,10 @@ None - invalid or absent release/readiness files intentionally render the docume
 ## Self-Check: PASSED
 
 - Created paths verified: `src/lib/release-manifest.ts`, `src/app/api/release/route.ts`, and `tests/phase5-release-panel.spec.ts`.
-- Commits verified: `20bb28f`, `e332224`, `4431a36`, and `4d2b5aa`.
-- No `Self-Check: FAILED` marker was present before this sign-off.
+- Commits verified: `20bb28f`, `e332224`, `4431a36`, `4d2b5aa`, `0cfeda3`, `d5cab2e`, `be2bd05`, and `c7c6059`.
+- Targeted regression bundle: 26 passed with no errors.
+- Full gate: `npm test` completed 222 tests with 130 passed, 92 explicit fixture-harness skips, and no errors; typecheck is included.
+- The negative self-check marker is absent.
 
 ---
 *Phase: 05-durable-deployment-onboarding-and-release-freeze*
