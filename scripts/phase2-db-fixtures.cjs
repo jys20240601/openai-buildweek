@@ -17,11 +17,11 @@ function prepare(target=databasePath){
 function runTests(extraArgs){
   prepare();
   const npmCli=process.env.npm_execpath||path.resolve(root,"node_modules","npm","bin","npm-cli.js");
-  const build=spawnSync(process.execPath,[npmCli,"run","build"],{cwd:root,env:{...process.env,NEXT_DIST_DIR:".next"},stdio:"inherit"});
+  const build=spawnSync(process.execPath,[npmCli,"run","build"],{cwd:root,env:{...process.env,NEXT_DIST_DIR:".next-test"},stdio:"inherit"});
   if(build.status!==0){if(build.error)console.error(build.error);process.exitCode=build.status??1;return;}
   const cli=path.resolve(root,"node_modules","@playwright","test","cli.js");
   const result=spawnSync(process.execPath,[cli,"test","tests/phase2-events.spec.ts","--workers=1","--output=test-results/playwright-phase2-events",...extraArgs],{
-    cwd:root,env:{...process.env,CI:"1",OPENCOLLAB_TEST_RUN_ID:runId},stdio:"inherit",
+    cwd:root,env:{...process.env,CI:"1",NEXT_DIST_DIR:".next-test",OPENCOLLAB_TEST_RUN_ID:runId},stdio:"inherit",
   });
   process.exitCode=result.status??1;
 }

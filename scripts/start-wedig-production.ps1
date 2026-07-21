@@ -24,6 +24,10 @@ $env:GITHUB_CLIENT_ID = $githubClientId
 $env:GITHUB_CLIENT_SECRET = $githubClientSecret
 $env:OPENCOLLAB_DB_PATH = Join-Path $projectRoot ".data\opencollab.sqlite"
 $env:OPENCOLLAB_ARTIFACT_DIR = Join-Path $projectRoot ".data\artifacts"
+# Production owns an immutable dist directory. Phase fixtures intentionally rebuild `.next`, so
+# sharing that directory with a long-running `next start` can leave its HTML pointing at deleted
+# chunks even though the listener and root document still return 200.
+$env:NEXT_DIST_DIR = ".next-prod"
 
 $listener = Get-NetTCPConnection -LocalPort 3108 -State Listen -ErrorAction SilentlyContinue
 if (-not $listener) {

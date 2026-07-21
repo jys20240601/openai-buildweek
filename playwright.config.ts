@@ -4,7 +4,7 @@ import path from "node:path";
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3107";
 const testRunId = process.env.OPENCOLLAB_TEST_RUN_ID ?? String(process.pid);
 const isCI = Boolean(process.env.CI);
-const testDistDir = isCI ? ".next" : ".next-test";
+const testDistDir = process.env.NEXT_DIST_DIR ?? (isCI ? ".next" : ".next-test");
 
 export default defineConfig({
   testDir: "./tests",

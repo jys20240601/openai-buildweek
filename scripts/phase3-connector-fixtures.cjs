@@ -62,7 +62,7 @@ function runTests(suite, extraArgs) {
     return;
   }
   const npmCli = process.env.npm_execpath || path.resolve(root, "node_modules", "npm", "bin", "npm-cli.js");
-  const build = spawnSync(process.execPath, [npmCli, "run", "build"], { cwd: root, env: { ...process.env, NEXT_DIST_DIR: ".next" }, stdio: "inherit" });
+  const build = spawnSync(process.execPath, [npmCli, "run", "build"], { cwd: root, env: { ...process.env, NEXT_DIST_DIR: ".next-test" }, stdio: "inherit" });
   if (build.status !== 0) {
     if (build.error) console.error(build.error);
     process.exitCode = build.status ?? 1;
@@ -74,6 +74,7 @@ function runTests(suite, extraArgs) {
     env: {
       ...process.env,
       CI: "1",
+      NEXT_DIST_DIR: ".next-test",
       OPENCOLLAB_TEST_RUN_ID: paths.runId,
       WEDIG_CODEX_EXECUTABLE: fakeCodexPath,
       WEDIG_FAKE_CODEX_ARGV_LOG: paths.argvLogPath,
