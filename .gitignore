@@ -31,7 +31,6 @@ scripts/*
 !scripts/phase3-fake-codex.mjs
 !scripts/start-wedig-production.ps1
 !scripts/summarize-buildweek-loops.mjs
-!scripts/wedig-production-task.ps1
 
 # Keep only the runtime artwork used by the submitted app
 public/assets/*
