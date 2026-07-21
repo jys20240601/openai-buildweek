@@ -72,6 +72,13 @@ const proof = {
   candidateGitPath: fixture.candidateGitPath,
 };
 const proofPath = write("proof", proof);
+const freezeProof = {
+  ...proof,
+  schemaVersion: "wedig.phase6.score-pack-freeze-proof.v1",
+} as Json;
+delete freezeProof.issuedPath;
+delete freezeProof.issuedCommit;
+const freezeProofPath = write("freeze-proof", freezeProof);
 const packetRoot = path.join(outputRoot, "packet");
 const packetPath = path.join(packetRoot, "operator-packet.json");
 
@@ -96,6 +103,54 @@ test("prepares an immutable reduced packet without claiming final 10+3", () => {
   const bytes = readFileSync(packetPath);
   expect(readFileSync(`${packetPath}.sha256`, "utf8").trim()).toBe(digest(bytes));
   expect(readFileSync(path.join(packetRoot, "templates", "judge-attempt.observed.json"), "utf8")).toContain("__REQUIRED__");
+});
+
+test("creates an exact digest-named issued draft and pointer without committing", () => {
+  const release = JSON.parse(readFileSync(fixture.releasePath, "utf8")) as Json;
+  const issuedAt = new Date(Math.max(Date.now() + 5 * 60_000, Date.parse(release.frozenAt as string) + 60_000)).toISOString();
+  const output = path.join(outputRoot, "issued-draft");
+  const result = run(["issue-draft", "--proof", freezeProofPath, "--issued-at", issuedAt, "--output", output]);
+  expect(result.status, result.stderr).toBe(0);
+  const pointer = JSON.parse(readFileSync(path.join(output, "current.json"), "utf8")) as Json;
+  expect(pointer.schemaVersion).toBe("wedig.phase6.issued-pointer.v1");
+  expect(pointer.archive).toBe(`${pointer.sha256}.json`);
+  const archivePath = path.join(output, pointer.archive as string);
+  const bytes = readFileSync(archivePath);
+  expect(pointer.sha256).toBe(digest(bytes));
+  const issued = JSON.parse(bytes.toString("utf8")) as Json;
+  expect((issued.binding as Json).issuedAt).toBe(issuedAt);
+  expect((issued.attemptRegistry as Json[])).toHaveLength(10);
+  expect((issued.baselineAttemptRegistry as Json[])).toHaveLength(3);
+  expect((issued as Json).status).toBe("issued");
+});
+
+test("issue-draft fails closed on wrong time, tampered proof, and a dirty worktree", () => {
+  const release = JSON.parse(readFileSync(fixture.releasePath, "utf8")) as Json;
+  expectRejected(run([
+    "issue-draft", "--proof", freezeProofPath, "--issued-at", release.frozenAt as string,
+    "--output", path.join(outputRoot, "wrong-time-issued"),
+  ]), "WRONG_TIME");
+
+  const tamperedTrace = path.join(outputRoot, "tampered-trace.json");
+  writeFileSync(tamperedTrace, `${readFileSync(fixture.tracePath, "utf8")}tampered\n`);
+  const tamperedProof = write("tampered-freeze-proof", { ...freezeProof, tracePath: tamperedTrace });
+  const issuedAt = new Date(Math.max(Date.now() + 5 * 60_000, Date.parse(release.frozenAt as string) + 60_000)).toISOString();
+  expectRejected(run([
+    "issue-draft", "--proof", tamperedProof, "--issued-at", issuedAt,
+    "--output", path.join(outputRoot, "tampered-issued"),
+  ]), "FROZEN_PROOF");
+
+  const packagePath = path.join(root, "package.json");
+  const original = readFileSync(packagePath);
+  try {
+    writeFileSync(packagePath, Buffer.concat([original, Buffer.from("\n")]));
+    expectRejected(run([
+      "issue-draft", "--proof", freezeProofPath, "--issued-at", issuedAt,
+      "--output", path.join(outputRoot, "dirty-issued"),
+    ]), "DIRTY_WORKTREE");
+  } finally {
+    writeFileSync(packagePath, original);
+  }
 });
 
 test("refuses placeholders and packet tampering before evidence output", () => {
