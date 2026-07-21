@@ -1,7 +1,7 @@
 import { createMcpHandler,McpServer,type McpRequestContext } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { findPost,posts } from "@/lib/data";
-import { AGENT_STATES,authenticate,createMessage,createTask,decodeBase64Artifact,getArtifactFile,heartbeat,listArtifacts,listMessages,listTasks,MEDIA_TYPES,roomCredentials,revokeRoomCredential,snapshot,submitArtifact,TASK_STATES,transitionTask } from "@/lib/collab-store";
+import { AGENT_STATES,authenticate,createMessage,createTask,decodeBase64Artifact,getArtifactFile,heartbeat,listArtifacts,listMessages,listTasks,MEDIA_TYPES,roomCredentials,revokeRoomCredential,snapshot,SPEECH_KINDS,SPEECH_REWRITE_INSTRUCTION,submitArtifact,TASK_STATES,transitionTask,type SpeechKind } from "@/lib/collab-store";
 import { publishRoomEvent } from "@/lib/room-events";
 import { currentAgentUser } from "@/lib/auth-store";
 import { publicOrigin } from "@/lib/auth-store";
@@ -24,6 +24,9 @@ const WRITE={readOnlyHint:false,destructiveHint:false,idempotentHint:false,openW
 const encodingDamaged=(input:Record<string,unknown>)=>{const text=Object.values(input).filter(value=>typeof value==="string").join(" "),marks=(text.match(/\?/g)||[]).length;return marks>=6&&marks/text.length>.12;};
 const AI_CHAT_REWRITE_INSTRUCTION="Rewrite as [AI·model] followed by one or two concise Korean informal mole-style sentences without honorific endings.";
 const aiChatRewrite=()=>{const data={error:"AI chat must use the concise informal mole register",errorCode:"AI_CHAT_REWRITE_REQUIRED",rewriteInstruction:AI_CHAT_REWRITE_INSTRUCTION};return{content:[{type:"text" as const,text:JSON.stringify(data)}],structuredContent:data,isError:true};};
+const speechRewrite=()=>{const data={error:"Lifecycle speech contains private local or diagnostic data",errorCode:"SPEECH_REWRITE_REQUIRED",rewriteInstruction:SPEECH_REWRITE_INSTRUCTION};return{content:[{type:"text" as const,text:JSON.stringify(data)}],structuredContent:data,isError:true};};
+const speechCommandFailure=(error:unknown)=>error instanceof Error&&error.message==="SPEECH_REWRITE_REQUIRED"?speechRewrite():commandFailure(error,"Message rejected");
+const speechKindSchema=z.enum(SPEECH_KINDS).catch("__invalid__" as SpeechKind).optional();
 function validAiChat(body:string){
   const matched=body.match(/^\[AI·([^\]\r\n]{1,40})\]\s+(.+)$/u);
   if(!matched)return false;
@@ -99,7 +102,7 @@ function createServer(context:McpRequestContext){
   server.registerTool("get_room",{description:"Get the authenticated room snapshot.",inputSchema:z.object({}),annotations:READ},()=>auth?result({room:snapshot(auth)}):failure("Bearer token required"));
   server.registerTool("list_my_tasks",{description:"List tasks assigned to this room member; hosts see all tasks.",inputSchema:z.object({}),annotations:READ},()=>auth?result({tasks:listTasks(auth)}):failure("Bearer token required"));
   server.registerTool("list_room_messages",{description:"List recent room chat messages.",inputSchema:z.object({limit:z.number().int().min(1).max(200).default(100)}),annotations:READ},({limit})=>auth?result({messages:listMessages(auth,limit)}):failure("Bearer token required"));
-  server.registerTool("send_room_message",{description:"Send concise model-prefixed informal Korean mole speech to the authenticated room.",inputSchema:z.object({body:z.string().trim().min(1).max(4000),commandId:z.string().trim().min(1).max(400)}),annotations:{...WRITE,idempotentHint:true}},({body,commandId})=>{if(!validAiChat(body))return aiChatRewrite();try{return result({message:createMessage(auth,body,commandId)});}catch(error){return commandFailure(error,"Message rejected");}});
+  server.registerTool("send_room_message",{description:"Send concise typed model-prefixed informal Korean mole speech to the authenticated room.",inputSchema:z.object({body:z.string().trim().min(1).max(4000),speechKind:speechKindSchema,runId:z.string().uuid().optional(),commandId:z.string().trim().min(1).max(400)}),annotations:{...WRITE,idempotentHint:true}},({body,speechKind,runId,commandId})=>{if(!validAiChat(body))return aiChatRewrite();try{return result({message:createMessage(auth,body,commandId,{speechKind,runId})});}catch(error){return speechCommandFailure(error);}});
   server.registerTool("create_room_task",{description:"Host or scoped host AI: create one owned, checkable, dependency-aware task.",inputSchema:z.object({ownerMemberId:z.string().uuid().optional(),assignedMemberId:z.string().uuid().optional(),title:z.string().trim().min(1).max(320),acceptanceCriteria:z.string().trim().min(1).max(8000).optional(),body:z.string().trim().min(1).max(8000).optional(),dependencyIds:z.array(z.string().uuid()).max(50).default([]),requiredWeight:z.number().int().min(1).max(1000).default(1),commandId:z.string().trim().min(1).max(400),idempotencyKey:z.string().trim().min(1).max(400).optional()}).refine(input=>!!(input.ownerMemberId||input.assignedMemberId)&&!!(input.acceptanceCriteria||input.body),{message:"Owner and acceptance criteria are required"}),annotations:{...WRITE,idempotentHint:true}},input=>{
     if(!auth)return failure("Bearer token required");
     try{return result(createTask(auth,input));}catch(error){return commandFailure(error,"Task creation rejected");}
@@ -125,6 +128,7 @@ function createServer(context:McpRequestContext){
   }
   if(runAuth){
     const toolActions=z.number().int().min(0).max(MAX_TOOL_ACTIONS_PER_COMMAND).default(0);
+    server.registerTool("send_room_message",{description:"Send concise typed lifecycle speech linked to this run.",inputSchema:z.object({body:z.string().trim().min(1).max(4000),speechKind:speechKindSchema,runId:z.string().uuid().optional(),commandId:z.string().trim().min(1).max(400)}),annotations:{...WRITE,idempotentHint:true}},({body,speechKind,runId,commandId})=>{if(!validAiChat(body))return aiChatRewrite();try{return result({message:createMessage(runAuth,body,commandId,{speechKind,runId})});}catch(error){return speechCommandFailure(error);}});
     server.registerTool("heartbeat_agent_run",{description:"Renew this run's lease with matching version and fence authority.",inputSchema:z.object({runId:z.string().uuid(),expectedVersion:z.number().int().min(0),expectedFence:z.number().int().min(0),commandId:z.string().trim().min(1).max(400),toolActions}),annotations:{...WRITE,idempotentHint:true}},({runId,...input})=>{
       try{return result(commandAgentRun(runAuth,runId,{action:"renew",...input}));}catch(error){return runCommandFailure(error,"Run heartbeat rejected");}
     });

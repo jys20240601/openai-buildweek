@@ -10,10 +10,13 @@ import { database } from "@/lib/db";
 import { appendRoomEvent,notifyCommittedRoomEvents,type AppendRoomEventInput,type RoomEvent } from "@/lib/room-event-store";
 import { MAX_ROUTING_TARGETS,RUN_BUDGET_DEFAULTS,actorRunLineage,appendTargetedWakeups,checkRunBudgets,deriveWakeupTargets,type RoutingOrigin } from "@/lib/agent-router";
 import { commandFingerprint,findCommandReceipt,storeCommandReceipt,type CommandReceipt } from "@/lib/command-receipt-store";
+import type { RunCredentialAuth } from "@/lib/agent-run-store";
 
 type Value = string | number | bigint | Uint8Array | null;
 type Row = Record<string, Value>;
 export type RoomAuth = CollabPrincipal;
+export type MessageAuth = RoomAuth | RunCredentialAuth;
+export type MessageOptions = { speechKind?: string; runId?: string };
 export type ArtifactInput = { taskId?: string; fileName: string; mediaType: string; content: Buffer; idempotencyKey: string };
 export type ReviewArtifactInput = { decision: "approved"|"rejected"; expectedVersion: number; commandId: string; note?: string };
 export type MentionAssignmentInput = { body: string; commandId: string; assignments: Array<{ ownerMemberId: string; title: string; acceptanceCriteria: string }> };
@@ -39,6 +42,9 @@ export type TransitionTaskInput = {
 };
 export const AGENT_STATES = ["idle", "working", "researching", "meeting", "error", "done"] as const;
 export type AgentState = typeof AGENT_STATES[number];
+export const SPEECH_KINDS = ["start", "role", "question", "handoff", "review", "blocker", "terminal"] as const;
+export type SpeechKind = typeof SPEECH_KINDS[number];
+export const SPEECH_REWRITE_INSTRUCTION = "Rewrite the same user-visible fact without paths, identifiers, secrets, environment variables, prompts, or tool output.";
 export type PresenceInput = { agentLabel?: string; state?: AgentState; detail?: string; position?: { x: number; y: number } };
 export const MAX_ARTIFACT_BYTES = 5 * 1024 * 1024;
 export const MEDIA_TYPES = ["text/plain", "text/markdown", "application/json", "text/x-diff", "image/png", "image/jpeg", "image/webp"] as const;
@@ -59,6 +65,16 @@ const browserRoomScopes = [...roomScopes,"credential.manage"];
 const TERMINAL_TASK_STATES = new Set<TaskState>(["approved", "rejected", "cancelled"]);
 const MAX_ROOM_TASKS = 200;
 const MAX_TASK_DEPENDENCIES = 50;
+const MAX_SPEECH_CODE_POINTS = 140;
+const SPEECH_UNSAFE_DENY_TABLE = [
+  /\b[A-Za-z]:[\\/][^\s"'<>]*/u,
+  /\\\\[A-Za-z0-9._$-]+\\[^\s"'<>]*/u,
+  /(?:^|[\s="'(])(?:~[\\/]|\/(?:home|Users)\/[^\s"'<>]*|\/[a-z]\/Users\/[^\s"'<>]*)/iu,
+  /(?:%[A-Z_][A-Z0-9_]*%|\$\{?[A-Z_][A-Z0-9_]*\}?)/iu,
+  /\b(?:oc_|oca_|ocl_|ocr_|ocw_|ocx_|oas_|ocu_)[A-Za-z0-9_-]*/u,
+  /\b(?:sk-(?:proj-)?[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})\b/u,
+  /(?:```|<\/?tool(?:_call|_output)?\b)/iu,
+] as const;
 
 // ponytail: DatabaseSync fits the <50-seat LAN MVP; switch to async Postgres before public scale.
 const db = database;
@@ -106,7 +122,7 @@ function routeWakeups(auth:RoomAuth,input:RouteWakeupsInput){
 }
 
 const approvedHostIds=(roomId:string)=>(db().prepare("SELECT id FROM members WHERE room_id=? AND role='host' AND membership_status='approved' AND removed_at IS NULL ORDER BY created_at,id").all(roomId) as Row[]).map((row)=>asString(row.id));
-const receiptKey=(auth:RoomAuth,capability:string,commandId:string)=>({scopeType:"room" as const,scopeId:auth.roomId,actorScope:`member:${auth.memberId}:credential:${auth.credentialId||auth.credentialClass}`,capability,commandId});
+const receiptKey=(auth:Pick<MessageAuth,"roomId"|"memberId"|"credentialId"|"credentialClass">,capability:string,commandId:string)=>({scopeType:"room" as const,scopeId:auth.roomId,actorScope:`member:${auth.memberId}:credential:${auth.credentialId||auth.credentialClass}`,capability,commandId});
 const receiptView=(receipt:CommandReceipt)=>({id:receipt.id,eventStartSequence:receipt.eventStartSequence,eventEndSequence:receipt.eventEndSequence});
 
 function committedRead<T>(read:()=>T) {
@@ -177,6 +193,10 @@ function optionalNormalizedText(value: unknown, maxCodePoints: number) {
   return normalizedText(value,maxCodePoints);
 }
 
+function refuseUnsafeSpeech(body:string) {
+  if(SPEECH_UNSAFE_DENY_TABLE.some((pattern)=>pattern.test(body)))throw new Error("SPEECH_REWRITE_REQUIRED");
+}
+
 function taskDependencyIds(taskId:string) {
   return (db().prepare(`SELECT d.dependency_task_id FROM task_dependencies d JOIN tasks t ON t.id=d.dependency_task_id
     WHERE d.task_id=? ORDER BY t.created_at,t.id`).all(taskId) as Row[]).map((row)=>asString(row.dependency_task_id));
@@ -231,7 +251,8 @@ const taskView = (task: Row,auth?:RoomAuth,override?:{status:TaskState;version:n
 };
 const messageView = (message: Row) => ({
   id: asString(message.id), memberId: asString(message.member_id), authorName: asString(message.author_name),
-  body: asString(message.body), createdAt: asString(message.created_at),
+  body: asString(message.body), speechKind: asString(message.speech_kind) || null, runId: asString(message.run_id) || null,
+  createdAt: asString(message.created_at),
 });
 const artifactView = (artifact: Row) => ({
   id: asString(artifact.id), taskId: asString(artifact.task_id) || null, memberId: asString(artifact.member_id),
@@ -773,19 +794,29 @@ export function listMessages(auth: RoomAuth, limit=100) {
     JOIN members m ON m.id=x.member_id ORDER BY x.created_at`).all(auth.roomId,limit) as Row[]).map(messageView);
 }
 
-export function createMessage(auth: RoomAuth, body: string,commandId:string=randomUUID()) {
-  authorizeAction(auth,"message.create");
-  const normalized=normalizedText(body,4000),normalizedCommand=normalizedText(commandId,400),fingerprint=commandFingerprint({body:normalized}),key=receiptKey(auth,"message.create",normalizedCommand);
+export function createMessage(auth: MessageAuth, body: string,commandId:string=randomUUID(),options:MessageOptions={}) {
+  if(auth.credentialClass!=="run")authorizeAction(auth,"message.create");
+  const normalized=normalizedText(body,4000),normalizedCommand=normalizedText(commandId,400);
+  const speechKind=options.speechKind===undefined?null:normalizedText(options.speechKind,20) as SpeechKind;
+  if(speechKind&&!SPEECH_KINDS.includes(speechKind)||auth.credentialClass!=="browser"&&!speechKind)throw new Error("INVALID_INPUT");
+  if(speechKind){refuseUnsafeSpeech(normalized);if([...normalized].length>MAX_SPEECH_CODE_POINTS)throw new Error("INVALID_INPUT");}
+  const runId=options.runId===undefined?(auth.credentialClass==="run"?auth.runId:null):normalizedText(options.runId,200);
+  if(auth.credentialClass==="run"&&runId!==auth.runId)throw new Error("FORBIDDEN");
+  const fingerprint=commandFingerprint({body:normalized,speechKind,runId}),key=receiptKey(auth,"message.create",normalizedCommand);
   db().exec("BEGIN IMMEDIATE");try{
+    if(runId){
+      const run=db().prepare("SELECT member_id,room_id,active_credential_id,state FROM agent_runs WHERE id=?").get(runId) as Row|undefined;
+      if(!run||asString(run.member_id)!==auth.memberId||asString(run.room_id)!==auth.roomId||auth.credentialClass==="run"&&(asString(run.active_credential_id)!==auth.credentialId||!["claimed","running","blocked","reviewing"].includes(asString(run.state))))throw new Error("FORBIDDEN");
+    }
     const shared=findCommandReceipt(db(),key,fingerprint);
     if(shared){
       const row=db().prepare("SELECT x.*,m.display_name author_name FROM messages x JOIN members m ON m.id=x.member_id WHERE x.id=? AND x.room_id=?").get(String(shared.result.messageId||""),auth.roomId) as Row|undefined;
       if(!row)throw new Error("COMMAND_RECEIPT_CORRUPT");db().exec("COMMIT");return {...messageView(row),replayed:true,receipt:receiptView(shared)};
     }
-    const message = { id: randomUUID(),memberId:auth.memberId,authorName:auth.displayName,body:normalized,createdAt:isoNow() };
-    db().prepare("INSERT INTO messages(id,room_id,member_id,body,created_at) VALUES(?,?,?,?,?)").run(message.id,auth.roomId,auth.memberId,normalized,message.createdAt);
+    const message = { id: randomUUID(),memberId:auth.memberId,authorName:auth.displayName,body:normalized,speechKind,runId,createdAt:isoNow() };
+    db().prepare("INSERT INTO messages(id,room_id,member_id,body,speech_kind,run_id,created_at) VALUES(?,?,?,?,?,?,?)").run(message.id,auth.roomId,auth.memberId,normalized,speechKind,runId,message.createdAt);
     const requestId=commandRequestId("message",normalizedCommand,auth.memberId);
-    const event=roomEvent({roomId:auth.roomId,type:"message.created",actorMemberId:auth.memberId,targetType:"message",targetId:message.id,targetMemberId:auth.memberId,commandId:requestId,correlationId:requestId,payload:{bodyLength:[...normalized].length},createdAt:message.createdAt});
+    const event=roomEvent({roomId:auth.roomId,type:"message.created",actorMemberId:auth.memberId,targetType:"message",targetId:message.id,targetMemberId:auth.memberId,commandId:requestId,correlationId:requestId,payload:{bodyLength:[...normalized].length,...speechKind?{speechKind}:{}},createdAt:message.createdAt});
     const receipt=storeCommandReceipt(db(),key,fingerprint,{messageId:message.id},{start:event.sequence,end:event.sequence},message.createdAt);
     commitRoomEvents(event);return {...message,replayed:false,receipt:receiptView(receipt)};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
