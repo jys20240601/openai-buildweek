@@ -266,15 +266,16 @@ Cross-cutting constraints:
   4. A fresh GitHub account on another computer can join, receive approval, connect Codex, produce visible speech, and reach a reviewed artifact without terminal debugging while the documented classroom load remains responsive.
   5. The public demo displays the exact app, connector, Node, Codex, model-policy, schema, and rubric versions used to produce its evidence.
 
-**Plans:** 7 plans
+**Plans:** 1/7 plans executed
 
-- [ ] 05-01: Publish a strict release/readiness API and judge-visible Results panel.
-- [ ] 05-02: Make the Windows production task self-recovering and readiness-verifiable.
-- [ ] 05-03: Implement coordinated WAL-safe backup and isolated restore proof.
-- [ ] 05-04: Export a privacy-safe alias-based request-to-outcome evidence chain.
-- [ ] 05-05: Measure the fixed small-classroom load profile twice on isolated state.
-- [ ] 05-06: Validate and rehearse the fresh-account external collaboration journey.
-- [ ] 05-07: Integrate exact Node 22 CI evidence, cut over one candidate, run real UAT/reboot proof, and freeze.
+- [x] 05-01-PLAN.md — Publish a strict release/readiness API and judge-visible Results panel.
+- [ ] 05-02-PLAN.md — Make the Windows production task self-recovering and readiness-verifiable.
+- [ ] 05-03-PLAN.md — Implement coordinated WAL-safe backup and isolated restore proof.
+- [ ] 05-04-PLAN.md — Export a privacy-safe alias-based request-to-outcome evidence chain.
+- [ ] 05-05-PLAN.md — Measure the fixed small-classroom load profile twice on isolated state.
+- [ ] 05-06-PLAN.md — Validate and rehearse the fresh-account external collaboration journey.
+- [ ] 05-07-PLAN.md — Integrate exact Node 22 CI evidence, cut over one candidate, run real UAT/reboot proof, and freeze.
+
 **UI hint**: yes
 
 ### Phase 6: Repeatable Evaluation and Build Week Evidence
@@ -307,5 +308,5 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6
 | 2. Durable Event, Replay, and Trigger Engine | 12/12 | Complete    | 2026-07-21 |
 | 3. Resident Connector and Observable Two-Agent Loop | 13/13 | Complete | 2026-07-21 |
 | 4. Reviewed Artifacts and Causal Collaboration UX | 6/6 | Complete | 2026-07-21 |
-| 5. Durable Deployment, Onboarding, and Release Freeze | 0/7 | In progress | - |
+| 5. Durable Deployment, Onboarding, and Release Freeze | 1/7 | In Progress|  |
 | 6. Repeatable Evaluation and Build Week Evidence | 0/TBD | Not started | - |

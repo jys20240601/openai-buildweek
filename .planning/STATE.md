@@ -5,15 +5,15 @@ milestone_name: milestone
 current_phase: 05
 current_phase_name: Durable Deployment, Onboarding, and Release Freeze
 status: in_progress
-stopped_at: Phase 5 plans approved; Wave 1 ready to execute
-last_updated: "2026-07-21T12:31:55.089Z"
+stopped_at: Completed 05-01; Plan 05-02 ready to execute
+last_updated: "2026-07-21T12:58:35.331Z"
 last_activity: 2026-07-21
-last_activity_desc: Phase 5 planning and independent plan verification completed
+last_activity_desc: Phase 5 Plan 01 public release evidence completed
 progress:
   total_phases: 6
   completed_phases: 4
   total_plans: 44
-  completed_plans: 37
+  completed_plans: 38
 ---
 
 # Project State
@@ -28,11 +28,11 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 ## Current Position
 
 Phase: 05 (Durable Deployment, Onboarding, and Release Freeze) — IN PROGRESS
-Plan: 0 of 7 — Wave 1 ready to execute
-Status: Phase 5 plans approved; implementation and isolated verification are next
-Last activity: 2026-07-21 — Phase 5 planning and independent plan verification completed
+Plan: 1 of 7 — Plan 05-02 ready to execute
+Status: Public release evidence is complete; production readiness collection is next
+Last activity: 2026-07-21 — Phase 5 Plan 01 public release evidence completed
 
-Progress: [███████░░░] 67% of milestone phases complete
+Progress: [█████████░] 86% of milestone plans complete
 
 ## Performance Metrics
 
@@ -95,6 +95,7 @@ Progress: [███████░░░] 67% of milestone phases complete
 | Phase 04 P04 | 49min | 3 tasks | 12 files |
 | Phase 04 P05 | 31min | 3 tasks | 14 files |
 | Phase 04 P06 | 70min | 3 tasks | 12 files |
+| Phase 05 P01 | 21min | 3 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -156,6 +157,9 @@ Recent decisions affecting current work:
 - [Phase 04]: The protected causal timeline projects room_events.sequence and joins speech from authorized message rows. — Replay must not create a second log or copy message bodies into event payloads.
 - [Phase 04]: Public Results ignore room authentication and expose only an explicit safe dossier for each lineage's highest still-published exact revision. — A bearer token cannot widen a public response, and an unpublished successor cannot inherit visibility.
 - [Phase 04]: Independent review evidence is public only when live, separated from the producer, exact-version, and recorded no later than the effective publication event. — Later or legacy review placeholders do not become public proof automatically.
+- [Phase 05]: Release identity is assigned server-side at artifact creation and becomes immutable once present. — Prevents clients or later updates from relabeling evidence as produced by another frozen release.
+- [Phase 05]: Invalid, missing, stale, incomplete, or evidence-mismatched operator facts never default to Ready. — Keeps the public judging claim no more optimistic than the least-ready required fact.
+- [Phase 05]: The browser maps fixed release check keys and states to local safe explanations. — Prevents operator prose or raw failures from crossing the public boundary.
 
 ### Pending Todos
 
@@ -178,6 +182,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-21T12:31:55.089Z
-Stopped at: Phase 5 plans approved; Wave 1 ready to execute
-Resume file: .planning/phases/05-durable-deployment-onboarding-and-release-freeze/05-01-PLAN.md
+Last session: 2026-07-21T12:58:35.161Z
+Stopped at: Completed 05-01; Plan 05-02 ready to execute
+Resume file: .planning/phases/05-durable-deployment-onboarding-and-release-freeze/05-02-PLAN.md

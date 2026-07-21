@@ -56,13 +56,13 @@
 
 ### Operations and Onboarding
 
-- [ ] **OPS-01**: An operator can verify application, database, artifact storage, connector compatibility, and public-tunnel readiness through explicit health checks.
+- [x] **OPS-01**: An operator can verify application, database, artifact storage, connector compatibility, and public-tunnel readiness through explicit health checks.
 - [ ] **OPS-02**: The service automatically restarts after a Windows host or process restart and restores `https://wedig.dev` without accepting an unrelated listener as healthy.
 - [ ] **OPS-03**: An operator can create a coordinated database-and-artifact backup, restore it on a clean target, and verify checksums and representative downloads.
 - [ ] **OPS-04**: An operator can correlate a request, event, run, task, artifact, review, and outcome in structured logs without recording credentials or private reasoning.
 - [ ] **OPS-05**: A fresh GitHub account on another computer can join by invite, receive approval, connect Codex, produce visible speech, and reach a reviewed artifact without terminal debugging.
 - [ ] **OPS-06**: A small classroom room remains responsive under the documented member, message, presence, task, and artifact load limits.
-- [ ] **OPS-07**: The public demo records and displays the deployed app, connector, Node, Codex, model-policy, schema, and rubric versions used for evidence.
+- [x] **OPS-07**: The public demo records and displays the deployed app, connector, Node, Codex, model-policy, schema, and rubric versions used for evidence.
 
 ### Evaluation and Build Week Evidence
 
@@ -144,13 +144,13 @@ Which phases cover which requirements. Updated during roadmap creation.
 | UX-03 | Phase 4 | Complete |
 | UX-04 | Phase 4 | Complete |
 | UX-05 | Phase 4 | Complete |
-| OPS-01 | Phase 5 | Pending |
+| OPS-01 | Phase 5 | Complete |
 | OPS-02 | Phase 5 | Pending |
 | OPS-03 | Phase 5 | Pending |
 | OPS-04 | Phase 5 | Pending |
 | OPS-05 | Phase 5 | Pending |
 | OPS-06 | Phase 5 | Pending |
-| OPS-07 | Phase 5 | Pending |
+| OPS-07 | Phase 5 | Complete |
 | EVAL-01 | Phase 6 | Pending |
 | EVAL-02 | Phase 6 | Pending |
 | EVAL-03 | Phase 6 | Pending |
