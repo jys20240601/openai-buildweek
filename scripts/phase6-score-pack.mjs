@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { validateIssuedContract, validateScenarioContract } from "./phase6-evidence-validator.mjs";
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(SCRIPT_PATH), "..");
@@ -350,6 +351,20 @@ function issueDraft(proofFile, issuedAt, output) {
     sha256: archiveSha256,
     archive: archiveName,
   };
+  try {
+    validateIssuedContract(issued, {
+      draftContract: validateScenarioContract(draft),
+      draftSha256: digest(draftSource.bytes),
+      rubricId: readJson(proof.rubricPath, "FROZEN_PROOF").value.rubricId,
+      releaseProof: {
+        manifest: frozen.release,
+        sha256: frozen.releaseSha256,
+        transaction: frozen.transaction,
+      },
+    });
+  } catch {
+    reject("ISSUED_DRAFT");
+  }
   mkdirSync(outputPath, { recursive: false });
   try {
     writeNew(path.join(outputPath, archiveName), archiveBytes);
