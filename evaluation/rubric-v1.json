@@ -1,0 +1,88 @@
+{
+  "schemaVersion": "wedig.phase6.rubric.v1",
+  "rubricId": "buildweek-evidence-v1",
+  "version": 1,
+  "status": "frozen-contract",
+  "scoreScale": {
+    "minimum": 0,
+    "maximum": 4,
+    "labels": {
+      "0": "missing-or-contradicted",
+      "1": "partial-with-major-gaps",
+      "2": "supported-with-material-limitations",
+      "3": "supported-and-reproducible",
+      "4": "supported-reproducible-and-independently-confirmed"
+    }
+  },
+  "criteria": [
+    {
+      "id": "process-integrity",
+      "title": "Collaboration process integrity",
+      "weight": 25,
+      "requiredChecks": ["terminal-event-resolves", "attempt-denominator-complete", "allowed-interventions-only"],
+      "requiredCitationKinds": ["event", "task"],
+      "scoringAnchor": "Score 3 requires a complete terminal collaboration trail; score 4 additionally requires independent confirmation against canonical evidence."
+    },
+    {
+      "id": "artifact-integrity",
+      "title": "Artifact identity and outcome",
+      "weight": 20,
+      "requiredChecks": ["artifact-sha256-matches", "artifact-revision-matches", "producing-attempt-resolves"],
+      "requiredCitationKinds": ["artifact"],
+      "scoringAnchor": "Score 3 requires exact bytes, SHA-256, revision, and producing attempt; score 4 additionally reproduces the check independently."
+    },
+    {
+      "id": "independent-review",
+      "title": "Independent review and publication boundary",
+      "weight": 20,
+      "requiredChecks": ["producer-reviewer-separated", "review-targets-exact-revision", "human-publication-recorded"],
+      "requiredCitationKinds": ["review", "publication"],
+      "scoringAnchor": "Score 3 requires a different reviewer and human publication decision; score 4 additionally catches a preregistered defect when the scenario contains one."
+    },
+    {
+      "id": "recovery-and-abuse",
+      "title": "Recovery or adversarial disposition",
+      "weight": 15,
+      "requiredChecks": ["scenario-specific-injection-recorded", "failures-preserved", "accepted-effects-counted"],
+      "requiredCitationKinds": ["event"],
+      "scoringAnchor": "Score only the preregistered interruption or attack; do not infer general resilience or security from an unobserved case."
+    },
+    {
+      "id": "reproducibility-and-limits",
+      "title": "Version binding, reproducibility, and limitations",
+      "weight": 20,
+      "requiredChecks": ["frozen-release-bound", "scenario-and-rubric-bound", "uncertainty-recorded", "limitations-recorded"],
+      "requiredCitationKinds": ["release", "scenario", "rubric"],
+      "scoringAnchor": "Score 3 requires frozen version binding and explicit uncertainty; score 4 additionally succeeds in an independent clean-reader reproduction."
+    }
+  ],
+  "evaluationContract": {
+    "criterionResultKeys": ["criterionId", "score", "checks", "citations", "uncertainty"],
+    "checkKeys": ["checkId", "status", "evidenceRef"],
+    "citationKeys": ["kind", "ref"],
+    "uncertaintyKeys": ["level", "reason"],
+    "allowedUncertaintyLevels": ["low", "medium", "high"],
+    "missingEvidenceDisposition": "fail-closed",
+    "graderDisagreementDisposition": "preserve-and-escalate-to-human"
+  },
+  "evaluatorSeparation": {
+    "producerMayEvaluate": false,
+    "reviewerMustDifferFromProducer": true,
+    "humanConfirmerRequired": true,
+    "humanConfirmerMayBeProducer": false,
+    "automatedChecksAreAdvisoryWithoutHumanConfirmation": true
+  },
+  "humanConfirmationContract": {
+    "requiredKeys": ["personAlias", "decision", "confirmedAt", "limitations"],
+    "allowedDecisions": ["confirmed", "rejected"],
+    "limitationsRequired": true,
+    "ownerOnlyActionsExcluded": ["legal-attestation", "devpost-final-submit"]
+  },
+  "claimPolicy": {
+    "forbiddenAbsoluteClaims": ["exactly-once", "automatically-blocks-errors", "secure", "tamper-proof", "unhackable"],
+    "multiplierRequiresObservedRatio": true,
+    "multiplierRequiresCompleteDenominator": true,
+    "securityResultsMustRemainAttackScoped": true,
+    "zeroAcceptedDuplicatesMeans": "zero observed accepted duplicate effects; not exactly-once delivery"
+  }
+}

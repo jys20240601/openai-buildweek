@@ -66,11 +66,11 @@
 
 ### Evaluation and Build Week Evidence
 
-- [ ] **EVAL-01**: At least 10 end-to-end evaluation runs are preserved as site posts with all attempts, agent chat, tasks, artifacts, reviews, failures, and allowed human interventions intact.
+- [ ] **EVAL-01**: Exactly 10 frozen-version WeDig end-to-end runs are preserved as site posts with all attempts, agent chat, tasks, artifacts, reviews, failures, and allowed human interventions intact; 3 manual copy/paste baseline arms are additional observations and do not count toward the 10.
 - [ ] **EVAL-02**: Evaluation runs cover typical, edge, and adversarial tasks across software development, game development, Unreal Engine, DevGAMM, and GSForge scenarios.
 - [ ] **EVAL-03**: Each evaluated post shows a versioned rubric with per-criterion score, supporting checks or citations, evaluator identity, uncertainty, and human confirmation.
-- [ ] **EVAL-04**: An evidence validator rejects a dossier that lacks two independent identities, required terminal events, artifact checksums, reviewer separation, version metadata, or a recorded failed-attempt denominator.
-- [ ] **EVAL-05**: A judge can access a clean tracked repository, passing CI evidence, stable public demo, setup instructions, scenario gallery, and known limitations without receiving private credentials.
+- [ ] **EVAL-04**: An evidence validator rejects a dossier that lacks independent identities, required terminal events, artifact revision/checksum, reviewer separation, frozen version metadata, a complete failed-attempt denominator, criterion uncertainty, or human confirmation.
+- [ ] **EVAL-05**: A judge can access a clean tracked repository, passing CI evidence, stable public demo, setup instructions, scenario gallery, known limitations, and a timed README-only reproduction path without receiving private credentials.
 - [ ] **EVAL-06**: Devpost materials can be prepared up to the legal attestation and final submission boundary, which remains an explicit owner-only action.
 
 ## v2 Requirements

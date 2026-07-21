@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "releaseId": "release-phase5-001",
+  "frozen": false,
+  "createdAt": "2026-07-21T23:00:00.000Z",
+  "frozenAt": null,
+  "sourceCommit": "6028747430495ffcae3a8ea0098e94f2ff01bff1",
+  "buildId": "phase5-build-fixture",
+  "versions": {
+    "app": "1.0.0",
+    "connector": "1.0.0",
+    "node": "22.16.0",
+    "codex": "0.144.6",
+    "modelPolicy": "codex-room-policy-v1",
+    "schema": "14",
+    "rubric": "buildweek-evidence-v1"
+  },
+  "compatibility": {
+    "node": ">=22.16.0 <25.0.0",
+    "codex": ">=0.144.0 <1.0.0",
+    "connector": ">=1.0.0 <2.0.0"
+  }
+}

@@ -294,7 +294,14 @@ Cross-cutting constraints:
   6. Preregistered seeded-defect and interruption scenarios report independent-review detection/publication-block rates, recovery success rate and time, preserved failure records, and zero accepted duplicate effects.
   7. A new judge or clean account follows only the tracked README to first verified public result, with elapsed time and every blocked step recorded; the target is under ten minutes and any miss remains visible.
 
-**Plans:** TBD
+**Plans:** 6 plans
+
+- [ ] 06-01-PLAN.md — Freeze the 10-WeDig/3-baseline scenario and rubric contracts plus the strict evidence validator.
+- [ ] 06-02-PLAN.md — Build the isolated dossier runner/exporter and immutable attempt ledger.
+- [ ] 06-03-PLAN.md — Execute and validate four typical and three edge frozen WeDig scenarios.
+- [ ] 06-04-PLAN.md — Execute three adversarial cases and audit seeded-defect, interruption, permission, and forgery gates without post-hoc changes.
+- [ ] 06-05-PLAN.md — Run three manual baseline arms and compute denominator-complete matched comparisons.
+- [ ] 06-06-PLAN.md — Complete clean-judge reproduction, gallery/submission synchronization, and final consistency checks.
 **UI hint**: yes
 
 ## Progress
@@ -309,4 +316,4 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6
 | 3. Resident Connector and Observable Two-Agent Loop | 13/13 | Complete | 2026-07-21 |
 | 4. Reviewed Artifacts and Causal Collaboration UX | 6/6 | Complete | 2026-07-21 |
 | 5. Durable Deployment, Onboarding, and Release Freeze | 1/7 | In Progress|  |
-| 6. Repeatable Evaluation and Build Week Evidence | 0/TBD | Not started | - |
+| 6. Repeatable Evaluation and Build Week Evidence | 0/6 | Planned | - |
