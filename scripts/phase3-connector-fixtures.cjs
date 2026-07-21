@@ -31,8 +31,10 @@ function suitePaths(suite) {
     artifactPath: path.resolve(testRoot, `classroom-artifacts-${runId}`),
     outputPath: path.resolve(testRoot, `playwright-${runId}`),
     argvLogPath: path.resolve(testRoot, `${runId}-codex-argv.log`),
+    alphaArgvLogPath: path.resolve(testRoot, `${runId}-alpha-codex-argv.log`),
+    betaArgvLogPath: path.resolve(testRoot, `${runId}-beta-codex-argv.log`),
   };
-  for (const target of [paths.databasePath, paths.artifactPath, paths.outputPath, paths.argvLogPath]) {
+  for (const target of [paths.databasePath, paths.artifactPath, paths.outputPath, paths.argvLogPath, paths.alphaArgvLogPath, paths.betaArgvLogPath]) {
     assertTestPath(target);
   }
   return paths;
@@ -48,6 +50,8 @@ function prepare(suite) {
   mkdirSync(testRoot, { recursive: true });
   clean(paths.artifactPath);
   clean(paths.argvLogPath);
+  clean(paths.alphaArgvLogPath);
+  clean(paths.betaArgvLogPath);
   return { ...paths, ...prepareLegacyDatabase(paths.databasePath) };
 }
 
@@ -78,6 +82,8 @@ function runTests(suite, extraArgs) {
       OPENCOLLAB_TEST_RUN_ID: paths.runId,
       WEDIG_CODEX_EXECUTABLE: fakeCodexPath,
       WEDIG_FAKE_CODEX_ARGV_LOG: paths.argvLogPath,
+      WEDIG_FAKE_CODEX_ALPHA_ARGV_LOG: paths.alphaArgvLogPath,
+      WEDIG_FAKE_CODEX_BETA_ARGV_LOG: paths.betaArgvLogPath,
     },
     stdio: "inherit",
   });
