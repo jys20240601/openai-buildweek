@@ -4,16 +4,18 @@
 
 ## Ordered operator checklist
 
-1. Record the exact candidate release, source commit, build, schema, and version facts.
-2. Start the timer and confirm separate account/machine aliases plus the two fresh-user booleans.
+1. Select the exact strict candidate manifest and its detached SHA-256 file; copy only the matching release, build, schema, version, and digest facts into the JSON.
+2. Start the timer and record separate account/machine aliases. Machine separation and never-seen GitHub identity are human attestations that this validator labels but cannot automate.
 3. Complete request or invite, host approval, connector download, and connector preflight.
 4. Confirm persisted Codex speech is visible in both independent participant sessions.
 5. Complete the assigned task/run and submit the exact artifact revision.
 6. Have a different account review that exact revision; publish only from the host browser.
 7. Use a clean unauthenticated browser to view and download the published bytes; verify SHA-256.
-8. Stop the timer and record every attempt, failure, retry, blocked step, intervention, trace result, and recording alias/timestamp.
+8. Stop the timer and record every attempt, failure, retry, blocked step, and intervention. For external validation, supply the actual trace and footage files whose aliases, byte sizes, SHA-256 values, and timestamps appear below.
 
-`validate-rehearsal` is reserved for isolated browser automation and requires the machine/fresh-GitHub facts to stay false with all three limitation flags true; it never closes OPS-05.
+`validate` requires `--manifest`, `--manifest-sha256`, `--trace-file`, and one `--footage-file alias=path` per footage reference. The validator hashes those files; file paths are never emitted.
+
+`validate-rehearsal` accepts only the manifest inputs. Machine/fresh-GitHub, trace, and footage proof must remain explicitly pending and not claimable; rehearsal never closes OPS-05.
 
 ## Evidence JSON
 
@@ -22,6 +24,7 @@
   "schemaVersion": 1,
   "executionMode": "external",
   "candidate": {
+    "manifestSha256": "0000000000000000000000000000000000000000000000000000000000000000",
     "releaseId": "release-candidate-01",
     "sourceCommit": "0000000000000000000000000000000000000000",
     "buildId": "build-candidate-01",
@@ -32,6 +35,7 @@
       "node": "22.23.1",
       "codex": "0.144.6",
       "modelPolicy": "codex-room-policy-v1",
+      "schema": "14",
       "rubric": "buildweek-evidence-v1"
     }
   },
@@ -53,7 +57,9 @@
     "independentMachines": false,
     "cleanBrowserAndMachine": false,
     "githubIdentityNeverSeenBefore": false,
-    "reviewerIsNotProducer": false
+    "reviewerIsNotProducer": false,
+    "machineSeparationAttestation": "human-attested",
+    "freshIdentityAttestation": "human-attested"
   },
   "journey": {
     "requestOrInviteSubmitted": false,
@@ -86,22 +92,18 @@
     "terminalDebugging": false
   },
   "trace": {
+    "proofStatus": "pending",
+    "claimable": false,
+    "fileAlias": null,
+    "sha256": null,
+    "byteSize": null,
     "exportPassed": false,
     "correlationComplete": false
   },
   "footage": {
-    "references": [
-      {
-        "fileAlias": "recording-01",
-        "timestamps": [
-          {
-            "label": "journey",
-            "startSeconds": 0,
-            "endSeconds": 60
-          }
-        ]
-      }
-    ]
+    "proofStatus": "pending",
+    "claimable": false,
+    "references": []
   },
   "limitations": {
     "rehearsalOnly": false,

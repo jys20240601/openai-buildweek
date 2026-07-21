@@ -567,6 +567,12 @@ const negativeCases: Array<{ name: string; mutate: (evidence: Evidence) => void 
     evidence.separation.reviewerIsNotProducer = false;
   } },
   { name: "release mismatch", mutate: (evidence) => { evidence.result.releaseId = "release-mismatch-01"; } },
+  { name: "manifest digest fact mismatch", mutate: (evidence) => { evidence.candidate.manifestSha256 = "b".repeat(64); } },
+  { name: "manifest release mismatch", mutate: (evidence) => {
+    evidence.candidate.releaseId = "release-mismatch-01";
+    evidence.result.releaseId = "release-mismatch-01";
+  } },
+  { name: "manifest source mismatch", mutate: (evidence) => { evidence.candidate.sourceCommit = "2".repeat(40); } },
   { name: "manifest build mismatch", mutate: (evidence) => { evidence.candidate.buildId = "build-mismatch-01"; } },
   { name: "manifest app mismatch", mutate: (evidence) => { evidence.candidate.versions.app = "1.0.0-mismatch"; } },
   { name: "manifest connector mismatch", mutate: (evidence) => { evidence.candidate.versions.connector = "1.0.1"; } },
@@ -793,6 +799,9 @@ test("phase5 validator rejects every named evidence and privacy failure", async 
     "terminal debugging",
     "self-review",
     "release mismatch",
+    "manifest digest fact mismatch",
+    "manifest release mismatch",
+    "manifest source mismatch",
     "manifest build mismatch",
     "manifest app mismatch",
     "manifest connector mismatch",
@@ -817,14 +826,27 @@ test("phase5 validator rejects every named evidence and privacy failure", async 
     expect(`${result.stdout}${result.stderr}`).not.toContain("private terminal body");
   }
 
-  const escapedSecret = externalEvidence(proof);
-  const secret = `oc_${"u".repeat(43)}`;
-  escapedSecret.candidate.buildId = secret;
-  const escaped = validator(testInfo, escapedSecret, proof, "validate", "json", (raw) =>
-    raw.replace(secret, `\\u006f\\u0063_${"u".repeat(43)}`));
-  expect(escaped.status, "decoded Unicode secret unexpectedly passed").not.toBe(0);
-  expect(escaped.stderr).toContain("forbidden-private-material");
-  expect(`${escaped.stdout}${escaped.stderr}`).not.toContain(secret);
+  const decodedCanaries = [
+    { name: "token value", decoded: `oc_${"u".repeat(43)}`, escaped: `\\u006f\\u0063_${"u".repeat(43)}` },
+    { name: "Bearer value", decoded: "Bearer rehearsal-secret", escaped: "\\u0042earer rehearsal-secret" },
+    { name: "path value", decoded: "C:\\Users\\J\\private", escaped: "\\u0043\\u003a\\u005cUsers\\u005cJ\\u005cprivate" },
+    { name: "private identity value", decoded: "github_login_person", escaped: "\\u0067ithub_login_person" },
+  ];
+  for (const canary of decodedCanaries) {
+    const escapedEvidence = externalEvidence(proof);
+    escapedEvidence.candidate.buildId = canary.decoded;
+    const escaped = validator(testInfo, escapedEvidence, proof, "validate", "json", (raw) =>
+      raw.replace(JSON.stringify(canary.decoded), `"${canary.escaped}"`));
+    expect(escaped.status, `${canary.name} unexpectedly passed`).not.toBe(0);
+    expect(escaped.stderr).toContain("forbidden-private-material");
+    expect(`${escaped.stdout}${escaped.stderr}`).not.toContain(canary.decoded);
+  }
+  const escapedKeyEvidence = externalEvidence(proof) as Evidence & { token?: string };
+  escapedKeyEvidence.token = "safe-alias";
+  const escapedKey = validator(testInfo, escapedKeyEvidence, proof, "validate", "json", (raw) =>
+    raw.replace('"token"', '"\\u0074oken"'));
+  expect(escapedKey.status, "decoded Unicode key unexpectedly passed").not.toBe(0);
+  expect(escapedKey.stderr).toContain("forbidden-private-material");
 });
 
 test("phase5 evidence privacy contract distinguishes rehearsal from external proof", async ({}, testInfo) => {
@@ -881,6 +903,19 @@ test("phase5 evidence privacy contract distinguishes rehearsal from external pro
 
   const noFiles = validator(testInfo, external, rehearsalProof);
   expect(noFiles.status, "external evidence without concrete trace/footage unexpectedly passed").not.toBe(0);
+
+  const traceDigestMismatch = structuredClone(external);
+  traceDigestMismatch.trace.sha256 = "0".repeat(64);
+  expect(validator(testInfo, traceDigestMismatch, proof).status, "trace digest mismatch unexpectedly passed").not.toBe(0);
+  const traceSizeMismatch = structuredClone(external);
+  traceSizeMismatch.trace.byteSize! += 1;
+  expect(validator(testInfo, traceSizeMismatch, proof).status, "trace size mismatch unexpectedly passed").not.toBe(0);
+  const footageDigestMismatch = structuredClone(external);
+  footageDigestMismatch.footage.references[0].sha256 = "0".repeat(64);
+  expect(validator(testInfo, footageDigestMismatch, proof).status, "footage digest mismatch unexpectedly passed").not.toBe(0);
+  const footageSizeMismatch = structuredClone(external);
+  footageSizeMismatch.footage.references[0].byteSize += 1;
+  expect(validator(testInfo, footageSizeMismatch, proof).status, "footage size mismatch unexpectedly passed").not.toBe(0);
 
   const syntheticRehearsal = rehearsalEvidence({ candidate: proof.candidate, sha256: "c".repeat(64), elapsedMs: 60_000 });
   syntheticRehearsal.trace = structuredClone(external.trace);
