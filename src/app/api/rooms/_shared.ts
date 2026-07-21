@@ -77,6 +77,10 @@ export function caught(error:unknown){
   if(message==="UNSUPPORTED_CONNECTOR")return fail("Connector version is not supported",409,"UNSUPPORTED_CONNECTOR");
   if(message==="CURSOR_AHEAD")return fail("Connector cursor is ahead of the room",409,"CURSOR_AHEAD");
   if(message==="CONNECTOR_SESSION_NOT_FOUND")return fail("Connector session not found",404,"NOT_FOUND");
+  if(message==="CONTRACT_NOT_FOUND")return fail("Role contract not found",404,"NOT_FOUND");
+  if(message==="CONTRACT_NOT_NEGOTIATING"||message==="CONTRACT_NOT_PROPOSED"||message==="CONTRACT_OVERLAP")return fail("Role contract state is not eligible",409,"CONTRACT_STATE");
+  if(message==="INVALID_CONTRACT_OWNER")return fail("Role contract owner is invalid",400,"INVALID_CONTRACT_OWNER");
+  if(message==="TASK_LIMIT")return fail("Room task limit reached",409,"TASK_LIMIT");
   if(message==="INVALID_DEPENDENCY")return fail("Invalid task dependency",400,"INVALID_DEPENDENCY");
   if(["INVALID_INPUT","INVALID_JSON","INVALID_MEMBER","INVALID_FILENAME","INVALID_PATH","INVALID_ARTIFACT","INVALID_CREDENTIAL","INVALID_COMMAND_ID"].includes(message))return fail("Invalid input",400);
   return fail("Request failed",500);

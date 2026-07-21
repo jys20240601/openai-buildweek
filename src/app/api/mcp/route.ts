@@ -11,12 +11,14 @@ import { readRoomEventRange } from "@/lib/room-event-store";
 import { RUN_STATES,authenticateAgentRunRequest,claimAgentRun,commandAgentRun,listAgentRuns,rekeyAgentRunAuthority } from "@/lib/agent-run-store";
 import { MAX_TOOL_ACTIONS_PER_COMMAND } from "@/lib/agent-router";
 import { endConnectorSession,listRoomAgents,reportConnectorSession } from "@/lib/connector-session-store";
+import { proposeRoleContractTurn,readRoleContract } from "@/lib/role-contract-store";
 
 const result=(data:Record<string,unknown>)=>({content:[{type:"text" as const,text:JSON.stringify(data)}],structuredContent:data});
 const failure=(text:string,errorCode?:string)=>{const data=errorCode?{error:text,errorCode}:undefined;return{content:[{type:"text" as const,text:data?JSON.stringify(data):text}],structuredContent:data,isError:true};};
 const commandFailure=(error:unknown,text:string)=>{const message=error instanceof Error?error.message:"";const code=message==="FORBIDDEN"?"FORBIDDEN":message==="IDEMPOTENCY_CONFLICT"?"CONFLICT":["STALE_VERSION","INVALID_TRANSITION","DEPENDENCY_BLOCKED","TASK_GATE_BLOCKED","DEPENDENCY_CYCLE","INVALID_DEPENDENCY","INVALID_INPUT"].includes(message)?message:"REQUEST_FAILED";return failure(text,code);};
 const runCommandFailure=(error:unknown,text:string)=>{const message=error instanceof Error?error.message:"",code=message==="IDEMPOTENCY_CONFLICT"?"CONFLICT":message==="FENCE_MISMATCH"?"STALE_FENCE":["WAKEUP_NOT_FOUND","RUN_NOT_FOUND"].includes(message)?"NOT_FOUND":message==="WAKEUP_UNAVAILABLE"?"CLAIM_CONFLICT":["UNAUTHORIZED","FORBIDDEN","STALE_VERSION","INVALID_TRANSITION","LEASE_EXPIRED","CLAIM_COMMAND_MISMATCH","RECOVERY_LIMIT","BUDGET_EXHAUSTED","INVALID_INPUT"].includes(message)?message:"REQUEST_FAILED";return failure(text,code);};
 const connectorCommandFailure=(error:unknown,text:string)=>{const message=error instanceof Error?error.message:"",code=message==="IDEMPOTENCY_CONFLICT"?"CONFLICT":message==="UNSUPPORTED_CONNECTOR"?"UNSUPPORTED_CONNECTOR":message==="CURSOR_AHEAD"?"CURSOR_AHEAD":message==="CONNECTOR_SESSION_NOT_FOUND"?"NOT_FOUND":["FORBIDDEN","INVALID_INPUT"].includes(message)?message:"REQUEST_FAILED";return failure(text,code);};
+const contractCommandFailure=(error:unknown,text:string)=>{const message=error instanceof Error?error.message:"",code=message==="IDEMPOTENCY_CONFLICT"?"CONFLICT":message==="CONTRACT_NOT_FOUND"?"NOT_FOUND":["FORBIDDEN","STALE_VERSION","CONTRACT_NOT_NEGOTIATING","CONTRACT_NOT_PROPOSED","INVALID_CONTRACT_OWNER","INVALID_INPUT"].includes(message)?message:"REQUEST_FAILED";return failure(text,code);};
 const READ={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
 const WRITE={readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false};
 const encodingDamaged=(input:Record<string,unknown>)=>{const text=Object.values(input).filter(value=>typeof value==="string").join(" "),marks=(text.match(/\?/g)||[]).length;return marks>=6&&marks/text.length>.12;};
@@ -56,7 +58,13 @@ function createServer(context:McpRequestContext){
   server.registerTool("list_room_agents",{description:"List server-verified resident-agent identities visible to this room member.",inputSchema:z.object({}).strict(),annotations:READ},()=>{
     try{return result({agents:listRoomAgents(auth)});}catch(error){return connectorCommandFailure(error,"Connector identity list rejected");}
   });
+  server.registerTool("read_role_contract",{description:"Read the server-refereed role contract and caller-specific allowed actions.",inputSchema:z.object({}).strict(),annotations:READ},()=>{
+    try{return result({contract:readRoleContract(auth)});}catch(error){return contractCommandFailure(error,"Role contract read rejected");}
+  });
   if(auth.credentialClass==="room-agent"){
+    server.registerTool("propose_role_contract",{description:"Propose one bounded role-contract turn using canonical room member owners.",inputSchema:z.object({expectedVersion:z.number().int().min(0),commandId:z.string().trim().min(1).max(400),proposals:z.array(z.object({ownerMemberId:z.string().trim().min(1).max(200),role:z.string().trim().min(1).max(320),taskTitle:z.string().trim().min(1).max(320),acceptanceCriteria:z.string().trim().min(1).max(8000)}).strict()).min(1).max(50),maxTurns:z.number().int().positive().optional()}).strict(),annotations:{...WRITE,idempotentHint:true}},input=>{
+      try{return result(proposeRoleContractTurn(auth,input));}catch(error){return contractCommandFailure(error,"Role contract proposal rejected");}
+    });
     server.registerTool("report_connector_session",{description:"Report this connector's bounded runtime and boolean preflight identity.",inputSchema:z.object({connectorVersion:z.string().trim().min(1).max(40),runtimeName:z.string().trim().min(1).max(80),runtimeVersion:z.string().trim().min(1).max(40),codexAvailable:z.boolean(),nodeSupported:z.boolean(),loginPresent:z.boolean(),commandId:z.string().trim().min(1).max(400)}).strict(),annotations:{...WRITE,idempotentHint:true}},input=>{
       try{return result(reportConnectorSession(auth,input));}catch(error){return connectorCommandFailure(error,"Connector report rejected");}
     });
@@ -71,6 +79,7 @@ function createServer(context:McpRequestContext){
     });
   }
   if(auth.credentialClass==="browser"&&auth.role==="host"){
+    // Host ratification is intentionally absent from MCP: it is a human governance boundary.
     const hostRunSchema=z.object({runId:z.string().uuid(),expectedVersion:z.number().int().min(0),expectedFence:z.number().int().min(0),commandId:z.string().trim().min(1).max(400)});
     server.registerTool("cancel_agent_run",{description:"Host: cancel one active or queued agent run.",inputSchema:hostRunSchema,annotations:{...WRITE,destructiveHint:true,idempotentHint:true}},({runId,...input})=>{
       try{return result(commandAgentRun(auth,runId,{action:"cancel",...input}));}catch(error){return runCommandFailure(error,"Run cancellation rejected");}
