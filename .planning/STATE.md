@@ -5,15 +5,15 @@ milestone_name: milestone
 current_phase: 03
 current_phase_name: Resident Connector and Observable Two-Agent Loop
 status: executing
-stopped_at: Completed 03-07-PLAN.md
-last_updated: "2026-07-21T02:52:55.422Z"
+stopped_at: Completed 03-06 and 03-07; starting 03-08 typed lifecycle speech
+last_updated: "2026-07-21T03:19:24.479Z"
 last_activity: 2026-07-21
-last_activity_desc: Plan 03-07 completed; Plan 03-06 resident event loop execution started
+last_activity_desc: Plans 03-06 and 03-07 completed; Plan 03-08 typed lifecycle speech started
 progress:
   total_phases: 3
   completed_phases: 2
   total_plans: 31
-  completed_plans: 24
+  completed_plans: 25
 ---
 
 # Project State
@@ -28,11 +28,11 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 ## Current Position
 
 Phase: 03 (Resident Connector and Observable Two-Agent Loop) — EXECUTING
-Plan: 6 of 13
-Status: Executing Plan 03-06
-Last activity: 2026-07-21 — Plan 03-07 completed; Plan 03-06 resident event loop execution started
+Plan: 8 of 13
+Status: Executing Plan 03-08
+Last activity: 2026-07-21 — Plans 03-06 and 03-07 completed; Plan 03-08 typed lifecycle speech started
 
-Progress: [████████░░] 77%
+Progress: [████████░░] 81%
 
 ## Performance Metrics
 
@@ -80,6 +80,7 @@ Progress: [████████░░] 77%
 | Phase 03 P04 | 28min | 3 tasks | 6 files |
 | Phase 03 P05 | 17min | 3 tasks | 5 files |
 | Phase 03 P07 | 11min | 3 tasks | 6 files |
+| Phase 03 P06 | 26min | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -125,6 +126,8 @@ Recent decisions affecting current work:
 - [Phase 03]: Cancel consent-owned active runs inside the consent revocation transaction — Fences and run credentials settle atomically with the withdrawn consent.
 - [Phase 03]: Detect role-contract gaps from approved members with live resident-agent credentials — Browser-only hosts do not block a two-agent work division, while every executable owner stays canonical.
 - [Phase 03]: Keep role-contract ratification REST-only and materialize its tasks inside the contract transaction — AI proposal content cannot cross the human governance boundary or leave partial owned work.
+- [Phase 03]: Drive resident work from targeted wakeups at a durable inherited cursor — Exactly one server claim and terminal transition own every finite Codex cycle.
+- [Phase 03]: Resume only a server-recorded explicit Codex thread id — Local last-session discovery is ambiguous when independent connectors share a host.
 
 ### Pending Todos
 
@@ -147,6 +150,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-21T02:52:38.837Z
-Stopped at: Completed 03-07-PLAN.md
+Last session: 2026-07-21T03:19:24.467Z
+Stopped at: Completed 03-06 and 03-07; starting 03-08 typed lifecycle speech
 Resume file: None
