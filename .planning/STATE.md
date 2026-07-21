@@ -5,15 +5,15 @@ milestone_name: milestone
 current_phase: 03
 current_phase_name: Resident Connector and Observable Two-Agent Loop
 status: executing
-stopped_at: Completed 03-04-PLAN.md
-last_updated: "2026-07-21T02:27:39.103Z"
+stopped_at: Completed 03-05-PLAN.md
+last_updated: "2026-07-21T02:41:09.426Z"
 last_activity: 2026-07-21
-last_activity_desc: Plan 03-03 completed; Plan 03-04 identity contract execution started
+last_activity_desc: Plan 03-05 completed; Plan 03-07 role negotiation execution started
 progress:
   total_phases: 3
   completed_phases: 2
   total_plans: 31
-  completed_plans: 22
+  completed_plans: 23
 ---
 
 # Project State
@@ -28,11 +28,11 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 ## Current Position
 
 Phase: 03 (Resident Connector and Observable Two-Agent Loop) — EXECUTING
-Plan: 5 of 13
-Status: Executing Plan 03-04
-Last activity: 2026-07-21 — Plan 03-03 completed; Plan 03-04 identity contract execution started
+Plan: 6 of 13
+Status: Executing Plan 03-07 (Wave 2 prerequisite)
+Last activity: 2026-07-21 — Plan 03-05 completed; Plan 03-07 role negotiation execution started
 
-Progress: [███████░░░] 71%
+Progress: [███████░░░] 74%
 
 ## Performance Metrics
 
@@ -78,6 +78,7 @@ Progress: [███████░░░] 71%
 | Phase 02 P11 | 25min | 3 tasks | 8 files |
 | Phase 03 P03 | 13min | 3 tasks | 2 files |
 | Phase 03 P04 | 28min | 3 tasks | 6 files |
+| Phase 03 P05 | 17min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -119,6 +120,8 @@ Recent decisions affecting current work:
 - [Phase 02]: Routing eligibility keys on a typed server-chosen origin, not event type alone, so no payload text can reach the decision.
 - [Phase 02]: Candidate member ids must match a canonical identifier shape, discarding injected mentions and instructions before any membership lookup.
 - [Phase 02]: Wall-clock budget starts at claim, and a chain reaching the causation or revision ceiling records one suppression event instead of another wakeup.
+- [Phase 03]: Bind workspace consent by purpose, audience, scope, room/member ownership, expiry, and active consent row — Keeps consent independent from browser, resident, launch, and run authority without exposing a local path.
+- [Phase 03]: Cancel consent-owned active runs inside the consent revocation transaction — Fences and run credentials settle atomically with the withdrawn consent.
 
 ### Pending Todos
 
@@ -141,6 +144,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-21T02:27:39.094Z
-Stopped at: Completed 03-04-PLAN.md
+Last session: 2026-07-21T02:40:04.172Z
+Stopped at: Completed 03-05-PLAN.md
 Resume file: None
