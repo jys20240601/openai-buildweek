@@ -221,6 +221,14 @@ test("dispatcher cleanup attempts stop restore and every removal before failing"
   assert.deepEqual(attempts, ["stop", "restore", "remove-a", "remove-b"]);
 });
 
+test("dispatcher accepts a child terminated by signal as fully stopped", async () => {
+  const dispatcher = require(dispatcherPath);
+  assert.equal(typeof dispatcher.childExited, "function", "PHASE5_RED_SIGNAL_EXIT_MISSING");
+  assert.equal(dispatcher.childExited({ exitCode: null, signalCode: "SIGKILL" }), true);
+  assert.equal(dispatcher.childExited({ exitCode: 0, signalCode: null }), true);
+  assert.equal(dispatcher.childExited({ exitCode: null, signalCode: null }), false);
+});
+
 test("controller requires authenticated CI, strict task proof, resumable final freeze, and public artifact SHA", () => {
   assert.equal(existsSync(controllerPath), true, "PHASE5_RED_RELEASE_CONTROLLER_MISSING");
   const standaloneEnv = { ...process.env };
