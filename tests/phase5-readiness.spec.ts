@@ -53,11 +53,11 @@ function exactTaskXml(input: {
   const argumentsValue = `-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${input.launcherPath}" -ExpectedPort ${input.port}`;
   return `<?xml version="1.0" encoding="UTF-8"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><URI>${xml(uri)}</URI><Description>Exact one-shot WeDig production ensure task</Description></RegistrationInfo>
+  <RegistrationInfo><Author>fixture-service\\operator</Author><Date>2026-07-21T00:00:00.000Z</Date><URI>${xml(uri)}</URI><Description>Exact one-shot WeDig production ensure task</Description></RegistrationInfo>
   <Triggers>
     <BootTrigger><Enabled>true</Enabled></BootTrigger>
     <LogonTrigger><Enabled>true</Enabled><UserId>${xml(input.principalUser)}</UserId></LogonTrigger>
-    <TimeTrigger><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>2026-07-21T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>
+    <TimeTrigger><StartBoundary>2026-07-21T00:00:00</StartBoundary><Enabled>true</Enabled><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>
   </Triggers>
   <Principals><Principal id="Author"><UserId>${xml(input.principalUser)}</UserId><LogonType>Password</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
@@ -283,15 +283,28 @@ test("task install status remove is exact idempotent and preserves unrelated fix
     port: 43128,
   });
   const xmlCommon = [...taskArguments, "-FixtureTaskXmlPath", xmlPath, "-Json"];
+  const correctTimeTrigger = "<TimeTrigger><StartBoundary>2026-07-21T00:00:00</StartBoundary><Enabled>true</Enabled><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>";
+  expect(exactXml).toContain(correctTimeTrigger);
   writeFileSync(xmlPath, exactXml);
+  expect(parseJson(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]))).toMatchObject({ exact: true });
+  const normalizedExportXml = exactXml
+    .replace("<Author>fixture-service\\operator</Author>", "")
+    .replace("<Date>2026-07-21T00:00:00.000Z</Date>", "");
+  writeFileSync(xmlPath, normalizedExportXml);
   expect(parseJson(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]))).toMatchObject({ exact: true });
   const rejectedXml = [
     exactXml.replace("<BootTrigger><Enabled>true</Enabled>", "<BootTrigger><Enabled>false</Enabled>"),
     exactXml.replace("<AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled>", "<AllowStartOnDemand>true</AllowStartOnDemand><Enabled>false</Enabled>"),
+    exactXml.replace(correctTimeTrigger, "<TimeTrigger><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>2026-07-21T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>"),
     exactXml.replace("</Actions>", `<Exec><Command>${xml(process.execPath)}</Command><Arguments>extra</Arguments><WorkingDirectory>${xml(fixtureRoot)}</WorkingDirectory></Exec></Actions>`),
     exactXml.replace("</Triggers>", "<EventTrigger><Enabled>true</Enabled></EventTrigger></Triggers>"),
     exactXml.replace("</Settings>", "<DeleteExpiredTaskAfter>PT0S</DeleteExpiredTaskAfter></Settings>"),
     exactXml.replace(`<URI>${xml(`${taskPath}${taskName}`)}</URI>`, `<URI>${xml(`\\Other-Folder\\${taskName}`)}</URI>`),
+    exactXml.replace("</RegistrationInfo>", "<Source>unexpected</Source></RegistrationInfo>"),
+    exactXml.replace("</RegistrationInfo>", "<Author>duplicate</Author></RegistrationInfo>"),
+    exactXml.replace("</RegistrationInfo>", "<Date>2026-07-22T00:00:00.000Z</Date></RegistrationInfo>"),
+    exactXml.replace("fixture-service\\operator", "fixture-service&#xA;operator"),
+    exactXml.replace("2026-07-21T00:00:00.000Z", "not-a-date"),
   ];
   for (const candidate of rejectedXml) {
     writeFileSync(xmlPath, candidate);
