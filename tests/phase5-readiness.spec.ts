@@ -609,6 +609,11 @@ test("readiness always emits five safe rows and atomically retains the last comp
   writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(manifestSource).digest("hex")}\n`);
   const snapshotPath = path.join(fixtureRoot, "readiness.json");
   const configPath = path.join(fixtureRoot, "readiness-config.json");
+  const exactNodeExecutable = path.join(
+    path.dirname(process.execPath),
+    path.basename(process.execPath).toUpperCase(),
+  );
+  expect(path.basename(exactNodeExecutable)).toBe("NODE.EXE");
   const readinessSettings = {
     baseUrl: `http://127.0.0.1:${port}`,
     publicOrigin: `http://127.0.0.1:${port}`,
@@ -617,7 +622,7 @@ test("readiness always emits five safe rows and atomically retains the last comp
     releaseManifestPath: manifestPath,
     readinessPath: snapshotPath,
     tunnelMetricsUrl: `http://127.0.0.1:${metricsPort}/metrics`,
-    nodeExecutable: process.execPath,
+    nodeExecutable: exactNodeExecutable,
     nodeExecutableSha256: createHash("sha256").update(readFileSync(process.execPath)).digest("hex"),
     observedNodeVersion: process.versions.node,
     observedCodexVersion: "0.144.6",
