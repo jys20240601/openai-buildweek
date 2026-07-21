@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { database } from "@/lib/db";
+import { database } from "./db";
 
 type Value = string | number | bigint | Uint8Array | null;
 type Row = Record<string, Value>;

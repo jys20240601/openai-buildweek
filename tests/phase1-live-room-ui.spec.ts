@@ -530,15 +530,26 @@ test("runtime reduced-motion changes stop active Phaser traversal", async ({ bro
     await expect(member.getByTestId("live-room")).toHaveAttribute("data-membership", "active", { timeout: 10_000 });
     await acceptWorkspaceConsent(member);
     const game = member.getByTestId("pixel-office-game");
+    await expect(game.locator("canvas")).toBeVisible();
+    const position = () => game.evaluate((element) => ({
+      x: Number(element.getAttribute("data-player-x")),
+      y: Number(element.getAttribute("data-player-y")),
+    }));
+    await expect.poll(async () => (await position()).x, { timeout: 10_000 }).not.toBe(0.5);
+    const initial = await position();
+    const movementKey = initial.x <= 0.5 ? "d" : "a";
     await game.focus();
-    await member.keyboard.down("d");
-    await expect.poll(async () => Number(await game.getAttribute("data-player-x"))).toBeGreaterThan(0.5);
+    await member.keyboard.down(movementKey);
+    await expect.poll(async () => {
+      const current = await position();
+      return Math.hypot(current.x - initial.x, current.y - initial.y);
+    }).toBeGreaterThan(0.005);
     await member.emulateMedia({ reducedMotion: "reduce" });
     await expect(game).toHaveAttribute("data-reduced-motion", "true");
     const stopped = await game.evaluate((element) => [element.getAttribute("data-player-x"), element.getAttribute("data-player-y")]);
     await member.waitForTimeout(500);
     expect(await game.evaluate((element) => [element.getAttribute("data-player-x"), element.getAttribute("data-player-y")])).toEqual(stopped);
-    await member.keyboard.up("d");
+    await member.keyboard.up(movementKey);
   } finally {
     await closeFixture(fixture);
   }
