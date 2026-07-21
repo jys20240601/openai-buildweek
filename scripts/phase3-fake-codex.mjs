@@ -7,6 +7,7 @@
 // stderr-only startup failure. Anything softer here would let a broken connector pass.
 
 import { appendFileSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const CODEX_VERSION = "0.144.6";
@@ -127,6 +128,17 @@ async function exec() {
     }
     if (env.WEDIG_FAKE_CODEX_REJECT_RESUME === "1") {
       process.stderr.write("rollout not found for explicit session id\n");
+      process.exitCode = 1;
+      return;
+    }
+  }
+  const instructionMarker = env.WEDIG_FAKE_CODEX_REQUIRE_AGENTS_MARKER;
+  if (instructionMarker) {
+    try {
+      const instructions = readFileSync(path.join(process.cwd(), "AGENTS.md"), "utf8");
+      if (!instructions.includes(instructionMarker)) throw new Error("marker-missing");
+    } catch {
+      process.stderr.write("workspace project instructions were not loaded from the selected cwd\n");
       process.exitCode = 1;
       return;
     }

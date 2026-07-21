@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { readdir, realpath, stat, unlink } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
@@ -8,8 +10,141 @@ import { pathToFileURL } from "node:url";
 // target from another connector's local session history.
 const STDERR_LIMIT = 8_192;
 const DEFAULT_STOP_GRACE_MS = 1_500;
+export const ROLLOUT_RETENTION = Object.freeze({ maxAgeMs: 7 * 24 * 60 * 60_000, maxFiles: 50 });
+const ACTIVE_RUN_STATES = new Set(["claimed", "running", "blocked", "reviewing"]);
+const ROLLOUT_FILE = /^rollout-.+-([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.jsonl$/i;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let cachedExecutable = null;
+
+export function validateWorkspace(value) {
+  if (typeof value !== "string" || !value || value !== value.trim() ||
+    /[\u0000-\u001f\u007f]/u.test(value) || /[&|<>^`$;"']/u.test(value) || !path.isAbsolute(value)) {
+    throw new Error("Invalid WeDig workspace");
+  }
+  let resolved;
+  try {
+    resolved = realpathSync(path.resolve(value));
+    if (!statSync(resolved).isDirectory()) throw new Error("not-directory");
+  } catch {
+    throw new Error("Invalid WeDig workspace");
+  }
+  return resolved;
+}
+
+function localDenyTable(local = {}) {
+  const literals = [
+    local.workspace,
+    local.workspace ? path.dirname(local.workspace) : "",
+    local.codexHome,
+    local.codexHome ? path.dirname(local.codexHome) : "",
+    homedir(),
+  ].filter((value) => typeof value === "string" && value.length > 3)
+    .flatMap((value) => [value, value.replaceAll("\\", "/")])
+    .map((value) => value.toLocaleLowerCase());
+  const userName = typeof local.userName === "string" ? local.userName.trim() : "";
+  return { literals, userName };
+}
+
+function assertOutboundString(value, local) {
+  const { literals, userName } = localDenyTable(local);
+  const lowered = value.toLocaleLowerCase();
+  const fixed = [
+    /\b[A-Za-z]:[\\/][^\s"'<>]*/u,
+    /\\\\[A-Za-z0-9._$-]+\\[^\s"'<>]*/u,
+    /(?:^|[\s="'(])(?:~[\\/]|\/(?:home|Users)\/[^\s"'<>]*|\/[a-z]\/Users\/[^\s"'<>]*)/iu,
+    /(?:%[A-Z_][A-Z0-9_]*%|\$\{?[A-Z_][A-Z0-9_]*\}?)/iu,
+    /\b(?:oc_|oca_|ocl_|ocr_|ocw_|ocx_|oas_|ocu_)[A-Za-z0-9_-]*/u,
+    /(?:```|<\/?tool(?:_call|_output)?\b)/iu,
+  ];
+  if (fixed.some((pattern) => pattern.test(value)) || literals.some((literal) => lowered.includes(literal)) ||
+    userName && new RegExp(`(?:^|[^\\p{L}\\p{N}_])${userName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$|[^\\p{L}\\p{N}_])`, "iu").test(value)) {
+    throw new Error("Outbound privacy gate refused local or secret-bearing text");
+  }
+}
+
+function projectOutbound(value, local, allowedCredentialKeys, key = "") {
+  if (typeof value === "string") {
+    if (!allowedCredentialKeys.has(key)) assertOutboundString(value, local);
+    return value;
+  }
+  if (value === null || typeof value === "number" || typeof value === "boolean") return value;
+  if (Array.isArray(value)) return value.map((item) => projectOutbound(item, local, allowedCredentialKeys));
+  if (!value || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) {
+    throw new Error("Outbound privacy gate refused an unsupported value");
+  }
+  return Object.fromEntries(Object.entries(value).map(([entryKey, entryValue]) => {
+    assertOutboundString(entryKey, local);
+    return [entryKey, projectOutbound(entryValue, local, allowedCredentialKeys, entryKey)];
+  }));
+}
+
+export function redactOutbound(value, local = {}) {
+  return projectOutbound(value, local, new Set());
+}
+
+function within(root, candidate) {
+  const relative = path.relative(root, candidate);
+  return relative !== "" && !relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative);
+}
+
+async function rolloutCandidates(root) {
+  const candidates = [];
+  const visit = async (directory) => {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
+      const candidate = path.resolve(directory, entry.name);
+      if (!within(root, candidate)) throw new Error("rollout-path-escaped");
+      if (entry.isDirectory()) {
+        await visit(candidate);
+      } else if (entry.isFile()) {
+        const match = ROLLOUT_FILE.exec(entry.name);
+        if (!match) continue;
+        const metadata = await stat(candidate);
+        candidates.push({ path: candidate, threadId: match[1], mtimeMs: metadata.mtimeMs });
+      }
+    }
+  };
+  await visit(root);
+  return candidates;
+}
+
+export async function pruneRollouts({ codexHome, protectedThreadIds, currentThreadId = null, now = Date.now() }) {
+  if (!(protectedThreadIds instanceof Set)) {
+    console.error("[WeDig] Rollout retention skipped: resumable conversations are unavailable.");
+    return { deleted: 0, skipped: true };
+  }
+  let root;
+  let candidates;
+  try {
+    root = await realpath(path.resolve(codexHome, "sessions"));
+    if (!path.isAbsolute(root)) throw new Error("rollout-root-invalid");
+    candidates = await rolloutCandidates(root);
+  } catch {
+    console.error("[WeDig] Rollout retention skipped: local session storage is unavailable.");
+    return { deleted: 0, skipped: true };
+  }
+  const protectedIds = new Set(protectedThreadIds);
+  if (currentThreadId) protectedIds.add(currentThreadId);
+  const ordered = candidates.sort((left, right) => right.mtimeMs - left.mtimeMs || left.path.localeCompare(right.path));
+  const removals = ordered.filter((candidate, index) => !protectedIds.has(candidate.threadId) &&
+    (now - candidate.mtimeMs > ROLLOUT_RETENTION.maxAgeMs || index >= ROLLOUT_RETENTION.maxFiles));
+  if (removals.some((candidate) => !within(root, candidate.path))) {
+    console.error("[WeDig] Rollout retention skipped: a candidate escaped local session storage.");
+    return { deleted: 0, skipped: true };
+  }
+  let deleted = 0;
+  for (const candidate of removals) {
+    try {
+      await unlink(candidate.path);
+      deleted += 1;
+    } catch {
+      console.error("[WeDig] Rollout retention stopped after a local deletion failure.");
+      break;
+    }
+  }
+  if (deleted) console.log(`[WeDig] Rollout retention removed ${deleted} expired local file(s).`);
+  return { deleted, skipped: false };
+}
 
 function mcpConfigArgs(mcpUrl, reasoning) {
   return [
@@ -323,6 +458,12 @@ let pollMs = 5_000;
 let reasoning = "medium";
 let active = true;
 let activeCodexHandle = null;
+let workspace = "";
+let workspaceConsent = "";
+let consentGranted = false;
+let consentMonitor = null;
+let consentCheckPromise = null;
+let consentRevocationReported = false;
 let token = "";
 let credentialId = "";
 let refreshAt = 0;
@@ -334,7 +475,10 @@ function configure() {
   maxMs = Number(process.env.WEDIG_AGENT_MAX_MS) || 4 * 60 * 60_000;
   pollMs = Number(process.env.WEDIG_AGENT_POLL_MS) || 5_000;
   reasoning = /^(low|medium|high|xhigh)$/.test(process.env.WEDIG_AGENT_REASONING || "") ? process.env.WEDIG_AGENT_REASONING : "medium";
+  workspace = validateWorkspace(process.env.WEDIG_WORKSPACE || "");
+  workspaceConsent = (process.env.WEDIG_WORKSPACE_CONSENT || "").trim();
   if (!/^ocl_[A-Za-z0-9_-]{43}$/.test(launchCode) || !/^[A-Z0-9]{6}$/.test(code)) throw new Error("Invalid WeDig agent configuration");
+  if (workspaceConsent && !/^ocw_[A-Za-z0-9_-]{43}$/.test(workspaceConsent)) throw new Error("Invalid WeDig workspace consent");
   base = new URL(origin);
   if (!/^https?:$/.test(base.protocol) || base.username || base.password ||
     !/^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?$/.test(base.origin)) throw new Error("Invalid WeDig origin");
@@ -353,7 +497,7 @@ function installSignalHandlers() {
 
 async function json(requestPath, init = {}, bearer = token) {
   const { authContext = { credential: "room-agent" }, ...requestInit } = init;
-  const response = await fetch(new URL(requestPath, base), { ...requestInit, headers: { ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}), "Content-Type": "application/json", ...requestInit.headers } });
+  const response = await fetch(new URL(requestPath, base), { ...requestInit, headers: { ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}), ...requestInit.headers } });
   if (response.status === 401) {
     const error = new Error("WeDig authority unavailable");
     error.authFailure = classifyAuthFailure(response.status, authContext);
@@ -368,8 +512,35 @@ async function json(requestPath, init = {}, bearer = token) {
   return response.json();
 }
 
+// Every connector-owned request body is constructed here. Local paths, diagnostics, prompts,
+// tool logs, and private reasoning are refused before fetch can observe them. The one-time launch
+// capability is the sole body-field exception because exchanging it is the protocol itself.
+async function upload(requestPath, { method = "POST", payload = {}, authContext, allowedCredentialKeys = [] } = {}, bearer = token) {
+  let body;
+  try {
+    const projected = projectOutbound(payload, {
+      workspace,
+      codexHome: process.env.CODEX_HOME || path.join(homedir(), ".codex"),
+      userName: process.env.USERNAME || process.env.USER || "",
+    }, new Set(allowedCredentialKeys));
+    body = JSON.stringify(projected);
+  } catch (error) {
+    console.error("[WeDig] Outbound upload refused by the local privacy gate.");
+    throw error;
+  }
+  return json(requestPath, {
+    method,
+    body,
+    headers: { "Content-Type": "application/json" },
+    ...(authContext ? { authContext } : {}),
+  }, bearer);
+}
+
 async function exchange() {
-  const result = await json("/api/agent-launch/exchange", { method: "POST", body: JSON.stringify({ launchCode, commandId: crypto.randomUUID() }) }, "");
+  const result = await upload("/api/agent-launch/exchange", {
+    payload: { launchCode, commandId: crypto.randomUUID() },
+    allowedCredentialKeys: ["launchCode"],
+  }, "");
   token = result.token;
   credentialId = result.credentialId;
   refreshAt = Date.parse(result.expiresAt) - 5 * 60_000;
@@ -377,7 +548,7 @@ async function exchange() {
 
 async function refresh() {
   const previous = token;
-  const result = await json(`/api/rooms/${code}/agent-token`, { method: "POST", body: JSON.stringify({ commandId: crypto.randomUUID(), replaceCredentialId: credentialId }) }, previous);
+  const result = await upload(`/api/rooms/${code}/agent-token`, { payload: { commandId: crypto.randomUUID(), replaceCredentialId: credentialId } }, previous);
   token = result.token;
   credentialId = result.credentialId;
   refreshAt = Date.parse(result.expiresAt) - 5 * 60_000;
@@ -385,9 +556,39 @@ async function refresh() {
 
 async function revoke() {
   if (!token) return;
-  await fetch(new URL(`/api/rooms/${code}/agent-token`, base), { method: "DELETE", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ commandId: crypto.randomUUID() }) }).catch(() => {});
+  await upload(`/api/rooms/${code}/agent-token`, { method: "DELETE", payload: { commandId: crypto.randomUUID() } }).catch(() => {});
   token = "";
   credentialId = "";
+}
+
+async function requireConsent() {
+  if (!workspaceConsent) return false;
+  try {
+    const result = await json(`/api/rooms/${code}/workspace-consent`, {
+      headers: { "X-WeDig-Workspace-Consent": workspaceConsent },
+    });
+    return result?.consent?.granted === true;
+  } catch {
+    return false;
+  }
+}
+
+async function checkConsentAndStop() {
+  if (consentCheckPromise) return consentCheckPromise;
+  consentCheckPromise = (async () => {
+    const confirmed = await requireConsent();
+    if (consentGranted && !confirmed && !consentRevocationReported) {
+      consentRevocationReported = true;
+      console.log("[WeDig] Workspace consent revoked; local Codex stopped.");
+    }
+    consentGranted = confirmed;
+    if (!confirmed && activeCodexHandle) await stopCodex(activeCodexHandle, "workspace-consent-revoked");
+  })().finally(() => { consentCheckPromise = null; });
+  return consentCheckPromise;
+}
+
+function startConsentMonitor() {
+  consentMonitor = setInterval(() => { void checkConsentAndStop(); }, pollMs);
 }
 
 function cyclePrompt(runId) {
@@ -396,7 +597,7 @@ function cyclePrompt(runId) {
 }
 
 async function handshake(facts) {
-  const result = await json(`/api/rooms/${code}/connector`, { method: "POST", body: JSON.stringify({
+  const result = await upload(`/api/rooms/${code}/connector`, { payload: {
     connectorVersion: facts.connectorVersion,
     runtimeName: facts.runtimeName,
     runtimeVersion: facts.runtimeVersion,
@@ -404,14 +605,15 @@ async function handshake(facts) {
     nodeSupported: facts.nodeSupported,
     loginPresent: facts.loginPresent,
     commandId: crypto.randomUUID(),
-  }) });
+  } });
   return result.session;
 }
 
 async function touchConnector(ackedEventSequence) {
-  return (await json(`/api/rooms/${code}/connector`, { method: "PATCH", body: JSON.stringify(
-    ackedEventSequence === undefined ? {} : { ackedEventSequence },
-  ) })).session;
+  return (await upload(`/api/rooms/${code}/connector`, {
+    method: "PATCH",
+    payload: ackedEventSequence === undefined ? {} : { ackedEventSequence },
+  })).session;
 }
 
 async function eventRange(cursor) {
@@ -423,29 +625,29 @@ async function workState() {
 }
 
 async function claimWakeup(wakeup) {
-  return json(`/api/rooms/${code}/runs`, { method: "POST", body: JSON.stringify({
+  return upload(`/api/rooms/${code}/runs`, { payload: {
     wakeupId: wakeup.id,
     expectedVersion: wakeup.expectedVersion,
     expectedFence: wakeup.expectedFence,
     commandId: crypto.randomUUID(),
-  }) });
+  } });
 }
 
 async function rekeyRun(run) {
-  return json(`/api/rooms/${code}/runs/${run.id}/rekey`, { method: "POST", body: JSON.stringify({
+  return upload(`/api/rooms/${code}/runs/${run.id}/rekey`, { payload: {
     claimCommandId: run.claimCommandId,
     expectedVersion: run.version,
     expectedFence: run.fenceGeneration,
     commandId: crypto.randomUUID(),
-  }) });
+  } });
 }
 
 async function mutateRun(runToken, runId, input, replay = false) {
   // A retired run credential no longer returns its receipt. Once a sent mutation receives 401,
   // blindly re-issuing it could duplicate an effect whose committed outcome is now unreadable.
-  return json(`/api/rooms/${code}/runs/${runId}`, {
+  return upload(`/api/rooms/${code}/runs/${runId}`, {
     method: "PATCH",
-    body: JSON.stringify(input),
+    payload: input,
     authContext: { credential: "run", mutation: true, replay },
   }, runToken);
 }
@@ -454,6 +656,25 @@ export function resumeHandleFor(runs, currentRunId) {
   return runs.find((run) => run.id === currentRunId && run.resumeThreadId)?.resumeThreadId
     || runs.find((run) => run.id !== currentRunId && run.resumeThreadId)?.resumeThreadId
     || null;
+}
+
+function protectedThreads(runs, currentThreadId = null) {
+  if (!Array.isArray(runs)) return null;
+  const protectedIds = new Set();
+  for (const run of runs) {
+    if (ACTIVE_RUN_STATES.has(run?.state) && typeof run.resumeThreadId === "string" && run.resumeThreadId) {
+      protectedIds.add(run.resumeThreadId);
+    }
+  }
+  const latest = runs.find((run) => typeof run?.resumeThreadId === "string" && run.resumeThreadId)?.resumeThreadId;
+  if (latest) protectedIds.add(latest);
+  if (currentThreadId) protectedIds.add(currentThreadId);
+  return protectedIds;
+}
+
+async function pruneForRuns(runs, currentThreadId = null) {
+  const codexHome = path.resolve(process.env.CODEX_HOME || path.join(homedir(), ".codex"));
+  return pruneRollouts({ codexHome, protectedThreadIds: protectedThreads(runs, currentThreadId), currentThreadId });
 }
 
 async function executeClaimedRun(claim, priorRuns, executable) {
@@ -471,7 +692,7 @@ async function executeClaimedRun(claim, priorRuns, executable) {
   const resumeThreadId = resumeHandleFor(priorRuns, run.id);
   let result = await runCodex({
     executable,
-    cwd: process.cwd(),
+    cwd: workspace,
     prompt: cyclePrompt(run.id),
     mcpUrl: new URL("/api/mcp", base).href,
     token,
@@ -483,7 +704,7 @@ async function executeClaimedRun(claim, priorRuns, executable) {
   if (resumeThreadId && result.exitCode !== 0 && result.eventCount === 0 && active) {
     result = await runCodex({
       executable,
-      cwd: process.cwd(),
+      cwd: workspace,
       prompt: cyclePrompt(run.id),
       mcpUrl: new URL("/api/mcp", base).href,
       token,
@@ -494,7 +715,7 @@ async function executeClaimedRun(claim, priorRuns, executable) {
     console.log("[WeDig] Resume unavailable; continued with a fresh server-cursor cycle.");
   }
   activeCodexHandle = null;
-  if (!active && result.outcome === "stopped") return { applied: false, run, result, degraded };
+  if (result.outcome === "stopped") return { applied: false, run, result, degraded };
   let remaining = result.acceptedToolActions;
   while (remaining > 8) {
     run = (await mutateRun(claim.token, run.id, { action: "renew", expectedVersion: run.version, expectedFence: run.fenceGeneration,
@@ -512,6 +733,7 @@ async function executeClaimedRun(claim, priorRuns, executable) {
     toolActions: remaining,
     ...(result.threadId ? { resumeThreadId: result.threadId } : {}),
   })).run;
+  await pruneForRuns([run, ...priorRuns], result.threadId);
   return { applied: true, run, result: degraded ? { ...result, outcome: "resume-degraded" } : result, degraded };
 }
 
@@ -544,10 +766,20 @@ async function main() {
   configure();
   installSignalHandlers();
   try {
+    // This is the only output surface allowed to reveal the absolute local workspace path.
+    console.log(`[WeDig] Local workspace: ${workspace}`);
     await exchange();
     const facts = await preflight(process.env);
     let session = await handshake(facts);
     let cursor = Number(session.ackedEventSequence ?? 0);
+    consentGranted = await requireConsent();
+    try {
+      const initialWork = await workState();
+      await pruneForRuns(initialWork.runs || []);
+    } catch {
+      console.error("[WeDig] Rollout retention skipped: run projection is unavailable.");
+    }
+    startConsentMonitor();
     console.log("[WeDig] Resident agent online. Close this window to disconnect.");
     const started = Date.now();
     while (active && Date.now() - started < maxMs) {
@@ -557,7 +789,10 @@ async function main() {
           session = await handshake(facts);
           cursor = Math.max(cursor, Number(session.ackedEventSequence ?? 0));
         }
-        if (facts.codexAvailable && facts.nodeSupported && facts.loginPresent) {
+        await checkConsentAndStop();
+        if (!consentGranted) {
+          await touchConnector();
+        } else if (facts.codexAvailable && facts.nodeSupported && facts.loginPresent) {
           const outcome = await claimCycle({ cursor, facts });
           cursor = outcome.cursor;
           if (outcome.applied) console.log("[WeDig] Collaboration cycle complete.");
@@ -575,8 +810,9 @@ async function main() {
     }
     console.log("[WeDig] Resident agent stopped.");
   } finally {
+    if (consentMonitor) clearInterval(consentMonitor);
     if (activeCodexHandle) await stopCodex(activeCodexHandle, "connector-shutdown");
-    if (token) await fetch(new URL(`/api/rooms/${code}/connector`, base), { method: "DELETE", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ commandId: crypto.randomUUID() }) }).catch(() => {});
+    if (token) await upload(`/api/rooms/${code}/connector`, { method: "DELETE", payload: { commandId: crypto.randomUUID() } }).catch(() => {});
     await revoke();
   }
 }

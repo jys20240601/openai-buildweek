@@ -2,7 +2,7 @@
  * Browser only by design: exposing consent through MCP would let AI-authored room content widen
  * its own local-workspace containment. No consent operation is registered as an MCP tool.
  */
-import { grantWorkspaceConsent, readWorkspaceConsent, revokeWorkspaceConsent } from "@/lib/workspace-consent-store";
+import { consentCapabilityFor, grantWorkspaceConsent, readWorkspaceConsent, revokeWorkspaceConsent } from "@/lib/workspace-consent-store";
 import { authorize, body, caught, text, writeCommandId } from "../../_shared";
 
 export const runtime = "nodejs";
@@ -14,6 +14,10 @@ export async function GET(request: Request, { params }: Context) {
   try {
     const { code } = await params, auth = authorize(request, code, "room.read");
     if (auth instanceof Response) return auth;
+    if (auth.credentialClass === "room-agent") {
+      const secret = request.headers.get("x-wedig-workspace-consent")?.trim() || "";
+      return Response.json({ consent: { granted: Boolean(consentCapabilityFor(auth, secret)) } }, { headers: { "Cache-Control": "no-store" } });
+    }
     const memberId = new URL(request.url).searchParams.get("memberId")?.trim() || auth.memberId;
     return Response.json({ consent: readWorkspaceConsent(auth, memberId) }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
