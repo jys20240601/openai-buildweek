@@ -17,7 +17,15 @@ type Row = Record<string, Value>;
 export type RoomAuth = CollabPrincipal;
 export type MessageAuth = RoomAuth | RunCredentialAuth;
 export type MessageOptions = { speechKind?: string; runId?: string };
-export type ArtifactInput = { taskId?: string; fileName: string; mediaType: string; content: Buffer; idempotencyKey: string };
+export type ArtifactInput = {
+  taskId?: string;
+  previousArtifactId?: string;
+  producingRunId?: string;
+  fileName: string;
+  mediaType: string;
+  content: Buffer;
+  idempotencyKey: string;
+};
 export type ReviewArtifactInput = { decision: "approved"|"rejected"; expectedVersion: number; commandId: string; note?: string };
 export type MentionAssignmentInput = { body: string; commandId: string; assignments: Array<{ ownerMemberId: string; title: string; acceptanceCriteria: string }> };
 export type RoleContractTaskInput = { ownerMemberId: string; title: string; acceptanceCriteria: string };
@@ -258,6 +266,9 @@ const artifactView = (artifact: Row) => ({
   id: asString(artifact.id), taskId: asString(artifact.task_id) || null, memberId: asString(artifact.member_id),
   authorName: asString(artifact.author_name), fileName: asString(artifact.original_name), mediaType: asString(artifact.media_type),
   byteSize: Number(artifact.byte_size), sha256: asString(artifact.sha256), status: asString(artifact.status),
+  lineageId: asString(artifact.lineage_id) || asString(artifact.id), revisionNumber: Number(artifact.revision_number || 1),
+  previousArtifactId: asString(artifact.previous_artifact_id) || null, producingRunId: asString(artifact.producing_run_id) || null,
+  source: asString(artifact.command_receipt_id) ? "live" as const : "legacy" as const,
   version: Number(artifact.version || 1),
   approved: artifact.status === "approved", reviewNote: asString(artifact.review_note) || null,
   createdAt: asString(artifact.created_at), reviewedAt: asString(artifact.reviewed_at) || null,
@@ -964,43 +975,87 @@ function artifactPath(roomId: string, storedName: string) {
 
 export function submitArtifact(auth: RoomAuth, input: ArtifactInput) {
   authorizeAction(auth,"artifact.submit");
-  validateFileName(input.fileName);
+  const fileName=input.fileName.normalize("NFC");
+  validateFileName(fileName);
   if (!MEDIA_TYPES.includes(input.mediaType as typeof MEDIA_TYPES[number]) || !input.content.length || input.content.length > MAX_ARTIFACT_BYTES || !input.idempotencyKey || input.idempotencyKey.length > 200) throw new Error("INVALID_ARTIFACT");
-  if (input.taskId) {
-    const task = db().prepare("SELECT assigned_member_id,status,workflow_status FROM tasks WHERE id=? AND room_id=?").get(input.taskId,auth.roomId) as Row | undefined;
-    if (!task || (auth.role !== "host" && task.assigned_member_id !== auth.memberId) || TERMINAL_TASK_STATES.has(taskState(task))) throw new Error("FORBIDDEN_TASK");
-  }
+  const taskId=optionalNormalizedText(input.taskId,200),previousArtifactId=optionalNormalizedText(input.previousArtifactId,200),suppliedRunId=optionalNormalizedText(input.producingRunId,200);
+  if(previousArtifactId&&!taskId)throw new Error("FORBIDDEN_TASK");
+  if(auth.credentialClass==="room-agent"&&!suppliedRunId)throw new Error("PRODUCING_RUN_REQUIRED");
+  if(auth.credentialClass!=="room-agent"&&suppliedRunId)throw new Error("FORBIDDEN_RUN");
   const sha256 = createHash("sha256").update(input.content).digest("hex");
-  const commandId=normalizedText(input.idempotencyKey,200),fingerprint=commandFingerprint({taskId:input.taskId||null,fileName:input.fileName.normalize("NFC"),mediaType:input.mediaType,byteSize:input.content.length,sha256}),key=receiptKey(auth,"artifact.submit",commandId);
-  const shared=findCommandReceipt(db(),key,fingerprint);
-  const existing = db().prepare("SELECT a.*,m.display_name AS author_name FROM artifacts a JOIN members m ON m.id=a.member_id WHERE a.member_id=? AND a.idempotency_key=?")
-    .get(auth.memberId,commandId) as Row | undefined;
-  if(shared){if(!existing)throw new Error("COMMAND_RECEIPT_CORRUPT");return {artifact:artifactView(existing),replayed:true,receipt:receiptView(shared)};}
-  if (existing) {
-    if (existing.sha256 !== sha256 || existing.original_name !== input.fileName || existing.media_type !== input.mediaType || Number(existing.byte_size)!==input.content.length || asString(existing.task_id) !== (input.taskId || "")) throw new Error("IDEMPOTENCY_CONFLICT");
-    return { artifact: artifactView(existing), replayed: true };
-  }
-  const id=randomUUID(),storedName=`${id}.blob`,createdAt=isoNow(),path=artifactPath(auth.roomId,storedName);
+  const commandId=normalizedText(input.idempotencyKey,200),fingerprint=commandFingerprint({
+    taskId,previousArtifactId,producingRunId:suppliedRunId,fileName,mediaType:input.mediaType,byteSize:input.content.length,sha256,
+  }),key=receiptKey(auth,"artifact.submit",commandId);
+  const connection=db(),id=randomUUID(),storedName=`${id}.blob`,createdAt=isoNow();
+  let path:string|undefined;
+  connection.exec("BEGIN IMMEDIATE");
   try {
+    const shared=findCommandReceipt(connection,key,fingerprint);
+    const existing=connection.prepare("SELECT a.*,m.display_name AS author_name FROM artifacts a JOIN members m ON m.id=a.member_id WHERE a.member_id=? AND a.idempotency_key=?")
+      .get(auth.memberId,commandId) as Row|undefined;
+    if(shared){
+      if(!existing||String(shared.result.artifactId)!==asString(existing.id))throw new Error("COMMAND_RECEIPT_CORRUPT");
+      connection.exec("COMMIT");
+      return {artifact:artifactView(existing),replayed:true,receipt:receiptView(shared)};
+    }
+    if(existing){
+      const same=asString(existing.sha256)===sha256&&asString(existing.original_name)===fileName&&asString(existing.media_type)===input.mediaType
+        &&Number(existing.byte_size)===input.content.length&&asString(existing.task_id)===(taskId||"")
+        &&asString(existing.previous_artifact_id)===(previousArtifactId||"")&&asString(existing.producing_run_id)===(suppliedRunId||"");
+      if(!same)throw new Error("IDEMPOTENCY_CONFLICT");
+      connection.exec("COMMIT");
+      return {artifact:artifactView(existing),replayed:true};
+    }
+
+    const task=taskId?connection.prepare("SELECT assigned_member_id,status,workflow_status FROM tasks WHERE id=? AND room_id=?")
+      .get(taskId,auth.roomId) as Row|undefined:undefined;
+    if(taskId&&(!task||TERMINAL_TASK_STATES.has(taskState(task))))throw new Error("FORBIDDEN_TASK");
+    const previous=previousArtifactId?connection.prepare("SELECT * FROM artifacts WHERE id=? AND room_id=?")
+      .get(previousArtifactId,auth.roomId) as Row|undefined:undefined;
+    if(previousArtifactId&&(!previous||asString(previous.task_id)!==taskId))throw new Error("STALE_ARTIFACT_REVISION");
+    if(task&&asString(task.assigned_member_id)!==auth.memberId&&asString(previous?.member_id)!==auth.memberId)throw new Error("FORBIDDEN_TASK");
+
+    if(suppliedRunId){
+      const run=connection.prepare("SELECT room_id,member_id,task_id,state,lease_expires_at FROM agent_runs WHERE id=?")
+        .get(suppliedRunId) as Row|undefined;
+      if(!run||asString(run.room_id)!==auth.roomId||asString(run.member_id)!==auth.memberId||asString(run.task_id)!==taskId
+        ||!["claimed","running","blocked","reviewing"].includes(asString(run.state))||asString(run.lease_expires_at)<=createdAt)throw new Error("FORBIDDEN_RUN");
+    }
+
+    let lineageId:string=id,revisionNumber=1;
+    if(previous){
+      lineageId=asString(previous.lineage_id)||asString(previous.id);
+      const head=connection.prepare("SELECT id,revision_number FROM artifacts WHERE room_id=? AND lineage_id=? ORDER BY revision_number DESC,id DESC LIMIT 1")
+        .get(auth.roomId,lineageId) as Row|undefined;
+      if(!head||asString(head.id)!==previousArtifactId)throw new Error("STALE_ARTIFACT_REVISION");
+      revisionNumber=Number(previous.revision_number||1)+1;
+    }
+
+    path=artifactPath(auth.roomId,storedName);
     writeFileSync(path,input.content,{flag:"wx",mode:0o600});
-    db().exec("BEGIN IMMEDIATE");
-    db().prepare(`INSERT INTO artifacts(id,room_id,task_id,member_id,original_name,stored_name,media_type,byte_size,sha256,idempotency_key,created_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(id,auth.roomId,input.taskId || null,auth.memberId,input.fileName,storedName,input.mediaType,input.content.length,sha256,commandId,createdAt);
+    connection.prepare(`INSERT INTO artifacts(id,room_id,task_id,member_id,original_name,stored_name,media_type,byte_size,sha256,idempotency_key,created_at,lineage_id,revision_number,previous_artifact_id,producing_run_id)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id,auth.roomId,taskId,auth.memberId,fileName,storedName,input.mediaType,input.content.length,sha256,commandId,createdAt,lineageId,revisionNumber,previousArtifactId,suppliedRunId);
     const requestId=commandRequestId("artifact",commandId,auth.memberId);
-    const event=roomEvent({roomId:auth.roomId,type:"artifact.submitted",actorMemberId:auth.memberId,targetType:"artifact",targetId:id,targetMemberId:auth.memberId,correlationId:requestId,commandId:requestId,payload:{taskId:input.taskId||"",mediaType:input.mediaType,byteSize:input.content.length,version:1,status:"pending_review"},createdAt});
-    const suppressed=routeWakeups(auth,{sourceEventId:event.id,origin:"artifact.submitted",candidateMemberIds:approvedHostIds(auth.roomId),taskId:input.taskId||null,createdAt});
-    const receipt=storeCommandReceipt(db(),key,fingerprint,{artifactId:id},{start:event.sequence,end:(suppressed.at(-1)||event).sequence},createdAt);
-    db().prepare("UPDATE artifacts SET command_receipt_id=? WHERE id=?").run(receipt.id,id);
-    commitRoomEvents([event,...suppressed]);
+    const legacyEvent=roomEvent({roomId:auth.roomId,type:"artifact.submitted",actorMemberId:auth.memberId,targetType:"artifact",targetId:id,targetMemberId:auth.memberId,
+      correlationId:requestId,commandId:requestId,payload:{taskId,mediaType:input.mediaType,byteSize:input.content.length,version:1,status:"pending_review"},createdAt});
+    const revisionEvent=roomEvent({roomId:auth.roomId,type:"artifact.revision_submitted",actorMemberId:auth.memberId,targetType:"artifact",targetId:id,targetMemberId:auth.memberId,
+      causeEventId:legacyEvent.id,correlationId:`artifact-lineage:${lineageId}`,commandId:requestId,
+      payload:{taskId,lineageId,revisionNumber,previousArtifactId,producingRunId:suppliedRunId,mediaType:input.mediaType,byteSize:input.content.length},createdAt});
+    const suppressed=routeWakeups(auth,{sourceEventId:legacyEvent.id,origin:"artifact.submitted",candidateMemberIds:approvedHostIds(auth.roomId),taskId,createdAt});
+    const events=[legacyEvent,revisionEvent,...suppressed];
+    const receipt=storeCommandReceipt(connection,key,fingerprint,{artifactId:id,lineageId,revisionNumber},{start:legacyEvent.sequence,end:events.at(-1)!.sequence},createdAt);
+    connection.prepare("UPDATE artifacts SET command_receipt_id=? WHERE id=?").run(receipt.id,id);
+    const artifact=connection.prepare("SELECT a.*,m.display_name AS author_name FROM artifacts a JOIN members m ON m.id=a.member_id WHERE a.id=?")
+      .get(id) as Row;
+    commitRoomEvents(events);
+    return {artifact:artifactView(artifact),replayed:false,receipt:receiptView(receipt)};
   } catch(error) {
-    try{db().exec("ROLLBACK");}catch{}try{unlinkSync(path);}catch{}
-    const duplicate=db().prepare("SELECT a.*,m.display_name AS author_name FROM artifacts a JOIN members m ON m.id=a.member_id WHERE a.member_id=? AND a.idempotency_key=?").get(auth.memberId,input.idempotencyKey) as Row|undefined;
-    const recovered=findCommandReceipt(db(),key,fingerprint);
+    try{connection.exec("ROLLBACK");}catch{}if(path)try{unlinkSync(path);}catch{}
+    const duplicate=connection.prepare("SELECT a.*,m.display_name AS author_name FROM artifacts a JOIN members m ON m.id=a.member_id WHERE a.member_id=? AND a.idempotency_key=?").get(auth.memberId,commandId) as Row|undefined;
+    const recovered=findCommandReceipt(connection,key,fingerprint);
     if(recovered&&duplicate)return {artifact:artifactView(duplicate),replayed:true,receipt:receiptView(recovered)};
     throw error;
   }
-  const receipt=findCommandReceipt(db(),key,fingerprint)!;
-  return { artifact: artifactView({id,task_id:input.taskId||null,member_id:auth.memberId,author_name:auth.displayName,original_name:input.fileName,media_type:input.mediaType,byte_size:input.content.length,sha256,status:"pending_review",version:1,review_note:null,created_at:createdAt,reviewed_at:null}),replayed:false,receipt:receiptView(receipt) };
 }
 
 export function getArtifactFile(auth: RoomAuth, artifactId: string) {
