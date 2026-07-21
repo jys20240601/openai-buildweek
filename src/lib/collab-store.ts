@@ -13,6 +13,7 @@ import { commandFingerprint,findCommandReceipt,storeCommandReceipt,type CommandR
 import type { RunCredentialAuth } from "@/lib/agent-run-store";
 import { deriveMentionMovement,officePositionToPermille,permilleToOfficePosition,resolveExactMention,type MovementIntentView } from "@/lib/mention-movement";
 import { SERVER_MODEL_POLICY_LABEL } from "@/lib/connector-session-store";
+import { currentArtifactReleaseId } from "@/lib/release-manifest";
 
 type Value = string | number | bigint | Uint8Array | null;
 type Row = Record<string, Value>;
@@ -1184,6 +1185,7 @@ export function submitArtifact(auth: RoomAuth, input: ArtifactInput) {
     taskId,previousArtifactId,producingRunId:suppliedRunId,fileName,mediaType:input.mediaType,byteSize:input.content.length,sha256,
   }),key=receiptKey(auth,"artifact.submit",commandId);
   const connection=db(),id=randomUUID(),storedName=`${id}.blob`,createdAt=isoNow();
+  const releaseId=currentArtifactReleaseId();
   let path:string|undefined;
   connection.exec("BEGIN IMMEDIATE");
   try {
@@ -1230,8 +1232,8 @@ export function submitArtifact(auth: RoomAuth, input: ArtifactInput) {
 
     path=artifactPath(auth.roomId,storedName);
     writeFileSync(path,input.content,{flag:"wx",mode:0o600});
-    connection.prepare(`INSERT INTO artifacts(id,room_id,task_id,member_id,original_name,stored_name,media_type,byte_size,sha256,idempotency_key,created_at,lineage_id,revision_number,previous_artifact_id,producing_run_id)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id,auth.roomId,taskId,auth.memberId,fileName,storedName,input.mediaType,input.content.length,sha256,commandId,createdAt,lineageId,revisionNumber,previousArtifactId,suppliedRunId);
+    connection.prepare(`INSERT INTO artifacts(id,room_id,task_id,member_id,original_name,stored_name,media_type,byte_size,sha256,idempotency_key,created_at,lineage_id,revision_number,previous_artifact_id,producing_run_id,release_id)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id,auth.roomId,taskId,auth.memberId,fileName,storedName,input.mediaType,input.content.length,sha256,commandId,createdAt,lineageId,revisionNumber,previousArtifactId,suppliedRunId,releaseId);
     const requestId=commandRequestId("artifact",commandId,auth.memberId);
     const legacyEvent=roomEvent({roomId:auth.roomId,type:"artifact.submitted",actorMemberId:auth.memberId,targetType:"artifact",targetId:id,targetMemberId:auth.memberId,
       correlationId:requestId,commandId:requestId,payload:{taskId,mediaType:input.mediaType,byteSize:input.content.length,version:1,status:"pending_review"},createdAt});

@@ -114,8 +114,26 @@ test("release API fail closed strict projection and evidence relation", async ()
     expect(Object.keys(projected.versions)).toEqual(versionKeys);
     expect(projected.checks.map((check: { key: string }) => check.key)).toEqual(checkKeys);
     expect(JSON.stringify(projected)).not.toMatch(/token|credential|prompt|reasoning|[A-Za-z]:\\|stack|processId|tunnelId|requestBody/i);
+    expect(release.currentArtifactReleaseId(manifestPath)).toBe(releaseId);
+    expect(connection.prepare("PRAGMA table_info(artifacts)").all()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "release_id", notnull: 0 }),
+    ]));
+    expect(() => connection.prepare("UPDATE artifacts SET release_id=? WHERE id=?")
+      .run("wedig-mutated-release", "artifact-release")).toThrow(/ARTIFACT_RELEASE_IMMUTABLE/);
 
-    connection.prepare("UPDATE artifacts SET release_id=? WHERE id=?").run("wedig-mismatched-release", "artifact-release");
+    writeFileSync(`${manifestPath}.sha256`, `${"0".repeat(64)}\n`, "utf8");
+    const badHash = release.readPublicRelease(slug, { connection, manifestPath, readinessPath, now: Date.parse(now) + 1_000 });
+    expect(badHash).toMatchObject({ state: "not_frozen", releaseId: null, observedAt: null });
+    expect(Object.values(badHash.versions)).toEqual(Array(7).fill(null));
+    writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(manifestText).digest("hex")}\n`, "utf8");
+
+    connection.prepare(`INSERT INTO artifacts(id,room_id,member_id,original_name,stored_name,media_type,byte_size,sha256,status,idempotency_key,
+      created_at,lineage_id,revision_number,release_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run("artifact-mismatch", "room-release", "member-release", "mismatch.md", "artifact-mismatch.blob", "text/markdown", 8,
+        createHash("sha256").update("mismatch").digest("hex"), "pending_review", "artifact-mismatch", now, "artifact-mismatch", 1, "wedig-mismatched-release");
+    connection.prepare(`INSERT INTO artifact_publication_decisions(id,room_id,artifact_id,host_member_id,artifact_version,decision_version,decision,
+      note,limitations,command_id,command_fingerprint,source,created_at) VALUES(?,?,?,?,1,1,'publish',?,?,?,?, 'live',?)`)
+      .run("publication-mismatch", "room-release", "artifact-mismatch", "member-release", "Published", "Small rooms", "publish-mismatch", "publish-mismatch", now);
     expect(release.readPublicRelease(slug, { connection, manifestPath, readinessPath, now: Date.parse(now) + 1_000 }).state).toBe("partial");
 
     const extraManifest = { ...manifest, unexpected: "must-fail-closed" };

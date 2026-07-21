@@ -604,6 +604,21 @@ const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 14,
+    name: "server-owned-artifact-release-binding",
+    up(database) {
+      addColumn(database, "artifacts", "release_id", "TEXT");
+      database.exec(`
+        CREATE INDEX IF NOT EXISTS idx_artifacts_release
+          ON artifacts(room_id,release_id,created_at,id) WHERE release_id IS NOT NULL;
+        CREATE TRIGGER IF NOT EXISTS artifacts_release_id_immutable
+          BEFORE UPDATE OF release_id ON artifacts
+          WHEN OLD.release_id IS NOT NULL AND OLD.release_id IS NOT NEW.release_id
+          BEGIN SELECT RAISE(ABORT,'ARTIFACT_RELEASE_IMMUTABLE'); END;
+      `);
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync, maxVersion = Number.POSITIVE_INFINITY) {
