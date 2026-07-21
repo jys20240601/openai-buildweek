@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -11,6 +12,77 @@ const controllerPath = path.join(root, "scripts", "phase5-release.mjs");
 const dispatcherPath = path.join(root, "scripts", "phase5-ops-fixtures.cjs");
 const fixtureRoot = path.join(root, "test-results", `phase5-release-core-${process.pid}`);
 const evidenceRelative = ".planning/phases/05-durable-deployment-onboarding-and-release-freeze/05-CI-EVIDENCE.json";
+const require = createRequire(import.meta.url);
+
+function dispatcherProvenance() {
+  return {
+    schemaVersion: 1,
+    runId: "phase5-readiness-dispatcher-contract",
+    suite: "readiness",
+    spec: "tests/phase5-readiness.spec.ts",
+    origin: "http://127.0.0.1:49152",
+    nodeVersion: process.version,
+    playwrightVersion: "1.61.1",
+    browser: { name: "chromium", version: "140.0.7339.16" },
+    server: { service: "wedig", schemaVersion: 14, buildId: "phase5-dispatcher-build" },
+    configPath: path.join(fixtureRoot, "phase5-playwright.config.ts"),
+    rootDir: path.join(root, "tests"),
+    outputPath: path.join(fixtureRoot, "playwright-output"),
+    secret: "dispatcher-private-proof-secret",
+  };
+}
+
+function reportMetadata(provenance) {
+  const { configPath, rootDir, outputPath, secret, ...publicFacts } = provenance;
+  void configPath;
+  void rootDir;
+  void outputPath;
+  return {
+    ...publicFacts,
+    proof: createHmac("sha256", secret).update(JSON.stringify(publicFacts)).digest("hex"),
+  };
+}
+
+function completeReport(provenance = dispatcherProvenance()) {
+  const metadata = reportMetadata(provenance);
+  const specFile = path.basename(provenance.spec);
+  return {
+    config: {
+      argv: [process.execPath, "playwright-cli", "test", provenance.spec, "--project=chromium", "--workers=1", "--reporter=line,json"],
+      configFile: provenance.configPath.replaceAll("\\", "/"),
+      rootDir: provenance.rootDir.replaceAll("\\", "/"),
+      metadata: { ...metadata, actualWorkers: 1 },
+      projects: [{
+        id: "chromium",
+        name: "chromium",
+        testDir: provenance.rootDir.replaceAll("\\", "/"),
+        outputDir: provenance.outputPath.replaceAll("\\", "/"),
+        metadata: { ...metadata, actualWorkers: 1 },
+      }],
+      version: provenance.playwrightVersion,
+      webServer: null,
+    },
+    suites: [{
+      title: specFile,
+      file: specFile,
+      specs: [{
+        title: "dispatcher provenance fixture",
+        file: specFile,
+        ok: true,
+        tests: [{
+          expectedStatus: "passed",
+          projectId: "chromium",
+          projectName: "chromium",
+          status: "expected",
+          annotations: [],
+          results: [{ status: "passed", retry: 0 }],
+        }],
+      }],
+    }],
+    errors: [],
+    stats: { expected: 1, skipped: 0, unexpected: 0, flaky: 0 },
+  };
+}
 
 function run(executable, args, cwd = root) {
   return spawnSync(executable, args, { cwd, env: process.env, encoding: "utf8", timeout: 30_000 });
@@ -72,19 +144,60 @@ function evidence(sourceCommit, overrides = {}) {
 before(() => mkdirSync(fixtureRoot, { recursive: true }));
 after(() => rmSync(fixtureRoot, { recursive: true, force: true }));
 
-test("dispatcher rejects missing zero-test and all-skipped JSON reports", () => {
+test("dispatcher rejects standalone reports and requires exact zero-failure counts", () => {
   assert.equal(existsSync(dispatcherPath), true, "PHASE5_RED_DISPATCHER_MISSING");
   const report = path.join(fixtureRoot, "report.json");
   const validate = () => run(process.execPath, [dispatcherPath, "validate-report", "readiness", report]);
   assert.notEqual(validate().status, 0);
-  for (const [stats, status] of [
-    [{ expected: 0, skipped: 0, unexpected: 0, flaky: 0 }, 1],
-    [{ expected: 0, skipped: 2, unexpected: 0, flaky: 0 }, 1],
-    [{ expected: 2, skipped: 0, unexpected: 0, flaky: 0 }, 0],
+  writeJson(report, completeReport());
+  assert.notEqual(validate().status, 0, "standalone report validation must remain unavailable");
+});
+
+test("dispatcher rejects forged or partial Playwright provenance", () => {
+  const provenance = dispatcherProvenance();
+  const reportPath = path.join(fixtureRoot, "bound-report.json");
+  const dispatcher = require(dispatcherPath);
+  assert.equal(typeof dispatcher.validateReport, "function");
+  const validate = (report) => {
+    writeJson(reportPath, report);
+    return dispatcher.validateReport("readiness", reportPath, provenance);
+  };
+  assert.deepEqual(validate(completeReport(provenance)), {
+    suite: "readiness",
+    expected: 1,
+    skipped: 0,
+    unexpected: 0,
+    flaky: 0,
+  });
+
+  for (const stats of [
+    { expected: 0, skipped: 0, unexpected: 0, flaky: 0 },
+    { expected: 1, skipped: 1, unexpected: 0, flaky: 0 },
+    { expected: 1, skipped: 0, unexpected: 1, flaky: 0 },
+    { expected: 1, skipped: 0, unexpected: 0, flaky: 1 },
   ]) {
-    writeJson(report, { stats, suites: [] });
-    status ? assert.notEqual(validate().status, 0) : assert.equal(validate().status, 0);
+    assert.throws(() => validate({ ...completeReport(provenance), stats }));
   }
+
+  const partial = completeReport(provenance);
+  partial.stats.expected = 2;
+  assert.throws(() => validate(partial), /report-test-count-mismatch/);
+
+  const empty = completeReport(provenance);
+  empty.suites = [];
+  assert.throws(() => validate(empty), /missing-report-spec/);
+
+  const wrongSpec = completeReport(provenance);
+  wrongSpec.suites[0].file = "standalone.spec.ts";
+  assert.throws(() => validate(wrongSpec), /report-spec-mismatch/);
+
+  const wrongProject = completeReport(provenance);
+  wrongProject.config.projects[0].name = "firefox";
+  assert.throws(() => validate(wrongProject), /report-project-mismatch/);
+
+  const forged = completeReport(provenance);
+  forged.config.metadata.phase5.server.buildId = "forged-build";
+  assert.throws(() => validate(forged), /report-provenance-mismatch/);
 });
 
 test("controller separates source/evidence commits and requires exact Windows Node 22 proof", () => {
