@@ -504,14 +504,114 @@ const migrations: Migration[] = [
       addColumn(database, "agent_runs", "resume_thread_id", "TEXT");
     },
   },
+  {
+    version: 13,
+    name: "immutable-artifact-revisions-and-decisions",
+    up(database) {
+      addColumn(database, "artifacts", "lineage_id", "TEXT");
+      addColumn(database, "artifacts", "revision_number", "INTEGER NOT NULL DEFAULT 1 CHECK(revision_number>=1)");
+      addColumn(database, "artifacts", "previous_artifact_id", "TEXT REFERENCES artifacts(id) ON DELETE RESTRICT");
+      addColumn(database, "artifacts", "producing_run_id", "TEXT REFERENCES agent_runs(id) ON DELETE RESTRICT");
+      database.exec(`
+        UPDATE artifacts SET lineage_id=id WHERE lineage_id IS NULL;
+        UPDATE artifacts SET revision_number=1 WHERE revision_number IS NULL OR revision_number<1;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_artifacts_lineage_revision
+          ON artifacts(room_id,lineage_id,revision_number);
+        CREATE INDEX IF NOT EXISTS idx_artifacts_lineage_head
+          ON artifacts(room_id,lineage_id,revision_number DESC,id DESC);
+        CREATE INDEX IF NOT EXISTS idx_artifacts_previous
+          ON artifacts(previous_artifact_id) WHERE previous_artifact_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_artifacts_producing_run
+          ON artifacts(producing_run_id) WHERE producing_run_id IS NOT NULL;
+
+        CREATE TABLE IF NOT EXISTS artifact_reviews(
+          id TEXT PRIMARY KEY,
+          room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+          artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE RESTRICT,
+          reviewer_member_id TEXT NOT NULL REFERENCES members(id) ON DELETE RESTRICT,
+          artifact_version INTEGER NOT NULL CHECK(artifact_version>=1),
+          decision TEXT NOT NULL CHECK(decision IN('approved','revision_requested','dissent')),
+          evidence_note TEXT NOT NULL CHECK(length(trim(evidence_note)) BETWEEN 1 AND 2000),
+          evidence_refs_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(evidence_refs_json) AND json_type(evidence_refs_json)='array'),
+          independent INTEGER NOT NULL CHECK(independent IN(0,1)),
+          command_id TEXT NOT NULL,
+          command_fingerprint TEXT NOT NULL,
+          command_receipt_id TEXT,
+          source TEXT NOT NULL CHECK(source IN('live','legacy')),
+          event_sequence INTEGER CHECK(event_sequence IS NULL OR event_sequence>=1),
+          created_at TEXT NOT NULL,
+          UNIQUE(artifact_id,reviewer_member_id,command_id));
+        CREATE INDEX IF NOT EXISTS idx_artifact_reviews_artifact
+          ON artifact_reviews(room_id,artifact_id,created_at,id);
+        CREATE INDEX IF NOT EXISTS idx_artifact_reviews_reviewer
+          ON artifact_reviews(room_id,reviewer_member_id,created_at,id);
+
+        CREATE TABLE IF NOT EXISTS artifact_publication_decisions(
+          id TEXT PRIMARY KEY,
+          room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+          artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE RESTRICT,
+          host_member_id TEXT NOT NULL REFERENCES members(id) ON DELETE RESTRICT,
+          artifact_version INTEGER NOT NULL CHECK(artifact_version>=1),
+          decision_version INTEGER NOT NULL CHECK(decision_version>=1),
+          decision TEXT NOT NULL CHECK(decision IN('publish','reject','request_revision')),
+          note TEXT,
+          limitations TEXT,
+          command_id TEXT NOT NULL,
+          command_fingerprint TEXT NOT NULL,
+          command_receipt_id TEXT,
+          source TEXT NOT NULL CHECK(source IN('live','legacy')),
+          event_sequence INTEGER CHECK(event_sequence IS NULL OR event_sequence>=1),
+          created_at TEXT NOT NULL,
+          UNIQUE(artifact_id,host_member_id,command_id));
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_artifact_publication_version
+          ON artifact_publication_decisions(artifact_id,decision_version);
+        CREATE INDEX IF NOT EXISTS idx_artifact_publication_room
+          ON artifact_publication_decisions(room_id,created_at,id);
+
+        INSERT OR IGNORE INTO artifact_reviews(
+          id,room_id,artifact_id,reviewer_member_id,artifact_version,decision,evidence_note,evidence_refs_json,
+          independent,command_id,command_fingerprint,source,event_sequence,created_at)
+        SELECT 'legacy-review:'||a.id,a.room_id,a.id,a.reviewed_by,COALESCE(a.version,1),
+          CASE a.status WHEN 'approved' THEN 'approved' WHEN 'rejected' THEN 'revision_requested' ELSE 'dissent' END,
+          COALESCE(NULLIF(trim(a.review_note),''),'Legacy review imported without an evidence note.'),'[]',
+          CASE WHEN a.reviewed_by<>a.member_id THEN 1 ELSE 0 END,
+          'legacy-review:'||a.id,'legacy-review:'||a.id,'legacy',NULL,COALESCE(a.reviewed_at,a.created_at)
+        FROM artifacts a JOIN members reviewer ON reviewer.id=a.reviewed_by AND reviewer.room_id=a.room_id
+        WHERE a.reviewed_by IS NOT NULL;
+
+        INSERT OR IGNORE INTO artifact_publication_decisions(
+          id,room_id,artifact_id,host_member_id,artifact_version,decision_version,decision,note,limitations,
+          command_id,command_fingerprint,source,event_sequence,created_at)
+        SELECT 'legacy-publication:'||a.id,a.room_id,a.id,
+          (SELECT h.id FROM members h WHERE h.room_id=a.room_id AND h.role='host'
+            AND h.membership_status='approved' AND h.removed_at IS NULL ORDER BY h.created_at,h.id LIMIT 1),
+          COALESCE(a.version,1),1,'publish','Legacy approved artifact retained during migration.',
+          'Legacy records may not include independent review evidence.',
+          'legacy-publication:'||a.id,'legacy-publication:'||a.id,'legacy',NULL,COALESCE(a.reviewed_at,a.created_at)
+        FROM artifacts a
+        WHERE a.status='approved' AND EXISTS(
+          SELECT 1 FROM members h WHERE h.room_id=a.room_id AND h.role='host'
+            AND h.membership_status='approved' AND h.removed_at IS NULL);
+
+        CREATE TRIGGER IF NOT EXISTS artifact_reviews_no_update BEFORE UPDATE ON artifact_reviews
+          BEGIN SELECT RAISE(ABORT,'ARTIFACT_REVIEW_APPEND_ONLY'); END;
+        CREATE TRIGGER IF NOT EXISTS artifact_reviews_no_delete BEFORE DELETE ON artifact_reviews
+          BEGIN SELECT RAISE(ABORT,'ARTIFACT_REVIEW_APPEND_ONLY'); END;
+        CREATE TRIGGER IF NOT EXISTS artifact_publication_decisions_no_update BEFORE UPDATE ON artifact_publication_decisions
+          BEGIN SELECT RAISE(ABORT,'ARTIFACT_PUBLICATION_APPEND_ONLY'); END;
+        CREATE TRIGGER IF NOT EXISTS artifact_publication_decisions_no_delete BEFORE DELETE ON artifact_publication_decisions
+          BEGIN SELECT RAISE(ABORT,'ARTIFACT_PUBLICATION_APPEND_ONLY'); END;
+      `);
+    },
+  },
 ];
 
-export function migrateDatabase(database: DatabaseSync) {
+export function migrateDatabase(database: DatabaseSync, maxVersion = Number.POSITIVE_INFINITY) {
   database.exec(`CREATE TABLE IF NOT EXISTS schema_migrations(
     version INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at TEXT NOT NULL)`);
   const applied = new Set((database.prepare("SELECT version FROM schema_migrations").all() as Row[]).map((row) => Number(row.version)));
   for (const migration of migrations) {
-    if (applied.has(migration.version)) continue;
+    if (migration.version > maxVersion || applied.has(migration.version)) continue;
     database.exec("BEGIN IMMEDIATE");
     try {
       migration.up(database);

@@ -87,8 +87,8 @@ function claimRun(owner: RoomAuth, taskId: string, key: string) {
   expect(wakeup).toBeTruthy();
   const claimed = claimAgentRun(agent, {
     wakeupId: wakeup!.id,
-    expectedVersion: wakeup!.version,
-    expectedFence: wakeup!.fenceGeneration,
+    expectedVersion: wakeup!.expectedVersion,
+    expectedFence: wakeup!.expectedFence,
     commandId: `claim-${key}`,
   });
   return { agent, runId: claimed.run.id };
@@ -166,8 +166,8 @@ test("ART4-05 revision command replay is stable and changed lineage intent confl
   const replay = asRevision(submitArtifact(fx.producer, payload));
   expect(replay).toMatchObject({ replayed: true, artifact: { id: created.artifact.id, lineageId: first.artifact.id, revisionNumber: 2 } });
   expect(replay.receipt).toEqual(created.receipt);
-  expect(() => submitArtifact(fx.producer, { ...payload, previousArtifactId: created.artifact.id }))
-    .toThrow(/IDEMPOTENCY_CONFLICT/);
+  const changedIntent: RevisionInput = { ...payload, previousArtifactId: created.artifact.id };
+  expect(() => submitArtifact(fx.producer, changedIntent)).toThrow(/IDEMPOTENCY_CONFLICT/);
   expect(database().prepare("SELECT COUNT(*) count FROM artifacts WHERE member_id=? AND idempotency_key=?").get(fx.producer.memberId, command))
     .toMatchObject({ count: 1 });
 });

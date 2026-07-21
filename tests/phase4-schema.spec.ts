@@ -38,11 +38,13 @@ test("SCHM4-01 migration 13 applies cleanly with lineage and append-only decisio
     expect(database.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({ count: MIGRATION_COUNT });
     expect(database.prepare("SELECT name FROM schema_migrations WHERE version=13").get())
       .toMatchObject({ name: "immutable-artifact-revisions-and-decisions" });
-    expect(columns(database, "artifacts")).toEqual(expect.arrayContaining([
-      "lineage_id", "revision_number", "previous_artifact_id", "producing_run_id",
-    ]));
+    const artifactColumns = columns(database, "artifacts");
+    for (const column of ["lineage_id", "revision_number", "previous_artifact_id", "producing_run_id"]) {
+      expect(artifactColumns).toContain(column);
+    }
     const tables = new Set((database.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map((row) => row.name));
-    expect(tables).toEqual(expect.arrayContaining(["artifact_reviews", "artifact_publication_decisions"]));
+    expect(tables).toContain("artifact_reviews");
+    expect(tables).toContain("artifact_publication_decisions");
     expect(indexes(database, "artifacts")).toContain("idx_artifacts_lineage_revision");
     expect(indexes(database, "artifact_reviews")).toContain("idx_artifact_reviews_artifact");
     expect(indexes(database, "artifact_publication_decisions")).toContain("idx_artifact_publication_version");
