@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, resolve, sep } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { authorizeAction, type CollabPrincipal } from "@/lib/collab-policy";
 import { appendAuditEvent } from "@/lib/audit-store";
 import { deriveCollaborationProjection,type CollaborationProjection } from "@/lib/collab-projection";
@@ -16,6 +17,7 @@ export type RoomAuth = CollabPrincipal;
 export type ArtifactInput = { taskId?: string; fileName: string; mediaType: string; content: Buffer; idempotencyKey: string };
 export type ReviewArtifactInput = { decision: "approved"|"rejected"; expectedVersion: number; commandId: string; note?: string };
 export type MentionAssignmentInput = { body: string; commandId: string; assignments: Array<{ ownerMemberId: string; title: string; acceptanceCriteria: string }> };
+export type RoleContractTaskInput = { ownerMemberId: string; title: string; acceptanceCriteria: string };
 export const TASK_STATES = ["queued", "in_progress", "submitted", "approved", "rejected", "cancelled"] as const;
 export type TaskState = typeof TASK_STATES[number];
 export type CreateTaskInput = {
@@ -839,6 +841,49 @@ export function createMentionAssignments(auth:RoomAuth,input:MentionAssignmentIn
     db().prepare("UPDATE mention_assignment_commands SET command_receipt_id=? WHERE room_id=? AND actor_member_id=? AND command_id=?").run(shared.id,auth.roomId,auth.memberId,commandId);
     commitRoomEvents(events);return {...receipt,replayed:false,receipt:receiptView(shared)};
   }catch(error){try{db().exec("ROLLBACK");}catch{}throw error;}
+}
+
+/**
+ * Ratification materializes tasks inside the role-contract store's already-open transaction.
+ * This deliberately remains separate from createTask: opening a nested transaction would allow a
+ * ratified contract and its owned tasks to diverge instead of committing as one governance action.
+ */
+export function materializeRoleContractTasks(auth:RoomAuth,input:{contractId:string;tasks:RoleContractTaskInput[];createdAt:string},connection:DatabaseSync=database()){
+  if(!connection.isTransaction)throw new Error("ROLE_CONTRACT_TRANSACTION_REQUIRED");
+  authorizeAction(auth,"contract.ratify");
+  const contractId=normalizedText(input.contractId,200),createdAt=normalizedText(input.createdAt,100);
+  if(!Array.isArray(input.tasks)||input.tasks.length<1||input.tasks.length>MAX_ROUTING_TARGETS)throw new Error("INVALID_INPUT");
+  const tasks=input.tasks.map(task=>({
+    ownerMemberId:normalizedText(task.ownerMemberId,100),
+    title:normalizedText(task.title,160),
+    acceptanceCriteria:normalizedText(task.acceptanceCriteria,4000),
+  }));
+  if(new Set(tasks.map(task=>task.ownerMemberId)).size!==tasks.length)throw new Error("CONTRACT_OVERLAP");
+  const taskCount=Number((connection.prepare("SELECT COUNT(*) count FROM tasks WHERE room_id=?").get(auth.roomId) as Row).count||0);
+  if(taskCount+tasks.length>MAX_ROOM_TASKS)throw new Error("TASK_LIMIT");
+  for(const task of tasks){
+    if(!connection.prepare("SELECT 1 FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL").get(task.ownerMemberId,auth.roomId))throw new Error("FORBIDDEN");
+  }
+  const events:RoomEvent[]=[],created=tasks.map((task,index)=>{
+    const id=randomUUID(),taskCommandId=`role-contract:${contractId}:${index}:${task.ownerMemberId}`;
+    connection.prepare(`INSERT INTO tasks(id,room_id,assigned_member_id,created_by,title,body,status,idempotency_key,version,acceptance_criteria,required_weight,workflow_status,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id,auth.roomId,task.ownerMemberId,auth.memberId,task.title,task.acceptanceCriteria,
+        legacyTaskStatus("queued"),taskCommandId,1,task.acceptanceCriteria,1,"queued",createdAt,createdAt);
+    const actor=connection.prepare("SELECT user_id FROM members WHERE id=? AND room_id=?").get(auth.memberId,auth.roomId) as Row|undefined;
+    const requestId=commandRequestId("role-contract-task",taskCommandId,auth.memberId);
+    const audit=appendAuditEvent(connection,{roomId:auth.roomId,actorMemberId:auth.memberId,actorUserId:asString(actor?.user_id)||undefined,
+      credentialClass:auth.credentialClass,capability:"contract.ratify",targetType:"task",targetId:id,action:"task.created",
+      before:{status:"absent"},after:{status:"queued",assignedMemberId:task.ownerMemberId,version:1},outcome:"success",requestId,createdAt});
+    const event=appendRoomEvent(connection,{roomId:auth.roomId,type:"task.created",actorMemberId:auth.memberId,targetType:"task",targetId:id,
+      targetMemberId:task.ownerMemberId,correlationId:`role-contract:${contractId}`,commandId:requestId,auditEventId:audit.id,
+      payload:{status:"queued",version:1,ownerMemberId:task.ownerMemberId,dependencyCount:0,requiredWeight:1},createdAt});
+    events.push(event);
+    appendTargetedWakeups(connection,{roomId:auth.roomId,sourceEventId:event.id,causeEventId:event.id,createdAt,
+      facts:{origin:"assignment",actorMemberId:auth.memberId,candidateMemberIds:[task.ownerMemberId],taskId:id}});
+    const row=connection.prepare("SELECT * FROM tasks WHERE id=?").get(id) as Row;
+    return taskView(row,auth);
+  });
+  return {tasks:created,events};
 }
 
 function artifactRows(auth: RoomAuth) {
