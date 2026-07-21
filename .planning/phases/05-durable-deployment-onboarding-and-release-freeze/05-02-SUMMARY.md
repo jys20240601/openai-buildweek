@@ -66,7 +66,7 @@ coverage:
     human_judgment: true
     rationale: "The plan explicitly retains the real credential, reboot, and pre-login proof for Plan 05-07 so live production is not disturbed during automated execution."
 
-duration: 137min
+duration: 147min
 completed: 2026-07-21
 status: complete
 ---
@@ -77,9 +77,9 @@ status: complete
 
 ## Performance
 
-- **Duration:** 137 min
+- **Duration:** 147 min
 - **Started:** 2026-07-21T13:24:06Z
-- **Completed:** 2026-07-21T15:41:26Z
+- **Completed:** 2026-07-21T15:51:36Z
 - **Tasks:** 3
 - **Files modified:** 5
 
@@ -107,6 +107,8 @@ Final XML compatibility remediation: `972bb97`, `207e633` (test, fix)
 
 Authoritative Scheduler normalization remediation: `3bf8d22`, `64ad7cb` (test, fix)
 
+Scheduler activity-window remediation: `b6cbafe`, `60cc06c` (test, fix)
+
 **Plan metadata:** committed with this summary
 
 ## Files Created/Modified
@@ -122,6 +124,7 @@ Authoritative Scheduler normalization remediation: `3bf8d22`, `64ad7cb` (test, f
 - The task action includes `-ExpectedPort` so task configuration drift cannot silently redirect the production ensure action.
 - Task status is based on the complete exported Scheduler XML at one exact folder/name, not partial CIM projections.
 - Scheduler-populated metadata/defaults are safety-normalized while outer trigger order is limited to the canonical form and exact service-observed equivalents.
+- Scheduler boundaries accept local, fractional UTC, and explicit-offset Windows forms only while the 3650-day repetition remains active; five minutes of future tolerance covers the generated one-minute lead and modest clock skew.
 - Node and cloudflared are launched directly with Windows-correct quoting and can be stopped only after an immediate full-identity recheck.
 - Signed manifest values are treated as untrusted public-output inputs and must pass strict identifier, commit, timestamp, and compatibility validation.
 - Actual task installation and reboot were not performed because production continuity is protected and the plan assigns that manual evidence to Plan 05-07.
@@ -226,9 +229,17 @@ Authoritative Scheduler normalization remediation: `3bf8d22`, `64ad7cb` (test, f
 - **Verification:** The unique real Scheduler fixture passed and was removed; supported forms/permutations pass while repetition-first, duplicate, and unknown children fail closed.
 - **Committed in:** `3bf8d22`, `64ad7cb`
 
+**13. [Rule 1 - Correctness] Required an active repeating-trigger window**
+- **Found during:** Final activity-window audit
+- **Issue:** Any parseable start boundary passed exact validation, so a materially future or already expired repeating trigger could suppress watchdog execution while status still reported exact.
+- **Fix:** Parsed Scheduler-local, fractional UTC, and explicit-offset timestamps as instants; rejected boundaries beyond a five-minute registration/clock tolerance and boundaries whose 3650-day repetition window has ended.
+- **Files modified:** `scripts/wedig-production-task.ps1`, `tests/phase5-readiness.spec.ts`
+- **Verification:** Current, near-future-tolerated, active past, UTC, and offset forms pass; one-day-future and 3651-day-old boundaries fail closed.
+- **Committed in:** `b6cbafe`, `60cc06c`
+
 ---
 
-**Total deviations:** 12 auto-fixed (1 blocking, 7 correctness, 3 security/safety, 1 traceability)
+**Total deviations:** 13 auto-fixed (1 blocking, 8 correctness, 3 security/safety, 1 traceability)
 **Impact on plan:** All fixes preserve the planned scope, strengthen exact identity and privacy guarantees, and avoid overstating OPS-02 completion.
 
 ## Issues Encountered
@@ -243,18 +254,19 @@ No live setup was performed. Plan 05-07 must supply the OS-managed task credenti
 
 ## Next Phase Readiness
 
-- Automated lifecycle, service-normalized exported-task inspection, exact process/argv recovery, frozen identity, atomic publication, PID-safe cleanup, privacy, parser, and type checks are green.
+- Automated lifecycle, active-window and service-normalized exported-task inspection, exact process/argv recovery, frozen identity, atomic publication, PID-safe cleanup, privacy, parser, and type checks are green.
 - Plan 05-07 can perform the controlled real Scheduled Task install and pre-login reboot proof without changing the checked-in contract.
 
 ## Self-Check: PASSED
 
 - All five implementation files and the focused specification exist.
-- `npx playwright test tests/phase5-readiness.spec.ts --workers=1`: 5 passed in 63.2s.
+- `npx playwright test tests/phase5-readiness.spec.ts --workers=1`: 5 passed in 64.6s.
 - `npm run typecheck`: passed.
 - All four PowerShell scripts parse successfully; `git diff --check` passes.
 - Injected extra actions/triggers and signed unfrozen manifests fail closed; changed PID identity is refused during cleanup.
 - Disabled/unknown task XML, same-name other-folder URI, near-match argv spoofing, and changed pre-stop server/tunnel identities fail closed.
 - Scheduler-added Author/Date and defaulted trigger/repetition fields round-trip without false drift; unsupported order and unexpected/duplicate fields fail closed.
+- Scheduler boundaries preserve valid local/UTC/offset current and active-past schedules while far-future and expired repetition windows fail closed.
 - The real unique Scheduler fixture passed and a read-only cleanup check found no fixture folders afterward.
 - Windows quoting passed empty, embedded-quote, and trailing-backslash round-trip fixtures.
 - No `.gitignore` diff exists against `d89013c183becd31d93c5546fbefddb5fa30cb96`.
