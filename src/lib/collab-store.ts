@@ -52,7 +52,7 @@ const isoNow = () => new Date().toISOString();
 const asString = (value: Value | undefined) => value == null ? "" : String(value);
 const farFuture = "9999-12-31T23:59:59.999Z";
 const legacyMarker = () => `credential:${randomUUID()}`;
-const roomScopes = ["room.read","room.write"];
+const roomScopes = ["room.read","room.write","message.create","run.claim","artifact.submit","artifact.review"];
 const browserRoomScopes = [...roomScopes,"credential.manage"];
 const TERMINAL_TASK_STATES = new Set<TaskState>(["approved", "rejected", "cancelled"]);
 const MAX_ROOM_TASKS = 200;

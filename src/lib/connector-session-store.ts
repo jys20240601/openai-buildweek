@@ -1,0 +1,249 @@
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { authorizeAction, type CollabPrincipal } from "@/lib/collab-policy";
+import { commandFingerprint, findCommandReceipt, storeCommandReceipt, type CommandReceipt } from "@/lib/command-receipt-store";
+import { credentialById } from "@/lib/credential-store";
+import { database } from "@/lib/db";
+import { appendRoomEvent, notifyCommittedRoomEvents, type RoomEvent } from "@/lib/room-event-store";
+
+type Value = string | number | bigint | Uint8Array | null;
+type Row = Record<string, Value>;
+type ConnectorAuth = CollabPrincipal;
+export type ReportConnectorSessionInput = {
+  connectorVersion: string;
+  runtimeName: string;
+  runtimeVersion: string;
+  codexAvailable: boolean;
+  nodeSupported: boolean;
+  loginPresent: boolean;
+  commandId: string;
+};
+
+export const SUPPORTED_RUNTIMES = [
+  { name: "codex", minimumVersion: "0.144.0", maximumVersionExclusive: "1.0.0" },
+] as const;
+export const SUPPORTED_CONNECTOR_RANGE = { minimumVersion: "1.0.0", maximumVersionExclusive: "2.0.0" } as const;
+export const SERVER_MODEL_POLICY_LABEL = "Codex room policy";
+
+const CAPABILITY_SCOPES = [
+  ["message.create", "speak"],
+  ["run.claim", "accept_work"],
+  ["artifact.submit", "submit_artifact"],
+  ["artifact.review", "offer_review"],
+] as const;
+const REPORT_KEYS = new Set(["connectorVersion", "runtimeName", "runtimeVersion", "codexAvailable", "nodeSupported", "loginPresent", "commandId"]);
+const text = (value: Value | undefined) => value == null ? "" : String(value);
+const bool = (value: Value | undefined) => Number(value) === 1;
+const command = (value: string) => {
+  const normalized = value.normalize("NFC").trim();
+  if (!normalized || [...normalized].length > 400 || /[\u0000-\u001f\u007f]/.test(normalized)) throw new Error("INVALID_INPUT");
+  return normalized;
+};
+const boundedText = (value: string, max: number) => {
+  const normalized = value.normalize("NFC").trim();
+  if (!normalized || [...normalized].length > max || /[\u0000-\u001f\u007f]/.test(normalized)) throw new Error("INVALID_INPUT");
+  return normalized;
+};
+const receiptView = (receipt: CommandReceipt) => ({ id: receipt.id, eventStartSequence: receipt.eventStartSequence, eventEndSequence: receipt.eventEndSequence });
+const receiptKey = (auth: ConnectorAuth, capability: string, commandId: string) => ({
+  scopeType: "room" as const,
+  scopeId: auth.roomId,
+  actorScope: `member:${auth.memberId}:credential:${auth.credentialId}`,
+  capability,
+  commandId,
+});
+
+function semver(value: string) {
+  const match = value.match(/^(\d+)\.(\d+)\.(\d+)$/);
+  if (!match) return undefined;
+  const parts = match.slice(1).map(Number);
+  return parts.every((part) => Number.isSafeInteger(part)) ? parts as [number, number, number] : undefined;
+}
+
+function compareVersions(left: string, right: string) {
+  const a = semver(left), b = semver(right);
+  if (!a || !b) return undefined;
+  for (let index = 0; index < 3; index += 1) if (a[index] !== b[index]) return a[index] < b[index] ? -1 : 1;
+  return 0;
+}
+
+function inRange(value: string, minimum: string, maximumExclusive: string) {
+  const lower = compareVersions(value, minimum), upper = compareVersions(value, maximumExclusive);
+  return lower !== undefined && upper !== undefined && lower >= 0 && upper < 0;
+}
+
+function assertRoomAgent(auth: ConnectorAuth, connection: DatabaseSync) {
+  authorizeAction(auth, "connector.report");
+  if (auth.credentialClass !== "room-agent" || !auth.credentialId) throw new Error("FORBIDDEN");
+  const credential = credentialById(auth.credentialId, connection);
+  const now = new Date().toISOString();
+  if (!credential || credential.credentialClass !== "room-agent" || credential.roomId !== auth.roomId || credential.memberId !== auth.memberId ||
+    credential.revokedAt || credential.consumedAt || credential.expiresAt <= now || !credential.scopes.includes("room.read")) throw new Error("FORBIDDEN");
+  return credential;
+}
+
+function strictReport(input: ReportConnectorSessionInput) {
+  if (!input || Object.keys(input).some((key) => !REPORT_KEYS.has(key)) || Object.keys(input).length !== REPORT_KEYS.size ||
+    typeof input.codexAvailable !== "boolean" || typeof input.nodeSupported !== "boolean" || typeof input.loginPresent !== "boolean") throw new Error("INVALID_INPUT");
+  return {
+    connectorVersion: boundedText(input.connectorVersion, 40),
+    runtimeName: boundedText(input.runtimeName, 80).toLowerCase(),
+    runtimeVersion: boundedText(input.runtimeVersion, 40),
+    codexAvailable: input.codexAvailable,
+    nodeSupported: input.nodeSupported,
+    loginPresent: input.loginPresent,
+    commandId: command(input.commandId),
+  };
+}
+
+function runtimeMatch(runtimeName: string, runtimeVersion: string) {
+  return SUPPORTED_RUNTIMES.find((runtime) => runtime.name === runtimeName && inRange(runtimeVersion, runtime.minimumVersion, runtime.maximumVersionExclusive));
+}
+
+function sessionResult(row: Row) {
+  const runtimeVerified = bool(row.runtime_verified) && !!text(row.runtime_name) && !!text(row.runtime_version);
+  return {
+    id: text(row.id),
+    memberId: text(row.member_id),
+    connectorVersion: text(row.connector_version),
+    runtimeVerified,
+    runtime: runtimeVerified ? { name: text(row.runtime_name), version: text(row.runtime_version) } : null,
+    preflight: {
+      codexAvailable: bool(row.codex_available),
+      nodeSupported: bool(row.node_supported),
+      loginPresent: bool(row.login_present),
+      connectorSupported: true,
+    },
+    version: Number(row.version),
+    ackedEventSequence: row.acked_event_sequence === null ? null : Number(row.acked_event_sequence),
+    startedAt: text(row.started_at),
+    lastActivityAt: text(row.last_activity_at),
+    endedAt: text(row.ended_at) || null,
+  };
+}
+
+function replayReport(receipt: CommandReceipt) {
+  const session = receipt.result.session;
+  if (!session || typeof session !== "object" || Array.isArray(session)) throw new Error("INVALID_RECEIPT");
+  return { session, replayed: true, receipt: receiptView(receipt) };
+}
+
+export function reportConnectorSession(auth: ConnectorAuth, rawInput: ReportConnectorSessionInput, connection: DatabaseSync = database()) {
+  const input = strictReport(rawInput);
+  if (!inRange(input.connectorVersion, SUPPORTED_CONNECTOR_RANGE.minimumVersion, SUPPORTED_CONNECTOR_RANGE.maximumVersionExclusive)) throw new Error("UNSUPPORTED_CONNECTOR");
+  const matched = runtimeMatch(input.runtimeName, input.runtimeVersion);
+  const fingerprint = commandFingerprint(input), key = receiptKey(auth, "connector.report", input.commandId), now = new Date().toISOString();
+  connection.exec("BEGIN IMMEDIATE");
+  try {
+    assertRoomAgent(auth, connection);
+    const replay = findCommandReceipt(connection, key, fingerprint);
+    if (replay) { connection.exec("COMMIT"); return replayReport(replay); }
+    const existing = connection.prepare("SELECT * FROM connector_sessions WHERE credential_id=?").get(auth.credentialId!) as Row | undefined;
+    const id = text(existing?.id) || randomUUID(), version = existing ? Number(existing.version) + 1 : 1;
+    const runtimeName = matched?.name ?? "", runtimeVersion = matched ? input.runtimeVersion : "";
+    if (existing) connection.prepare(`UPDATE connector_sessions SET connector_version=?,runtime_name=?,runtime_version=?,runtime_verified=?,
+      codex_available=?,node_supported=?,login_present=?,version=?,started_at=?,last_activity_at=?,ended_at=NULL,end_reason=NULL WHERE id=?`)
+      .run(input.connectorVersion, runtimeName, runtimeVersion, matched ? 1 : 0, input.codexAvailable ? 1 : 0, input.nodeSupported ? 1 : 0, input.loginPresent ? 1 : 0, version, now, now, id);
+    else connection.prepare(`INSERT INTO connector_sessions(id,room_id,member_id,credential_id,connector_version,runtime_name,runtime_version,runtime_verified,
+      codex_available,node_supported,login_present,version,started_at,last_activity_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(id, auth.roomId, auth.memberId, auth.credentialId!, input.connectorVersion, runtimeName, runtimeVersion, matched ? 1 : 0,
+        input.codexAvailable ? 1 : 0, input.nodeSupported ? 1 : 0, input.loginPresent ? 1 : 0, version, now, now);
+    const started = appendRoomEvent(connection, { roomId: auth.roomId, type: "connector.session.started", actorMemberId: auth.memberId,
+      targetType: "connector-session", targetId: id, targetMemberId: auth.memberId, commandId: input.commandId,
+      payload: { connectorVersion: input.connectorVersion, runtimeVerified: !!matched, ...(matched ? { runtimeName, runtimeVersion } : {}) }, createdAt: now });
+    const preflight = appendRoomEvent(connection, { roomId: auth.roomId, type: "connector.preflight.reported", actorMemberId: auth.memberId,
+      targetType: "connector-session", targetId: id, targetMemberId: auth.memberId, commandId: input.commandId,
+      payload: { codexAvailable: input.codexAvailable, nodeSupported: input.nodeSupported, loginPresent: input.loginPresent, connectorSupported: true }, createdAt: now });
+    const row = connection.prepare("SELECT * FROM connector_sessions WHERE id=?").get(id) as Row;
+    const session = sessionResult(row), receipt = storeCommandReceipt(connection, key, fingerprint, { session }, { start: started.sequence, end: preflight.sequence }, now);
+    connection.exec("COMMIT");
+    notifyCommittedRoomEvents([started, preflight]);
+    return { session, replayed: false, receipt: receiptView(receipt) };
+  } catch (error) {
+    try { connection.exec("ROLLBACK"); } catch {}
+    throw error;
+  }
+}
+
+export function touchConnectorSession(auth: ConnectorAuth, input: { ackedEventSequence?: number } = {}, connection: DatabaseSync = database()) {
+  connection.exec("BEGIN IMMEDIATE");
+  try {
+    assertRoomAgent(auth, connection);
+    if (input.ackedEventSequence !== undefined && (!Number.isSafeInteger(input.ackedEventSequence) || input.ackedEventSequence < 0)) throw new Error("INVALID_INPUT");
+    const row = connection.prepare("SELECT * FROM connector_sessions WHERE credential_id=? AND room_id=? AND member_id=? AND ended_at IS NULL")
+      .get(auth.credentialId!, auth.roomId, auth.memberId) as Row | undefined;
+    if (!row) throw new Error("CONNECTOR_SESSION_NOT_FOUND");
+    const latest = Number((connection.prepare("SELECT event_sequence FROM rooms WHERE id=?").get(auth.roomId) as Row).event_sequence || 0);
+    if (input.ackedEventSequence !== undefined && input.ackedEventSequence > latest) throw new Error("CURSOR_AHEAD");
+    const current = row.acked_event_sequence === null ? null : Number(row.acked_event_sequence);
+    const acked = input.ackedEventSequence === undefined ? current : Math.max(current ?? 0, input.ackedEventSequence);
+    const now = new Date().toISOString();
+    connection.prepare("UPDATE connector_sessions SET acked_event_sequence=?,last_activity_at=?,version=version+1 WHERE id=?")
+      .run(acked, now, row.id);
+    const updated = connection.prepare("SELECT * FROM connector_sessions WHERE id=?").get(row.id) as Row;
+    connection.exec("COMMIT");
+    return sessionResult(updated);
+  } catch (error) {
+    try { connection.exec("ROLLBACK"); } catch {}
+    throw error;
+  }
+}
+
+export function endConnectorSession(auth: ConnectorAuth, commandIdInput: string, connection: DatabaseSync = database()) {
+  const commandId = command(commandIdInput), fingerprint = commandFingerprint({ endReason: "connector_shutdown" });
+  const key = receiptKey(auth, "connector.end", commandId), now = new Date().toISOString();
+  connection.exec("BEGIN IMMEDIATE");
+  try {
+    assertRoomAgent(auth, connection);
+    const replay = findCommandReceipt(connection, key, fingerprint);
+    if (replay) { connection.exec("COMMIT"); return { ended: Boolean(replay.result.ended), replayed: true, receipt: receiptView(replay) }; }
+    const row = connection.prepare("SELECT * FROM connector_sessions WHERE credential_id=? AND room_id=? AND member_id=? AND ended_at IS NULL")
+      .get(auth.credentialId!, auth.roomId, auth.memberId) as Row | undefined;
+    let event: RoomEvent | undefined;
+    if (row) {
+      connection.prepare("UPDATE connector_sessions SET ended_at=?,end_reason='connector_shutdown',last_activity_at=?,version=version+1 WHERE id=? AND ended_at IS NULL")
+        .run(now, now, row.id);
+      event = appendRoomEvent(connection, { roomId: auth.roomId, type: "connector.session.ended", actorMemberId: auth.memberId,
+        targetType: "connector-session", targetId: text(row.id), targetMemberId: auth.memberId, commandId,
+        payload: { endReason: "connector_shutdown" }, createdAt: now });
+    }
+    const receipt = storeCommandReceipt(connection, key, fingerprint, { ended: !!row }, event ? { start: event.sequence, end: event.sequence } : undefined, now);
+    connection.exec("COMMIT");
+    if (event) notifyCommittedRoomEvents(event);
+    return { ended: !!row, replayed: false, receipt: receiptView(receipt) };
+  } catch (error) {
+    try { connection.exec("ROLLBACK"); } catch {}
+    throw error;
+  }
+}
+
+export function listRoomAgents(auth: ConnectorAuth, connection: DatabaseSync = database()) {
+  authorizeAction(auth, "room.read");
+  const now = new Date().toISOString();
+  const members = connection.prepare(`SELECT id,display_name,role,agent_label FROM members
+    WHERE room_id=? AND membership_status='approved' AND removed_at IS NULL ORDER BY created_at,id`).all(auth.roomId) as Row[];
+  return members.map((member) => {
+    const memberId = text(member.id);
+    const session = connection.prepare(`SELECT * FROM connector_sessions WHERE room_id=? AND member_id=? AND ended_at IS NULL
+      ORDER BY started_at DESC,id DESC LIMIT 1`).get(auth.roomId, memberId) as Row | undefined;
+    const credential = session ? credentialById(text(session.credential_id), connection) : undefined;
+    const connected = !!session && !!credential && !credential.revokedAt && !credential.consumedAt && credential.expiresAt > now;
+    const runtimeVerified = !!session && bool(session.runtime_verified) && !!text(session.runtime_name) && !!text(session.runtime_version);
+    const view: Record<string, unknown> = {
+      memberId,
+      displayName: text(member.display_name),
+      role: text(member.role),
+      claimedLabel: text(member.agent_label) || "AI",
+      connected,
+      runtimeVerified,
+      runtime: runtimeVerified ? { name: text(session!.runtime_name), version: text(session!.runtime_version) } : null,
+      modelPolicyLabel: SERVER_MODEL_POLICY_LABEL,
+      capabilities: CAPABILITY_SCOPES.filter(([scope]) => credential?.scopes.includes(scope)).map(([, capability]) => capability),
+      lastActivityAt: session ? text(session.last_activity_at) : null,
+    };
+    if (session && memberId === auth.memberId) view.preflight = {
+      codexAvailable: bool(session.codex_available), nodeSupported: bool(session.node_supported), loginPresent: bool(session.login_present), connectorSupported: true,
+    };
+    return view;
+  });
+}
