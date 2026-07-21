@@ -12,5 +12,10 @@ test("회전된 방 토큰을 로그인 세션으로 자동 복구한다",async(
   expect(newToken).toMatch(/^oc_/);expect(newToken).not.toBe(oldToken);expect(await stored()).toBe(oldToken);
   expect(await page.request.get(`/api/rooms/${code}`,{headers:{Authorization:`Bearer ${oldToken}`}})).toBeOK();
   expect(await page.request.get(`/api/rooms/${code}`,{headers:{Authorization:`Bearer ${newToken}`}})).toBeOK();
+  const consentDialog=page.getByRole("dialog",{name:"이 방에서 작업 공간을 연결할까요?"});
+  await expect(consentDialog).toBeVisible();
+  await expect(consentDialog.getByTestId("consent-disclosure")).toHaveCount(2);
+  await consentDialog.getByRole("button",{name:"연결하지 않고 돌아가기"}).click();
+  await expect(consentDialog).toBeHidden();
   await page.getByLabel("공용 채팅").fill("복구 뒤 채팅");await page.getByRole("button",{name:"전송"}).click();await expect(page.getByTestId("live-room")).toContainText("복구 뒤 채팅",{timeout:15_000});
 });
