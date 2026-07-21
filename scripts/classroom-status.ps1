@@ -13,6 +13,7 @@ param(
   [string]$ObservedCodexVersion,
   [string]$ObservedConnectorVersion,
   [string]$SettingsPath,
+  [switch]$Candidate,
   [switch]$Json,
   [switch]$SimulatePublishFailure
 )
@@ -93,12 +94,17 @@ function Read-VerifiedManifest {
     $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $ReleaseManifestPath).Hash.ToLowerInvariant()
     if ($detached -notmatch '^[a-f0-9]{64}$' -or $actual -cne $detached) { return $null }
     $value = Get-Content -Raw -LiteralPath $ReleaseManifestPath | ConvertFrom-Json
+    $manifestStateValid = if ($Candidate) {
+      [bool]$value.frozen -eq $false -and $null -eq $value.frozenAt
+    } else {
+      [bool]$value.frozen -eq $true -and $value.frozenAt -and (Test-IsoUtcTimestamp ([string]$value.frozenAt))
+    }
     if (-not (Test-ExactKeys $value @("schemaVersion", "releaseId", "frozen", "createdAt", "frozenAt", "sourceCommit", "buildId", "versions", "compatibility")) -or
         [int]$value.schemaVersion -ne 1 -or -not (Test-Identifier ([string]$value.releaseId)) -or -not (Test-Identifier ([string]$value.buildId)) -or
         [string]$value.sourceCommit -notmatch '^[a-f0-9]{40}$' -or
         -not (Test-IsoUtcTimestamp ([string]$value.createdAt)) -or
-        -not ($value.frozen -is [bool]) -or [bool]$value.frozen -ne $true -or
-        -not $value.frozenAt -or -not (Test-IsoUtcTimestamp ([string]$value.frozenAt)) -or
+        -not ($value.frozen -is [bool]) -or
+        -not $manifestStateValid -or
         -not (Test-ExactKeys $value.versions @("app", "connector", "node", "codex", "modelPolicy", "schema", "rubric")) -or
         -not (Test-ExactKeys $value.compatibility @("node", "codex", "connector")) -or
         [string]$value.compatibility.node -cne ">=22.16.0 <25.0.0" -or
@@ -253,6 +259,7 @@ $observedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
 $rows = @($checkKeys | ForEach-Object { [ordered]@{ key = $_; state = [string]$states[$_] } })
 $allReady = @($rows | Where-Object { $_.state -ne "ready" }).Count -eq 0
 $safeResult = [ordered]@{
+  mode = if ($Candidate) { "candidate" } else { "frozen" }
   schemaVersion = 1
   releaseId = if ($manifest) { [string]$manifest.releaseId } else { $null }
   observedAt = $observedAt

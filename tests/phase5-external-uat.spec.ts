@@ -53,6 +53,7 @@ type ArtifactView = {
 
 type CandidateEvidence = {
   manifestSha256: string;
+  frozenManifestSha256: string | null;
   releaseId: string;
   sourceCommit: string;
   buildId: string;
@@ -72,6 +73,8 @@ type ValidatorProof = {
   candidate: CandidateEvidence;
   manifestPath: string;
   digestPath: string;
+  candidateManifestPath?: string;
+  candidateDigestPath?: string;
   tracePath?: string;
   footagePaths?: Array<{ fileAlias: string; path: string }>;
 };
@@ -309,14 +312,14 @@ async function finishRun(room: RoomFixture, actor: Actor, claim: { token: string
   return (await json<{ run: RunView }>(response)).run;
 }
 
-function releaseManifest(releaseId: string, buildId: string, appVersion: string) {
+function releaseManifest(releaseId: string, buildId: string, appVersion: string, frozen = true, frozenAt?: string) {
   const observedAt = new Date().toISOString();
   return {
     schemaVersion: 1,
     releaseId,
-    frozen: true,
+    frozen,
     createdAt: observedAt,
-    frozenAt: observedAt,
+    frozenAt: frozen ? (frozenAt ?? observedAt) : null,
     sourceCommit: "1111111111111111111111111111111111111111",
     buildId,
     versions: {
@@ -345,6 +348,7 @@ function writeCandidate(manifestPath: string, digestPath: string, manifest: Retu
   writeFileSync(digestPath, `${manifestSha256}\n`, "utf8");
   return {
     manifestSha256,
+    frozenManifestSha256: manifest.frozen ? manifestSha256 : null,
     releaseId: manifest.releaseId,
     sourceCommit: manifest.sourceCommit,
     buildId: manifest.buildId,
@@ -364,7 +368,11 @@ function candidateManifest(): ValidatorProof & { cleanup: () => void; readinessP
   const manifestDirectoryExisted = existsSync(manifestDirectory);
   const readinessDirectoryExisted = existsSync(readinessDirectory);
   const manifest = releaseManifest("release-rehearsal-isolated", "build-rehearsal-isolated", "1.0.0-rehearsal");
-  const candidate = writeCandidate(manifestPath, digestPath, manifest);
+  const candidateManifestPath = `${manifestPath}.candidate`;
+  const candidateDigestPath = `${candidateManifestPath}.sha256`;
+  const preFreeze = writeCandidate(candidateManifestPath, candidateDigestPath, { ...manifest, frozen: false, frozenAt: null });
+  const frozen = writeCandidate(manifestPath, digestPath, manifest);
+  const candidate = { ...preFreeze, frozenManifestSha256: frozen.manifestSha256 };
   const readiness = `${JSON.stringify({
     schemaVersion: 1,
     releaseId: manifest.releaseId,
@@ -383,26 +391,39 @@ function candidateManifest(): ValidatorProof & { cleanup: () => void; readinessP
     candidate,
     manifestPath,
     digestPath,
+    candidateManifestPath,
+    candidateDigestPath,
     readinessPath,
     cleanup: () => {
       rmSync(manifestPath, { force: true });
       rmSync(digestPath, { force: true });
       rmSync(readinessPath, { force: true });
+      rmSync(candidateManifestPath, { force: true });
+      rmSync(candidateDigestPath, { force: true });
       if (!manifestDirectoryExisted) try { rmdirSync(manifestDirectory); } catch {}
       if (!readinessDirectoryExisted && readinessDirectory !== manifestDirectory) try { rmdirSync(readinessDirectory); } catch {}
     },
   };
 }
 
-function externalProof(testInfo: TestInfo): ValidatorProof {
+function externalProof(testInfo: TestInfo, frozenAt = "2026-07-21T10:16:00.000Z"): ValidatorProof {
   const directory = testInfo.outputPath(`external-proof-${randomUUID()}`);
   const manifestPath = path.join(directory, "candidate-release.json");
   const digestPath = `${manifestPath}.sha256`;
-  const candidate = writeCandidate(
+  const candidateManifestPath = path.join(directory, "candidate-release.unfrozen.json");
+  const candidateDigestPath = `${candidateManifestPath}.sha256`;
+  const baseManifest = releaseManifest("release-candidate-01", "build-candidate-01", "1.0.0-candidate", false);
+  const preFreeze = writeCandidate(
+    candidateManifestPath,
+    candidateDigestPath,
+    baseManifest,
+  );
+  const frozen = writeCandidate(
     manifestPath,
     digestPath,
-    releaseManifest("release-candidate-01", "build-candidate-01", "1.0.0-candidate"),
+    { ...baseManifest, frozen: true, frozenAt },
   );
+  const candidate = { ...preFreeze, frozenManifestSha256: frozen.manifestSha256 };
   const tracePath = path.join(directory, "trace-proof.json");
   const footagePath = path.join(directory, "recording-proof.webm");
   writeFileSync(tracePath, `${JSON.stringify({ export: "passed", correlation: "complete" })}\n`, "utf8");
@@ -411,6 +432,8 @@ function externalProof(testInfo: TestInfo): ValidatorProof {
     candidate,
     manifestPath,
     digestPath,
+    candidateManifestPath,
+    candidateDigestPath,
     tracePath,
     footagePaths: [{ fileAlias: "recording-01", path: footagePath }],
   };
@@ -436,6 +459,7 @@ function externalEvidence(proof: ValidatorProof) {
     timing: {
       startedAt,
       endedAt,
+      rebootEndedAt: "2026-07-21T10:15:00.000Z" as string | null,
       elapsedMs: Date.parse(endedAt) - Date.parse(startedAt),
     },
     actors: {
@@ -531,6 +555,7 @@ function rehearsalEvidence(input: {
   evidence.result.publicDownloadSha256 = input.sha256;
   evidence.timing.endedAt = new Date(Date.parse(evidence.timing.startedAt) + input.elapsedMs).toISOString();
   evidence.timing.elapsedMs = input.elapsedMs;
+  evidence.timing.rebootEndedAt = null;
   evidence.separation.independentMachines = false;
   evidence.separation.cleanBrowserAndMachine = false;
   evidence.separation.githubIdentityNeverSeenBefore = false;
@@ -568,6 +593,7 @@ const negativeCases: Array<{ name: string; mutate: (evidence: Evidence) => void 
   } },
   { name: "release mismatch", mutate: (evidence) => { evidence.result.releaseId = "release-mismatch-01"; } },
   { name: "manifest digest fact mismatch", mutate: (evidence) => { evidence.candidate.manifestSha256 = "b".repeat(64); } },
+  { name: "frozen manifest digest fact mismatch", mutate: (evidence) => { evidence.candidate.frozenManifestSha256 = "b".repeat(64); } },
   { name: "manifest release mismatch", mutate: (evidence) => {
     evidence.candidate.releaseId = "release-mismatch-01";
     evidence.result.releaseId = "release-mismatch-01";
@@ -600,7 +626,7 @@ function validator(
   testInfo: TestInfo,
   evidence: Evidence,
   proof: ValidatorProof,
-  mode: "validate" | "validate-rehearsal" = "validate",
+  mode: "validate" | "validate-candidate" | "validate-rehearsal" = "validate",
   format: "json" | "markdown" = "json",
   transform: (value: string) => string = (value) => value,
 ) {
@@ -615,10 +641,14 @@ function validator(
     "--input",
     input,
     "--manifest",
-    proof.manifestPath,
+    mode === "validate-candidate" ? proof.candidateManifestPath! : proof.manifestPath,
     "--manifest-sha256",
-    proof.digestPath,
+    mode === "validate-candidate" ? proof.candidateDigestPath! : proof.digestPath,
   ];
+  if (mode !== "validate-candidate") args.push(
+    "--candidate-manifest", proof.candidateManifestPath!,
+    "--candidate-manifest-sha256", proof.candidateDigestPath!,
+  );
   if (proof.tracePath) args.push("--trace-file", proof.tracePath);
   for (const footage of proof.footagePaths || []) args.push("--footage-file", `${footage.fileAlias}=${footage.path}`);
   return spawnSync(process.execPath, args, {
@@ -800,6 +830,7 @@ test("phase5 validator rejects every named evidence and privacy failure", async 
     "self-review",
     "release mismatch",
     "manifest digest fact mismatch",
+    "frozen manifest digest fact mismatch",
     "manifest release mismatch",
     "manifest source mismatch",
     "manifest build mismatch",
@@ -855,8 +886,12 @@ test("phase5 evidence privacy contract distinguishes rehearsal from external pro
     candidate: proof.candidate,
     manifestPath: proof.manifestPath,
     digestPath: proof.digestPath,
+    candidateManifestPath: proof.candidateManifestPath,
+    candidateDigestPath: proof.candidateDigestPath,
   };
   const external = externalEvidence(proof);
+  const candidateStage = structuredClone(external);
+  candidateStage.candidate.frozenManifestSha256 = null;
   const rehearsal = rehearsalEvidence({ candidate: proof.candidate, sha256: "c".repeat(64), elapsedMs: 60_000 });
   expect(external.separation.cleanBrowserAndMachine).toBe(true);
   expect(external.separation.githubIdentityNeverSeenBefore).toBe(true);
@@ -874,11 +909,26 @@ test("phase5 evidence privacy contract distinguishes rehearsal from external pro
     githubOAuthProofPending: true,
   });
   if (!existsSync(validatorPath)) return;
+  const acceptedCandidate = validator(testInfo, candidateStage, proof, "validate-candidate");
+  expect(acceptedCandidate.status, acceptedCandidate.stderr || acceptedCandidate.stdout).toBe(0);
+  expect(JSON.parse(acceptedCandidate.stdout)).toMatchObject({
+    validationStage: "candidate",
+    candidate: {
+      manifestSha256: proof.candidate.manifestSha256,
+      frozenManifestSha256: null,
+    },
+  });
+  expect(validator(testInfo, external, proof, "validate-candidate").status,
+    "candidate validation accepted a post-freeze digest").not.toBe(0);
   const acceptedExternal = validator(testInfo, external, proof);
   expect(acceptedExternal.status, acceptedExternal.stderr || acceptedExternal.stdout).toBe(0);
   const accepted = JSON.parse(acceptedExternal.stdout);
   expect(accepted).toMatchObject({
-    candidate: { manifestSha256: proof.candidate.manifestSha256 },
+    validationStage: "frozen",
+    candidate: {
+      manifestSha256: proof.candidate.manifestSha256,
+      frozenManifestSha256: proof.candidate.frozenManifestSha256,
+    },
     trustBoundary: {
       machineAndFreshAccountFacts: "human-attested-not-automated",
       traceAndFootageProof: "file-verified",
@@ -900,6 +950,15 @@ test("phase5 evidence privacy contract distinguishes rehearsal from external pro
   });
   const overclaim = validator(testInfo, rehearsal, rehearsalProof);
   expect(overclaim.status).not.toBe(0);
+
+  const nullFrozenDigest = structuredClone(external);
+  nullFrozenDigest.candidate.frozenManifestSha256 = null;
+  expect(validator(testInfo, nullFrozenDigest, proof).status,
+    "final validation accepted a missing frozen digest").not.toBe(0);
+  const earlyFreezeProof = externalProof(testInfo, "2026-07-21T10:14:59.999Z");
+  const earlyFreezeEvidence = externalEvidence(earlyFreezeProof);
+  expect(validator(testInfo, earlyFreezeEvidence, earlyFreezeProof).status,
+    "final validation accepted frozenAt before reboot completion").not.toBe(0);
 
   const noFiles = validator(testInfo, external, rehearsalProof);
   expect(noFiles.status, "external evidence without concrete trace/footage unexpectedly passed").not.toBe(0);

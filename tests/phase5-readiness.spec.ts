@@ -49,10 +49,11 @@ function exactTaskXml(input: {
   powershellPath: string;
   principalUser: string;
   port: number;
+  settingsPath: string;
   startBoundary?: string;
 }) {
   const uri = `${input.taskPath}${input.taskName}`;
-  const argumentsValue = `-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${input.launcherPath}" -ExpectedPort ${input.port}`;
+  const argumentsValue = `-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${input.launcherPath}" -SettingsPath "${input.settingsPath}" -ExpectedPort ${input.port}`;
   const startBoundary = input.startBoundary ?? taskLocalTimestamp(new Date(Date.now() - 60_000));
   return `<?xml version="1.0" encoding="UTF-8"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -219,16 +220,21 @@ test("task install status remove is exact idempotent and preserves unrelated fix
   if (!isWindows) return;
 
   const statePath = path.join(fixtureRoot, "scheduled-tasks.json");
+  const fixtureProjectRoot = path.join(fixtureRoot, "candidate project");
+  const settingsPath = path.join(fixtureRoot, "machine settings.json");
+  mkdirSync(fixtureProjectRoot, { recursive: true });
+  writeFileSync(settingsPath, "{}\n", "utf8");
   const taskName = `WeDig Phase5 Fixture ${randomUUID()}`;
   const taskPath = "\\WeDig-Fixture\\";
   writeFileSync(statePath, `${JSON.stringify({ tasks: { unrelated: { marker: "preserve" } } }, null, 2)}\n`);
   const taskArguments = [
     "-TaskName", taskName,
     "-TaskPath", taskPath,
-    "-ProjectRoot", fixtureRoot,
+    "-ProjectRoot", fixtureProjectRoot,
     "-LauncherPath", ensurePath,
     "-PowerShellPath", process.execPath,
     "-Port", "43128",
+    "-SettingsPath", settingsPath,
     "-PrincipalUser", "fixture-user",
   ];
   const common = [
@@ -251,7 +257,7 @@ test("task install status remove is exact idempotent and preserves unrelated fix
   expect(fixtureTask).toMatchObject({
     taskPath,
     port: 43128,
-    projectRoot: path.resolve(fixtureRoot),
+    projectRoot: path.resolve(fixtureProjectRoot),
     principal: { userId: "fixture-user", logonType: "Password" },
     settings: {
       startWhenAvailable: true,
@@ -261,7 +267,9 @@ test("task install status remove is exact idempotent and preserves unrelated fix
     },
   });
   expect(fixtureTask.actions).toHaveLength(1);
-  expect((fixtureTask.actions as Array<{ arguments: string }>)[0].arguments).toContain("-ExpectedPort 43128");
+  expect((fixtureTask.actions as Array<{ arguments: string }>)[0].arguments).toBe(
+    `-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${ensurePath}" -SettingsPath "${settingsPath}" -ExpectedPort 43128`,
+  );
   expect((fixtureTask.triggers as Array<{ type: string }>).map((trigger) => trigger.type)).toEqual([
     "Startup",
     "Logon",
@@ -295,10 +303,11 @@ test("task install status remove is exact idempotent and preserves unrelated fix
     taskPath,
     taskName,
     launcherPath: ensurePath,
-    projectRoot: fixtureRoot,
+    projectRoot: fixtureProjectRoot,
     powershellPath: process.execPath,
     principalUser: "fixture-user",
     port: 43128,
+    settingsPath,
     startBoundary: currentBoundary,
   });
   const xmlCommon = [...taskArguments, "-FixtureTaskXmlPath", xmlPath, "-Json"];
@@ -359,6 +368,7 @@ test("task install status remove is exact idempotent and preserves unrelated fix
     exactXml.replace("</RegistrationInfo>", "<Date>2026-07-22T00:00:00.000Z</Date></RegistrationInfo>"),
     exactXml.replace("fixture-service\\operator", "fixture-service&#xA;operator"),
     exactXml.replace("2026-07-21T00:00:00.000Z", "not-a-date"),
+    exactXml.replace(xml(settingsPath), xml(path.join(fixtureProjectRoot, "tracked-settings.json"))),
   ];
   for (const candidate of rejectedXml) {
     writeFileSync(xmlPath, candidate);
@@ -370,6 +380,23 @@ test("task install status remove is exact idempotent and preserves unrelated fix
   const finalState = JSON.parse(readFileSync(statePath, "utf8")) as { tasks: Record<string, unknown> };
   expect(finalState.tasks[taskName]).toBeUndefined();
   expect(finalState.tasks.unrelated).toEqual({ marker: "preserve" });
+
+  for (const [label, rejectedSettingsPath] of [
+    ["relative", "machine-settings.json"],
+    ["inside project", path.join(fixtureProjectRoot, "machine-settings.json")],
+    ["quoted", `${settingsPath}\"injected`],
+    ["missing", path.join(fixtureRoot, "missing-settings.json")],
+  ]) {
+    const result = runPowerShell(lifecyclePath, [
+      "-Mode", "Status",
+      ...taskArguments.filter((value, index, values) => values[index - 1] !== "-SettingsPath" && value !== "-SettingsPath"),
+      "-SettingsPath", rejectedSettingsPath,
+      "-FixtureStatePath", statePath,
+      "-Json",
+    ]);
+    expect(result.status, `${label} SettingsPath unexpectedly passed`).not.toBe(0);
+    expect(`${result.stdout}${result.stderr}`).not.toContain(rejectedSettingsPath);
+  }
 });
 
 test("isolated Scheduler service round-trip preserves schema trigger order", () => {
@@ -626,8 +653,16 @@ test("readiness always emits five safe rows and atomically retains the last comp
   writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(unfrozenManifestSource).digest("hex")}\n`);
   const unfrozen = runPowerShell(readinessPath, ["-SettingsPath", configPath, "-Json"]);
   expect(unfrozen.status).not.toBe(0);
-  expect(JSON.parse(unfrozen.stdout.trim())).toMatchObject({ releaseId: null, ready: false });
+  expect(JSON.parse(unfrozen.stdout.trim())).toMatchObject({ mode: "frozen", releaseId: null, ready: false });
   expect(readFileSync(snapshotPath, "utf8")).toBe(previous);
+
+  const candidate = parseJson(runPowerShell(readinessPath, ["-SettingsPath", configPath, "-Candidate", "-Json"]));
+  expect(candidate).toMatchObject({ mode: "candidate", releaseId, ready: true });
+  expect((candidate.rows as Array<{ state: string }>).every((row) => row.state === "ready")).toBe(true);
+  const candidateSnapshot = JSON.parse(readFileSync(snapshotPath, "utf8"));
+  expect(candidateSnapshot.releaseId).toBe(releaseId);
+  expect(Object.values(candidateSnapshot.checks).every((value) => JSON.stringify(value) === '{"state":"ready"}')).toBe(true);
+  const candidatePublished = readFileSync(snapshotPath, "utf8");
 
   const unsafeCanary = `${fixtureRoot}-must-not-leak`;
   const unsafeManifestSource = `${JSON.stringify({ ...manifest, releaseId: unsafeCanary }, null, 2)}\n`;
@@ -638,7 +673,7 @@ test("readiness always emits five safe rows and atomically retains the last comp
   const rejectedOutput = JSON.parse(rejected.stdout.trim());
   expect(rejectedOutput).toMatchObject({ releaseId: null, ready: false });
   expect(JSON.stringify(rejectedOutput)).not.toContain(unsafeCanary);
-  expect(readFileSync(snapshotPath, "utf8")).toBe(previous);
+  expect(readFileSync(snapshotPath, "utf8")).toBe(candidatePublished);
   writeFileSync(manifestPath, manifestSource);
   writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(manifestSource).digest("hex")}\n`);
 
