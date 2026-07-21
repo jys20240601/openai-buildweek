@@ -159,6 +159,30 @@ function expireRow(row:Row,now:string,connection:DatabaseSync){
   return appendRoomEvent(connection,{roomId:text(row.room_id),type:"agent.run.expired",actorMemberId:text(row.member_id),targetType:"agent-run",targetId:text(row.id),targetMemberId:text(row.member_id),causeEventId:text(row.source_event_id),correlationId:`run:${text(row.id)}`,payload:{fromState:state,toState:"expired",version:nextVersion,fenceGeneration:nextFence,terminalReason:"lease_expired"},createdAt:now});
 }
 
+function cancelRunRow(connection:DatabaseSync,row:Row,actorMemberId:string,commandId:string,now:string){
+  const runId=text(row.id),fromState=stateOf(row),nextVersion=Number(row.version)+1,nextFence=Number(row.fence_generation)+1,activeId=text(row.active_credential_id);
+  const changed=connection.prepare(`UPDATE agent_runs SET state='cancelled',version=?,fence_generation=?,active_credential_id=NULL,
+    terminal_reason='host_cancelled',updated_at=?,cancelled_at=COALESCE(cancelled_at,?)
+    WHERE id=? AND state=? AND version=? AND fence_generation=?`).run(nextVersion,nextFence,now,now,runId,fromState,Number(row.version),Number(row.fence_generation));
+  if(Number(changed.changes)!==1)throw new Error("FENCE_MISMATCH");
+  if(activeId)revokeCredential(activeId,{roomId:text(row.room_id),memberId:text(row.member_id)},now,connection);
+  return appendRoomEvent(connection,{roomId:text(row.room_id),type:"agent.run.cancelled",actorMemberId,targetType:"agent-run",targetId:runId,
+    targetMemberId:text(row.member_id),causeEventId:text(row.source_event_id),correlationId:`run:${runId}`,commandId,
+    payload:{fromState,toState:"cancelled",version:nextVersion,fenceGeneration:nextFence,terminalReason:"host_cancelled"},createdAt:now});
+}
+
+/**
+ * Consent revocation owns the surrounding transaction. Keeping this primitive transaction-free
+ * makes the consent row, its capability, every run credential, and every cancellation event settle
+ * atomically: a reconnect can observe either all of the revocation or none of it.
+ */
+export function cancelMemberActiveRunsForConsent(connection:DatabaseSync,input:{roomId:string;memberId:string;actorMemberId:string;commandId:string;now:string}){
+  if(!connection.isTransaction)throw new Error("RUN_CANCEL_TRANSACTION_REQUIRED");
+  const rows=connection.prepare(`SELECT * FROM agent_runs WHERE room_id=? AND member_id=?
+    AND state IN('queued','claimed','running','blocked','reviewing') ORDER BY created_at,id`).all(input.roomId,input.memberId) as Row[];
+  return rows.map(row=>cancelRunRow(connection,row,input.actorMemberId,input.commandId,input.now));
+}
+
 function expireDueRuns(roomId:string,connection:DatabaseSync){
   const now=new Date().toISOString(),events:RoomEvent[]=[];
   for(const row of connection.prepare(`SELECT * FROM agent_runs WHERE room_id=? AND state IN('claimed','running','blocked','reviewing') AND lease_expires_at<=? ORDER BY created_at,id`).all(roomId,now) as Row[]){
@@ -341,10 +365,7 @@ export function commandAgentRun(auth:AgentRunCommandAuth,runIdInput:string,input
     if(action==="cancel"){
       if(!ACTIVE_STATES.has(fromState)&&fromState!=="queued")throw new Error("INVALID_TRANSITION");
       if(ACTIVE_STATES.has(fromState)&&text(row.lease_expires_at)<=now){const expired=expireRow(row,now,connection);connection.exec("COMMIT");if(expired)notifyCommittedRoomEvents(expired);throw new Error("LEASE_EXPIRED");}
-      const nextVersion=expectedVersion+1,nextFence=expectedFence+1,activeId=text(row.active_credential_id);
-      const changed=connection.prepare(`UPDATE agent_runs SET state='cancelled',version=?,fence_generation=?,active_credential_id=NULL,terminal_reason='host_cancelled',updated_at=?,cancelled_at=COALESCE(cancelled_at,?) WHERE id=? AND state=? AND version=? AND fence_generation=?`).run(nextVersion,nextFence,now,now,runId,fromState,expectedVersion,expectedFence);
-      if(Number(changed.changes)!==1)throw new Error("FENCE_MISMATCH");if(activeId)revokeCredential(activeId,{roomId:auth.roomId,memberId:text(row.member_id)},now,connection);
-      const event=appendRoomEvent(connection,{roomId:auth.roomId,type:"agent.run.cancelled",actorMemberId:auth.memberId,targetType:"agent-run",targetId:runId,targetMemberId:text(row.member_id),causeEventId:text(row.source_event_id),correlationId:`run:${runId}`,commandId,payload:{fromState,toState:"cancelled",version:nextVersion,fenceGeneration:nextFence,terminalReason:"host_cancelled"},createdAt:now});
+      const event=cancelRunRow(connection,row,auth.memberId,commandId,now);
       const updated=connection.prepare("SELECT * FROM agent_runs WHERE id=?").get(runId) as Row;return finishMutation(connection,event,receiptKey,fingerprint,updated,auth,now);
     }
 
