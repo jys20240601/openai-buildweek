@@ -314,8 +314,12 @@ async function settleCleanup(actions) {
   if (failures.length) throw new Error(`phase5-cleanup-failed:${failures.join(",")}`);
 }
 
+function childExited(child) {
+  return child?.exitCode !== null || child?.signalCode !== null;
+}
+
 function stopTree(child) {
-  if (!child?.pid || child.exitCode !== null) return;
+  if (!child?.pid || childExited(child)) return;
   if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
   else {
     try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} }
@@ -323,13 +327,22 @@ function stopTree(child) {
 }
 
 async function stopChild(child) {
-  if (!child || child.exitCode !== null) return;
-  stopTree(child);
-  await Promise.race([
-    new Promise((resolve) => child.once("exit", resolve)),
-    new Promise((resolve) => setTimeout(resolve, 5_000)),
-  ]);
-  if (child.exitCode === null) fail("fixture-server-cleanup-timeout");
+  if (!child || childExited(child)) return;
+  await new Promise((resolve) => {
+    let settled = false;
+    let timer;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve();
+    };
+    child.once("exit", settle);
+    stopTree(child);
+    if (childExited(child)) settle();
+    if (!settled) timer = setTimeout(settle, 5_000);
+  });
+  if (!childExited(child)) fail("fixture-server-cleanup-timeout");
 }
 
 function snapshotMetadata() {
@@ -462,4 +475,4 @@ if (require.main === module) main().catch((error) => {
   process.exitCode = 1;
 });
 
-module.exports = { GROUPS, SUITES, captureInventory, pathsFor, settleCleanup, validateReport };
+module.exports = { GROUPS, SUITES, captureInventory, childExited, pathsFor, settleCleanup, validateReport };
