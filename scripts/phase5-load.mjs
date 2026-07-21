@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, w
 import net from "node:net";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 export const CLASSROOM_PROFILE = Object.freeze({
@@ -348,8 +349,8 @@ function safeAttempt(attempt, expectedAttempt) {
     && Array.isArray(attempt.receiptUniqueness.duplicates)
     && exactKeys(attempt.receiptUniqueness.responseEffectKeys, ["numerator", "denominator", "duplicateCount"])
     && ["numerator", "denominator", "duplicateCount"].every((key) => Number.isSafeInteger(attempt.receiptUniqueness.responseEffectKeys[key]) && attempt.receiptUniqueness.responseEffectKeys[key] >= 0)
-    && exactKeys(attempt.receiptUniqueness.idempotencyRetries, ["numerator", "denominator", "replayed", "sameReceipt", "sameEffect", "backendSignatureMatchesBeforeRetry", "backendSignatureMatches", "messagesBeforeRetry", "messagesAfterRetry", "expectedMessagesAfterRetry", "duplicateEffectCount"])
-    && ["numerator", "denominator", "backendSignatureMatchesBeforeRetry", "backendSignatureMatches", "messagesBeforeRetry", "messagesAfterRetry", "expectedMessagesAfterRetry", "duplicateEffectCount"].every((key) => Number.isSafeInteger(attempt.receiptUniqueness.idempotencyRetries[key]) && attempt.receiptUniqueness.idempotencyRetries[key] >= 0)
+    && exactKeys(attempt.receiptUniqueness.idempotencyRetries, ["numerator", "denominator", "replayed", "sameReceipt", "sameEffect", "backendSignatureMatchesBeforeRetry", "backendSignatureMatches", "totalMessagesBeforeRetry", "totalMessagesAfterRetry", "expectedTotalMessagesAfterRetry", "duplicateEffectCount"])
+    && ["numerator", "denominator", "backendSignatureMatchesBeforeRetry", "backendSignatureMatches", "totalMessagesBeforeRetry", "totalMessagesAfterRetry", "expectedTotalMessagesAfterRetry", "duplicateEffectCount"].every((key) => Number.isSafeInteger(attempt.receiptUniqueness.idempotencyRetries[key]) && attempt.receiptUniqueness.idempotencyRetries[key] >= 0)
     && ["replayed", "sameReceipt", "sameEffect"].every((key) => typeof attempt.receiptUniqueness.idempotencyRetries[key] === "boolean");
   const artifactShapeValid = exactKeys(attempt?.artifactChecksums, ["expected", "matched", "checks", "mismatches"])
     && Number.isSafeInteger(attempt.artifactChecksums.expected)
@@ -417,9 +418,9 @@ function safeAttempt(attempt, expectedAttempt) {
         sameEffect: attempt.receiptUniqueness?.idempotencyRetries?.sameEffect === true,
         backendSignatureMatchesBeforeRetry: safeCount(attempt.receiptUniqueness?.idempotencyRetries?.backendSignatureMatchesBeforeRetry),
         backendSignatureMatches: safeCount(attempt.receiptUniqueness?.idempotencyRetries?.backendSignatureMatches),
-        messagesBeforeRetry: safeCount(attempt.receiptUniqueness?.idempotencyRetries?.messagesBeforeRetry),
-        messagesAfterRetry: safeCount(attempt.receiptUniqueness?.idempotencyRetries?.messagesAfterRetry),
-        expectedMessagesAfterRetry: safeCount(attempt.receiptUniqueness?.idempotencyRetries?.expectedMessagesAfterRetry),
+        totalMessagesBeforeRetry: safeCount(attempt.receiptUniqueness?.idempotencyRetries?.totalMessagesBeforeRetry),
+        totalMessagesAfterRetry: safeCount(attempt.receiptUniqueness?.idempotencyRetries?.totalMessagesAfterRetry),
+        expectedTotalMessagesAfterRetry: safeCount(attempt.receiptUniqueness?.idempotencyRetries?.expectedTotalMessagesAfterRetry),
         duplicateEffectCount: safeCount(attempt.receiptUniqueness?.idempotencyRetries?.duplicateEffectCount),
       },
     },
@@ -468,8 +469,9 @@ function safeAttempt(attempt, expectedAttempt) {
     && attempt.receiptUniqueness.idempotencyRetries.sameEffect
     && attempt.receiptUniqueness.idempotencyRetries.backendSignatureMatchesBeforeRetry === 1
     && attempt.receiptUniqueness.idempotencyRetries.backendSignatureMatches === 1
-    && attempt.receiptUniqueness.idempotencyRetries.messagesBeforeRetry === attempt.receiptUniqueness.idempotencyRetries.messagesAfterRetry
-    && attempt.receiptUniqueness.idempotencyRetries.messagesAfterRetry === attempt.receiptUniqueness.idempotencyRetries.expectedMessagesAfterRetry
+    && attempt.receiptUniqueness.idempotencyRetries.totalMessagesBeforeRetry === CLASSROOM_PROFILE.messages
+    && attempt.receiptUniqueness.idempotencyRetries.totalMessagesAfterRetry === attempt.receiptUniqueness.idempotencyRetries.totalMessagesBeforeRetry
+    && attempt.receiptUniqueness.idempotencyRetries.totalMessagesAfterRetry === attempt.receiptUniqueness.idempotencyRetries.expectedTotalMessagesAfterRetry
     && attempt.receiptUniqueness.idempotencyRetries.duplicateEffectCount === 0;
   const artifactPass = artifactShapeValid
     && attempt.artifactChecksums.expected === CLASSROOM_PROFILE.artifacts
@@ -581,8 +583,9 @@ export function aggregateClassroomAttempts(attempts) {
         && attempt.receiptUniqueness.idempotencyRetries.sameEffect
         && attempt.receiptUniqueness.idempotencyRetries.backendSignatureMatchesBeforeRetry === 1
         && attempt.receiptUniqueness.idempotencyRetries.backendSignatureMatches === 1
-        && attempt.receiptUniqueness.idempotencyRetries.messagesBeforeRetry === attempt.receiptUniqueness.idempotencyRetries.messagesAfterRetry
-        && attempt.receiptUniqueness.idempotencyRetries.messagesAfterRetry === attempt.receiptUniqueness.idempotencyRetries.expectedMessagesAfterRetry
+        && attempt.receiptUniqueness.idempotencyRetries.totalMessagesBeforeRetry === CLASSROOM_PROFILE.messages
+        && attempt.receiptUniqueness.idempotencyRetries.totalMessagesAfterRetry === attempt.receiptUniqueness.idempotencyRetries.totalMessagesBeforeRetry
+        && attempt.receiptUniqueness.idempotencyRetries.totalMessagesAfterRetry === attempt.receiptUniqueness.idempotencyRetries.expectedTotalMessagesAfterRetry
         && attempt.receiptUniqueness.idempotencyRetries.duplicateEffectCount === 0),
       artifactChecksums: normalized.every((attempt) => attempt.artifactChecksums.expected === attempt.artifactChecksums.matched
         && attempt.artifactChecksums.mismatchCount === 0
@@ -666,7 +669,7 @@ export function classroomReportMarkdown(report) {
     "",
     "## Attempts",
     "",
-    ...report.attempts.map((attempt) => `- Attempt ${attempt.attempt}: ${attempt.status}; ${attempt.totals.passed}/${attempt.totals.attempted} operations passed; event continuity ${attempt.eventContinuity.contiguous ? "pass" : "fail"}; receipt uniqueness ${attempt.receiptUniqueness.duplicateCount === 0 ? "pass" : "fail"}; distinct response effect keys ${attempt.receiptUniqueness.responseEffectKeys.numerator}/${attempt.receiptUniqueness.responseEffectKeys.denominator}; duplicate response effect keys ${attempt.receiptUniqueness.responseEffectKeys.duplicateCount}; identical-command retries ${attempt.receiptUniqueness.idempotencyRetries.numerator}/${attempt.receiptUniqueness.idempotencyRetries.denominator}; replayed ${attempt.receiptUniqueness.idempotencyRetries.replayed ? "yes" : "no"}; same receipt ${attempt.receiptUniqueness.idempotencyRetries.sameReceipt ? "yes" : "no"}; same returned effect ${attempt.receiptUniqueness.idempotencyRetries.sameEffect ? "yes" : "no"}; backend signature matches before retry ${attempt.receiptUniqueness.idempotencyRetries.backendSignatureMatchesBeforeRetry}; backend signature matches after retry ${attempt.receiptUniqueness.idempotencyRetries.backendSignatureMatches}; messages before retry ${attempt.receiptUniqueness.idempotencyRetries.messagesBeforeRetry}; messages after retry ${attempt.receiptUniqueness.idempotencyRetries.messagesAfterRetry}; expected messages after retry ${attempt.receiptUniqueness.idempotencyRetries.expectedMessagesAfterRetry}; backend retry duplicate effects ${attempt.receiptUniqueness.idempotencyRetries.duplicateEffectCount}; artifact checksums ${attempt.artifactChecksums.matched}/${attempt.artifactChecksums.expected}.`),
+    ...report.attempts.map((attempt) => `- Attempt ${attempt.attempt}: ${attempt.status}; ${attempt.totals.passed}/${attempt.totals.attempted} operations passed; event continuity ${attempt.eventContinuity.contiguous ? "pass" : "fail"}; receipt uniqueness ${attempt.receiptUniqueness.duplicateCount === 0 ? "pass" : "fail"}; distinct response effect keys ${attempt.receiptUniqueness.responseEffectKeys.numerator}/${attempt.receiptUniqueness.responseEffectKeys.denominator}; duplicate response effect keys ${attempt.receiptUniqueness.responseEffectKeys.duplicateCount}; identical-command retries ${attempt.receiptUniqueness.idempotencyRetries.numerator}/${attempt.receiptUniqueness.idempotencyRetries.denominator}; replayed ${attempt.receiptUniqueness.idempotencyRetries.replayed ? "yes" : "no"}; same receipt ${attempt.receiptUniqueness.idempotencyRetries.sameReceipt ? "yes" : "no"}; same returned effect ${attempt.receiptUniqueness.idempotencyRetries.sameEffect ? "yes" : "no"}; backend signature matches before retry ${attempt.receiptUniqueness.idempotencyRetries.backendSignatureMatchesBeforeRetry}; backend signature matches after retry ${attempt.receiptUniqueness.idempotencyRetries.backendSignatureMatches}; total backend messages before retry ${attempt.receiptUniqueness.idempotencyRetries.totalMessagesBeforeRetry}; total backend messages after retry ${attempt.receiptUniqueness.idempotencyRetries.totalMessagesAfterRetry}; expected total backend messages after retry ${attempt.receiptUniqueness.idempotencyRetries.expectedTotalMessagesAfterRetry}; backend retry duplicate effects ${attempt.receiptUniqueness.idempotencyRetries.duplicateEffectCount}; artifact checksums ${attempt.artifactChecksums.matched}/${attempt.artifactChecksums.expected}.`),
     "",
     "## Every failure",
     "",
@@ -722,9 +725,9 @@ function createAttemptState(attempt, port) {
         sameEffect: false,
         backendSignatureMatchesBeforeRetry: 0,
         backendSignatureMatches: 0,
-        messagesBeforeRetry: 0,
-        messagesAfterRetry: 0,
-        expectedMessagesAfterRetry: 0,
+        totalMessagesBeforeRetry: 0,
+        totalMessagesAfterRetry: 0,
+        expectedTotalMessagesAfterRetry: CLASSROOM_PROFILE.messages,
         duplicateEffectCount: 0,
       },
     },
@@ -977,33 +980,56 @@ function exactWorkload(state) {
   return Object.values(state.workload).every((value) => value.attempted === value.planned && value.passed === value.planned && value.failed === 0);
 }
 
-export function evaluateBackendRetryProbe(beforeMessages, afterMessages, signature) {
-  if (!Array.isArray(beforeMessages)
-    || !Array.isArray(afterMessages)
-    || !exactKeys(signature, ["body", "memberId", "authorName"])
-    || [signature.body, signature.memberId, signature.authorName].some((value) => typeof value !== "string" || value.length === 0)) {
-    throw new Error("INVALID_RETRY_PROBE");
+export function readBackendMessageCardinality(databasePath, roomId, signature) {
+  if (typeof databasePath !== "string"
+    || databasePath.length === 0
+    || typeof roomId !== "string"
+    || roomId.length === 0
+    || !exactKeys(signature, ["body", "memberId"])
+    || [signature.body, signature.memberId].some((value) => typeof value !== "string" || value.length === 0)) {
+    throw new Error("INVALID_RETRY_CARDINALITY_INPUT");
   }
-  const matches = (message) => message?.body === signature.body
-    && message?.memberId === signature.memberId
-    && message?.authorName === signature.authorName;
-  const backendSignatureMatchesBeforeRetry = beforeMessages.filter(matches).length;
-  const backendSignatureMatches = afterMessages.filter(matches).length;
-  const messagesBeforeRetry = beforeMessages.length;
-  const messagesAfterRetry = afterMessages.length;
-  const expectedMessagesAfterRetry = messagesBeforeRetry;
+  const connection = new DatabaseSync(path.resolve(databasePath), { readOnly: true });
+  try {
+    connection.exec("PRAGMA busy_timeout=1000");
+    const row = connection.prepare(`SELECT COUNT(*) total_messages,
+      COALESCE(SUM(CASE WHEN body=? AND member_id=? THEN 1 ELSE 0 END),0) signature_matches
+      FROM messages WHERE room_id=?`).get(signature.body, signature.memberId, roomId);
+    const totalMessages = Number(row?.total_messages);
+    const signatureMatches = Number(row?.signature_matches);
+    if (![totalMessages, signatureMatches].every((value) => Number.isSafeInteger(value) && value >= 0)) {
+      throw new Error("INVALID_RETRY_CARDINALITY_RESULT");
+    }
+    return { totalMessages, signatureMatches };
+  } finally {
+    connection.close();
+  }
+}
+
+export function evaluateBackendRetryProbe(before, after) {
+  if (!exactKeys(before, ["totalMessages", "signatureMatches"])
+    || !exactKeys(after, ["totalMessages", "signatureMatches"])
+    || [before.totalMessages, before.signatureMatches, after.totalMessages, after.signatureMatches]
+      .some((value) => !Number.isSafeInteger(value) || value < 0)) throw new Error("INVALID_RETRY_PROBE");
+  const backendSignatureMatchesBeforeRetry = before.signatureMatches;
+  const backendSignatureMatches = after.signatureMatches;
+  const totalMessagesBeforeRetry = before.totalMessages;
+  const totalMessagesAfterRetry = after.totalMessages;
+  const expectedTotalMessagesAfterRetry = CLASSROOM_PROFILE.messages;
   const duplicateEffectCount = Math.max(0, backendSignatureMatches - 1);
   const passed = backendSignatureMatchesBeforeRetry === 1
     && backendSignatureMatches === 1
-    && messagesAfterRetry === expectedMessagesAfterRetry;
+    && totalMessagesBeforeRetry === CLASSROOM_PROFILE.messages
+    && totalMessagesAfterRetry === totalMessagesBeforeRetry
+    && totalMessagesAfterRetry === expectedTotalMessagesAfterRetry;
   return {
     numerator: passed ? 1 : 0,
     denominator: CLASSROOM_PROFILE.idempotencyRetries,
     backendSignatureMatchesBeforeRetry,
     backendSignatureMatches,
-    messagesBeforeRetry,
-    messagesAfterRetry,
-    expectedMessagesAfterRetry,
+    totalMessagesBeforeRetry,
+    totalMessagesAfterRetry,
+    expectedTotalMessagesAfterRetry,
     duplicateEffectCount,
   };
 }
@@ -1019,8 +1045,9 @@ function evaluateAttempt(state) {
     && idempotencyRetries.sameEffect
     && idempotencyRetries.backendSignatureMatchesBeforeRetry === 1
     && idempotencyRetries.backendSignatureMatches === 1
-    && idempotencyRetries.messagesBeforeRetry === idempotencyRetries.messagesAfterRetry
-    && idempotencyRetries.messagesAfterRetry === idempotencyRetries.expectedMessagesAfterRetry
+    && idempotencyRetries.totalMessagesBeforeRetry === CLASSROOM_PROFILE.messages
+    && idempotencyRetries.totalMessagesAfterRetry === idempotencyRetries.totalMessagesBeforeRetry
+    && idempotencyRetries.totalMessagesAfterRetry === idempotencyRetries.expectedTotalMessagesAfterRetry
     && idempotencyRetries.duplicateEffectCount === 0;
   state.receiptUniqueness = {
     accepted: state.receiptIds.length,
@@ -1182,10 +1209,11 @@ async function runAttempt(attempt, target, tag, ownedChildren) {
     });
     const roomValue = requireValue(roomResult, "ROOM_CREATE");
     const roomCode = roomValue.room?.code;
+    const roomId = roomValue.room?.id;
     people[0].secret = roomValue.token;
     people[0].memberId = roomValue.member?.id;
     acceptReceipt(state, roomValue, `room:${roomValue.room?.id || ""}`);
-    if (!roomCode || !people[0].secret || !people[0].memberId) throw new Error("DEPENDENCY_ROOM_CREATE");
+    if (!roomCode || !roomId || !people[0].secret || !people[0].memberId) throw new Error("DEPENDENCY_ROOM_CREATE");
 
     for (let index = 1; index < people.length; index += 1) {
       const joinResult = await requestJson(state, {
@@ -1302,19 +1330,12 @@ async function runAttempt(attempt, target, tag, ownedChildren) {
     };
     await eachConcurrent(CLASSROOM_PROFILE.messages - 1, 8, writeMessage);
     const retryIndex = CLASSROOM_PROFILE.messages - 1;
-    await new Promise((resolve) => setTimeout(resolve, 2));
     await writeMessage(retryIndex);
     const originalMessage = messages[retryIndex];
     const retryMember = people[retryIndex % people.length];
     const retryBody = `Classroom message ${retryIndex + 1} A\ud83d\ude80e\u0301\ud55c`;
-    const beforeRetrySnapshot = await requestJson(state, {
-      operation: "snapshot_before_retry",
-      workload: "snapshots",
-      latencyClass: "snapshot",
-      url: `${target.origin}/api/rooms/${roomCode}`,
-      headers: authHeaders(people[0].secret),
-      expected: [200],
-    });
+    const retrySignature = { body: originalMessage?.body, memberId: originalMessage?.memberId };
+    const beforeRetryCardinality = readBackendMessageCardinality(target.databasePath, roomId, retrySignature);
     const retryResult = await requestJson(state, {
       operation: "message_retry",
       workload: "idempotencyRetries",
@@ -1327,6 +1348,8 @@ async function runAttempt(attempt, target, tag, ownedChildren) {
       payloadText: retryBody,
     });
     const replayedMessage = retryResult.value?.message;
+    const afterRetryCardinality = readBackendMessageCardinality(target.databasePath, roomId, retrySignature);
+    const backendProbe = evaluateBackendRetryProbe(beforeRetryCardinality, afterRetryCardinality);
     state.receiptUniqueness.idempotencyRetries = {
       numerator: 0,
       denominator: CLASSROOM_PROFILE.idempotencyRetries,
@@ -1335,18 +1358,20 @@ async function runAttempt(attempt, target, tag, ownedChildren) {
       sameEffect: typeof originalMessage?.id === "string" && originalMessage.id === replayedMessage?.id,
       backendSignatureMatchesBeforeRetry: 0,
       backendSignatureMatches: 0,
-      messagesBeforeRetry: 0,
-      messagesAfterRetry: 0,
-      expectedMessagesAfterRetry: 0,
+      totalMessagesBeforeRetry: 0,
+      totalMessagesAfterRetry: 0,
+      expectedTotalMessagesAfterRetry: CLASSROOM_PROFILE.messages,
       duplicateEffectCount: 0,
+      ...backendProbe,
     };
     if (!state.receiptUniqueness.idempotencyRetries.replayed
       || !state.receiptUniqueness.idempotencyRetries.sameReceipt
       || !state.receiptUniqueness.idempotencyRetries.sameEffect) {
       recordFailure(state, "idempotency_retry", "replay_mismatch");
     }
+    if (backendProbe.numerator !== backendProbe.denominator) recordFailure(state, "idempotency_retry", "backend_cardinality_mismatch");
 
-    await eachConcurrent(CLASSROOM_PROFILE.snapshots - 1, 10, async (index) => {
+    await eachConcurrent(CLASSROOM_PROFILE.snapshots, 10, async (index) => {
       await requestJson(state, {
         operation: "snapshot",
         workload: "snapshots",
@@ -1434,16 +1459,6 @@ async function runAttempt(attempt, target, tag, ownedChildren) {
       headers: authHeaders(people[0].secret),
       expected: [200],
     });
-    const backendProbe = evaluateBackendRetryProbe(
-      beforeRetrySnapshot.value?.room?.messages,
-      finalSnapshot.value?.room?.messages,
-      { body: originalMessage?.body, memberId: originalMessage?.memberId, authorName: originalMessage?.authorName },
-    );
-    state.receiptUniqueness.idempotencyRetries = {
-      ...state.receiptUniqueness.idempotencyRetries,
-      ...backendProbe,
-    };
-    if (backendProbe.numerator !== backendProbe.denominator) recordFailure(state, "idempotency_retry", "backend_cardinality_mismatch");
     const latestSequence = Number(finalSnapshot.value?.room?.latestSequence || 0);
     await waitForReaders(readers, latestSequence);
     inspectContinuity(state, readers, latestSequence);

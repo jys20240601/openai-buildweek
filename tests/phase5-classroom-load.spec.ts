@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -87,9 +88,9 @@ function passingAttempt(attempt: number) {
         sameEffect: true,
         backendSignatureMatchesBeforeRetry: 1,
         backendSignatureMatches: 1,
-        messagesBeforeRetry: 100,
-        messagesAfterRetry: 100,
-        expectedMessagesAfterRetry: 100,
+        totalMessagesBeforeRetry: 120,
+        totalMessagesAfterRetry: 120,
+        expectedTotalMessagesAfterRetry: 120,
         duplicateEffectCount: 0,
       },
     },
@@ -197,7 +198,8 @@ function moduleAction(action: string, input?: unknown): ActionResult {
           try { unowned.kill(); } catch {}
         }
       },
-      retryProbe: () => module.evaluateBackendRetryProbe(input.before, input.after, input.signature),
+      readRetryCardinality: () => module.readBackendMessageCardinality(input.databasePath, input.roomId, input.signature),
+      retryProbe: () => module.evaluateBackendRetryProbe(input.before, input.after),
       aggregate: () => module.aggregateClassroomAttempts(input),
       claimMutations: () => input.mutations.map(({ name, path, action, value }) => {
         const candidate = structuredClone(input.base);
@@ -489,39 +491,60 @@ test("receipt evidence records distinct response effect keys and deterministic b
         sameEffect: true,
         backendSignatureMatchesBeforeRetry: 1,
         backendSignatureMatches: 1,
-        messagesBeforeRetry: 100,
-        messagesAfterRetry: 100,
-        expectedMessagesAfterRetry: 100,
+        totalMessagesBeforeRetry: 120,
+        totalMessagesAfterRetry: 120,
+        expectedTotalMessagesAfterRetry: 120,
         duplicateEffectCount: 0,
       },
     });
   }
-  expect(rendered.text.match(/distinct response effect keys 208\/208; duplicate response effect keys 0; identical-command retries 1\/1; replayed yes; same receipt yes; same returned effect yes; backend signature matches before retry 1; backend signature matches after retry 1; messages before retry 100; messages after retry 100; expected messages after retry 100; backend retry duplicate effects 0/g)).toHaveLength(2);
+  expect(rendered.text.match(/distinct response effect keys 208\/208; duplicate response effect keys 0; identical-command retries 1\/1; replayed yes; same receipt yes; same returned effect yes; backend signature matches before retry 1; backend signature matches after retry 1; total backend messages before retry 120; total backend messages after retry 120; expected total backend messages after retry 120; backend retry duplicate effects 0/g)).toHaveLength(2);
   expect(rendered.safe).toBe(true);
 });
 
-test("backend retry proof rejects a second row with a different generated ID but the same observable signature", () => {
-  const signature = { body: "unique retry probe", memberId: "member-12345678", authorName: "Retry Author" };
-  const original = { id: "message-original", ...signature };
-  const duplicate = { id: "message-duplicate", ...signature };
-  expect(valueOf<Record<string, unknown>>(moduleAction("retryProbe", { before: [original], after: [original], signature }))).toEqual({
+test("backend retry proof reads uncapped isolated SQLite cardinality and rejects a different-ID duplicate beyond 100 rows", ({}, testInfo) => {
+  const databasePath = testInfo.outputPath("retry-cardinality.sqlite");
+  const roomId = "room-target";
+  const signature = { body: "unique retry probe", memberId: "member-12345678" };
+  const database = new DatabaseSync(databasePath);
+  database.exec("CREATE TABLE messages(id TEXT PRIMARY KEY, room_id TEXT NOT NULL, member_id TEXT NOT NULL, body TEXT NOT NULL)");
+  const insert = database.prepare("INSERT INTO messages(id,room_id,member_id,body) VALUES(?,?,?,?)");
+  for (let index = 0; index < 120; index += 1) {
+    const isProbe = index === 119;
+    insert.run(`message-${index}`, roomId, isProbe ? signature.memberId : `member-${index % 12}`, isProbe ? signature.body : `body-${index}`);
+  }
+  insert.run("other-room-duplicate", "room-other", signature.memberId, signature.body);
+  database.close();
+
+  const before = valueOf<Record<string, unknown>>(moduleAction("readRetryCardinality", { databasePath, roomId, signature }));
+  expect(before).toEqual({ totalMessages: 120, signatureMatches: 1 });
+  expect(JSON.stringify(before)).not.toContain(databasePath);
+  expect(JSON.stringify(before)).not.toContain(signature.body);
+  expect(valueOf<Record<string, unknown>>(moduleAction("retryProbe", { before, after: before }))).toEqual({
     numerator: 1,
     denominator: 1,
     backendSignatureMatchesBeforeRetry: 1,
     backendSignatureMatches: 1,
-    messagesBeforeRetry: 1,
-    messagesAfterRetry: 1,
-    expectedMessagesAfterRetry: 1,
+    totalMessagesBeforeRetry: 120,
+    totalMessagesAfterRetry: 120,
+    expectedTotalMessagesAfterRetry: 120,
     duplicateEffectCount: 0,
   });
-  expect(valueOf<Record<string, unknown>>(moduleAction("retryProbe", { before: [original], after: [original, duplicate], signature }))).toEqual({
+
+  const writable = new DatabaseSync(databasePath);
+  writable.prepare("INSERT INTO messages(id,room_id,member_id,body) VALUES(?,?,?,?)")
+    .run("message-duplicate-with-new-id", roomId, signature.memberId, signature.body);
+  writable.close();
+  const after = valueOf<Record<string, unknown>>(moduleAction("readRetryCardinality", { databasePath, roomId, signature }));
+  expect(after).toEqual({ totalMessages: 121, signatureMatches: 2 });
+  expect(valueOf<Record<string, unknown>>(moduleAction("retryProbe", { before, after }))).toEqual({
     numerator: 0,
     denominator: 1,
     backendSignatureMatchesBeforeRetry: 1,
     backendSignatureMatches: 2,
-    messagesBeforeRetry: 1,
-    messagesAfterRetry: 2,
-    expectedMessagesAfterRetry: 1,
+    totalMessagesBeforeRetry: 120,
+    totalMessagesAfterRetry: 121,
+    expectedTotalMessagesAfterRetry: 120,
     duplicateEffectCount: 1,
   });
 });
@@ -560,7 +583,9 @@ test("claimability rejects every missing extra or altered classroom profile work
     { name: "idempotency retry effect changed", path: ["receiptUniqueness", "idempotencyRetries", "sameEffect"], action: "set", value: false },
     { name: "idempotency retry preflight signature missing", path: ["receiptUniqueness", "idempotencyRetries", "backendSignatureMatchesBeforeRetry"], action: "set", value: 0 },
     { name: "idempotency retry duplicate backend signature", path: ["receiptUniqueness", "idempotencyRetries", "backendSignatureMatches"], action: "set", value: 2 },
-    { name: "idempotency retry backend cardinality changed", path: ["receiptUniqueness", "idempotencyRetries", "messagesAfterRetry"], action: "set", value: 101 },
+    { name: "idempotency retry preflight backend total truncated", path: ["receiptUniqueness", "idempotencyRetries", "totalMessagesBeforeRetry"], action: "set", value: 100 },
+    { name: "idempotency retry backend cardinality changed", path: ["receiptUniqueness", "idempotencyRetries", "totalMessagesAfterRetry"], action: "set", value: 121 },
+    { name: "idempotency retry expected backend total changed", path: ["receiptUniqueness", "idempotencyRetries", "expectedTotalMessagesAfterRetry"], action: "set", value: 100 },
     { name: "idempotency retry duplicate effect count", path: ["receiptUniqueness", "idempotencyRetries", "duplicateEffectCount"], action: "set", value: 1 },
     { name: "artifact SHA checks omitted", path: ["artifactChecksums", "checks"], action: "delete" },
     { name: "artifact SHA check missing", path: ["artifactChecksums", "checks"], action: "set", value: base.artifactChecksums.checks.slice(0, -1) },
@@ -771,9 +796,9 @@ test("classroom-v1 real isolated HTTP SSE protocol continuity checksum and recei
       sameEffect: true,
       backendSignatureMatchesBeforeRetry: 1,
       backendSignatureMatches: 1,
-      messagesBeforeRetry: 100,
-      messagesAfterRetry: 100,
-      expectedMessagesAfterRetry: 100,
+      totalMessagesBeforeRetry: 120,
+      totalMessagesAfterRetry: 120,
+      expectedTotalMessagesAfterRetry: 120,
       duplicateEffectCount: 0,
     });
     expect(attempt.artifactChecksums.checks).toHaveLength(12);
