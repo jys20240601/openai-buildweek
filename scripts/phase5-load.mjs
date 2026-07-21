@@ -274,6 +274,10 @@ function safeLabel(value, fallback) {
   return typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value) ? value : fallback;
 }
 
+function safeSha256(value) {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : null;
+}
+
 function safeCounts(value) {
   return {
     planned: safeCount(value?.planned),
@@ -338,9 +342,17 @@ function safeAttempt(attempt, expectedAttempt) {
     && Number.isSafeInteger(attempt.receiptUniqueness.accepted)
     && Number.isSafeInteger(attempt.receiptUniqueness.unique)
     && Array.isArray(attempt.receiptUniqueness.duplicates);
-  const artifactShapeValid = exactKeys(attempt?.artifactChecksums, ["expected", "matched", "mismatches"])
+  const artifactShapeValid = exactKeys(attempt?.artifactChecksums, ["expected", "matched", "checks", "mismatches"])
     && Number.isSafeInteger(attempt.artifactChecksums.expected)
     && Number.isSafeInteger(attempt.artifactChecksums.matched)
+    && Array.isArray(attempt.artifactChecksums.checks)
+    && attempt.artifactChecksums.checks.length === CLASSROOM_PROFILE.artifacts
+    && attempt.artifactChecksums.checks.every((check, index) => exactKeys(check, ["artifact", "expectedSha256", "metadataSha256", "downloadedSha256", "matched"])
+      && check.artifact === index + 1
+      && safeSha256(check.expectedSha256) !== null
+      && (check.metadataSha256 === null || safeSha256(check.metadataSha256) !== null)
+      && (check.downloadedSha256 === null || safeSha256(check.downloadedSha256) !== null)
+      && typeof check.matched === "boolean")
     && Array.isArray(attempt.artifactChecksums.mismatches);
   const failuresShapeValid = Array.isArray(attempt?.failures)
     && attempt.failures.every((failure) => exactKeys(failure, ["operation", "category", "status"])
@@ -383,6 +395,13 @@ function safeAttempt(attempt, expectedAttempt) {
     artifactChecksums: {
       expected: safeCount(attempt.artifactChecksums?.expected),
       matched: safeCount(attempt.artifactChecksums?.matched),
+      checks: artifactShapeValid ? attempt.artifactChecksums.checks.map((check) => ({
+        artifact: check.artifact,
+        expectedSha256: safeSha256(check.expectedSha256),
+        metadataSha256: safeSha256(check.metadataSha256),
+        downloadedSha256: safeSha256(check.downloadedSha256),
+        matched: check.matched,
+      })) : [],
       mismatchCount: Array.isArray(attempt.artifactChecksums?.mismatches) ? attempt.artifactChecksums.mismatches.length : 0,
     },
     failures: rawFailures.map((failure) => ({
@@ -407,6 +426,14 @@ function safeAttempt(attempt, expectedAttempt) {
     && attempt.receiptUniqueness.accepted === EXPECTED_RECEIPTS_PER_ATTEMPT
     && attempt.receiptUniqueness.unique === EXPECTED_RECEIPTS_PER_ATTEMPT
     && attempt.receiptUniqueness.duplicates.length === 0;
+  const artifactPass = artifactShapeValid
+    && attempt.artifactChecksums.expected === CLASSROOM_PROFILE.artifacts
+    && attempt.artifactChecksums.matched === CLASSROOM_PROFILE.artifacts
+    && attempt.artifactChecksums.mismatches.length === 0
+    && new Set(attempt.artifactChecksums.checks.map((check) => check.expectedSha256)).size === CLASSROOM_PROFILE.artifacts
+    && attempt.artifactChecksums.checks.every((check) => check.matched
+      && check.expectedSha256 === check.metadataSha256
+      && check.expectedSha256 === check.downloadedSha256);
   const noUnaccountedFailures = failuresShapeValid
     && attempt.failures.length >= normalized.totals.failed
     && attempt.unexpected5xx === 0
@@ -437,6 +464,7 @@ function safeAttempt(attempt, expectedAttempt) {
     [workloadPass, "incomplete_workload"],
     [sizesPass, "incomplete_size_evidence"],
     [receiptPass, "incomplete_receipts"],
+    [artifactPass, "incomplete_artifact_checksums"],
     [noUnaccountedFailures, "unaccounted_failures"],
   ];
   for (const [valid, category] of gates) {
@@ -457,9 +485,7 @@ function safeAttempt(attempt, expectedAttempt) {
     && normalized.eventContinuity.gapCount === 0
     && normalized.receiptUniqueness.accepted === normalized.receiptUniqueness.unique
     && normalized.receiptUniqueness.duplicateCount === 0
-    && normalized.artifactChecksums.expected === CLASSROOM_PROFILE.artifacts
-    && normalized.artifactChecksums.matched === normalized.artifactChecksums.expected
-    && normalized.artifactChecksums.mismatchCount === 0
+    && artifactPass
     && normalized.failures.length === 0
     && latencyWithinThresholds;
   normalized.status = factsPass ? "passed" : "failed";
@@ -496,7 +522,10 @@ export function aggregateClassroomAttempts(attempts) {
     integrity: {
       eventContinuity: normalized.every((attempt) => attempt.eventContinuity.contiguous),
       receiptUniqueness: normalized.every((attempt) => attempt.receiptUniqueness.accepted === attempt.receiptUniqueness.unique && attempt.receiptUniqueness.duplicateCount === 0),
-      artifactChecksums: normalized.every((attempt) => attempt.artifactChecksums.expected === attempt.artifactChecksums.matched && attempt.artifactChecksums.mismatchCount === 0),
+      artifactChecksums: normalized.every((attempt) => attempt.artifactChecksums.expected === attempt.artifactChecksums.matched
+        && attempt.artifactChecksums.mismatchCount === 0
+        && attempt.artifactChecksums.checks.length === CLASSROOM_PROFILE.artifacts
+        && attempt.artifactChecksums.checks.every((check) => check.matched)),
     },
     failures,
     attempts: normalized,
@@ -567,6 +596,12 @@ export function classroomReportMarkdown(report) {
     `- Receipt uniqueness: ${report.integrity.receiptUniqueness ? "pass" : "fail"}`,
     `- Artifact checksums: ${report.integrity.artifactChecksums ? "pass" : "fail"}`,
     "",
+    "## Artifact SHA-256 evidence",
+    "",
+    "| Attempt | Artifact | Expected SHA-256 | Metadata SHA-256 | Downloaded SHA-256 | Match |",
+    "| ---: | ---: | --- | --- | --- | --- |",
+    ...report.attempts.flatMap((attempt) => attempt.artifactChecksums.checks.map((check) => `| ${attempt.attempt} | ${check.artifact} | ${check.expectedSha256} | ${check.metadataSha256 ?? "missing"} | ${check.downloadedSha256 ?? "missing"} | ${check.matched ? "yes" : "no"} |`)),
+    "",
     "## Attempts",
     "",
     ...report.attempts.map((attempt) => `- Attempt ${attempt.attempt}: ${attempt.status}; ${attempt.totals.passed}/${attempt.totals.attempted} operations passed; event continuity ${attempt.eventContinuity.contiguous ? "pass" : "fail"}; receipt uniqueness ${attempt.receiptUniqueness.duplicateCount === 0 ? "pass" : "fail"}; artifact checksums ${attempt.artifactChecksums.matched}/${attempt.artifactChecksums.expected}.`),
@@ -612,7 +647,7 @@ function createAttemptState(attempt, port) {
     timeouts: 0,
     eventContinuity: { readers: 0, contiguous: false, gaps: [] },
     receiptUniqueness: { accepted: 0, unique: 0, duplicates: [] },
-    artifactChecksums: { expected: CLASSROOM_PROFILE.artifacts, matched: 0, mismatches: [] },
+    artifactChecksums: { expected: CLASSROOM_PROFILE.artifacts, matched: 0, checks: [], mismatches: [] },
     failures: [],
     receiptIds: [],
   };
@@ -1159,6 +1194,8 @@ async function runAttempt(attempt, target, tag, ownedChildren) {
       const member = people[index];
       const bytes = deterministicArtifact(attempt, index);
       const expectedHash = createHash("sha256").update(bytes).digest("hex");
+      const check = { artifact: index + 1, expectedSha256: expectedHash, metadataSha256: null, downloadedSha256: null, matched: false };
+      state.artifactChecksums.checks[index] = check;
       state.sizes.artifactBytes += rawArtifactBytes(bytes);
       const result = await requestJson(state, {
         operation: "artifact_submit",
@@ -1179,7 +1216,8 @@ async function runAttempt(attempt, target, tag, ownedChildren) {
       });
       if (result.value) acceptReceipt(state, result.value);
       const artifact = result.value?.artifact;
-      if (!artifact?.id || artifact.sha256 !== expectedHash || artifact.byteSize !== bytes.length) {
+      check.metadataSha256 = safeSha256(artifact?.sha256);
+      if (!artifact?.id || check.metadataSha256 !== expectedHash || artifact.byteSize !== bytes.length) {
         state.artifactChecksums.mismatches.push({ category: "artifact_metadata_mismatch" });
         recordFailure(state, "artifact_checksum", "metadata_mismatch");
         operationStart(state, null);
@@ -1194,10 +1232,12 @@ async function runAttempt(attempt, target, tag, ownedChildren) {
         expected: [200],
       });
       const actualHash = createHash("sha256").update(downloaded.bytes).digest("hex");
+      check.downloadedSha256 = actualHash;
       if (!downloaded.passed || downloaded.bytes.length !== bytes.length || actualHash !== expectedHash) {
         state.artifactChecksums.mismatches.push({ category: "artifact_download_mismatch" });
         recordFailure(state, "artifact_checksum", "download_mismatch");
       } else {
+        check.matched = true;
         state.artifactChecksums.matched += 1;
       }
     });
