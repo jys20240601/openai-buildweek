@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 type Json = Record<string, unknown>;
@@ -17,6 +17,15 @@ function recordDigest(record: Json) {
   const digestable = { ...record };
   delete digestable.recordDigest;
   return digest(`${JSON.stringify(digestable)}\n`);
+}
+
+function canonical(value: unknown) {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
+
+function pathDigest(file: string) {
+  const canonicalPath = realpathSync(file);
+  return digest(process.platform === "win32" ? canonicalPath.toLowerCase() : canonicalPath);
 }
 
 export function createPhase6Fixture({
@@ -36,36 +45,16 @@ export function createPhase6Fixture({
   const evidenceRoot = path.join(outputRoot, "evidence");
   mkdirSync(evidenceRoot, { recursive: true });
 
-  const provenancePath = "tests/fixtures/phase6/provenance/wedig-release.json";
+  const provenancePath = "tests/fixtures/phase6/provenance/wedig-release-r4.json";
   const evidenceCommit = execFileSync("git", ["log", "-1", "--format=%H", "--", provenancePath], { cwd: root, encoding: "utf8" }).trim();
   const provenanceBytes = Buffer.from(execFileSync("git", ["show", `${evidenceCommit}:${provenancePath}`], { cwd: root }));
   const provenance = JSON.parse(provenanceBytes.toString("utf8")) as Json;
   const sourceCommit = provenance.sourceCommit as string;
-  const versions = {
-    app: "1.0.0",
-    connector: "1.0.0",
-    node: "22.16.0",
-    codex: "0.144.6",
-    modelPolicy: "codex-room-policy-v1",
-    schema: "14",
-    rubric: "buildweek-evidence-v1",
-  };
-
-  const releaseBytes = Buffer.from(`${JSON.stringify({
-    schemaVersion: 1,
-    releaseId: "release-phase5-001",
-    frozen: true,
-    createdAt: "2026-07-21T23:00:00.000Z",
-    frozenAt: "2026-07-22T00:00:00.000Z",
-    sourceCommit,
-    buildId: "phase5-build-fixture",
-    versions,
-    compatibility: {
-      node: ">=22.16.0 <25.0.0",
-      codex: ">=0.144.0 <1.0.0",
-      connector: ">=1.0.0 <2.0.0",
-    },
-  }, null, 2)}\n`);
+  const versions = provenance.versions as Json;
+  const releaseId = provenance.releaseId as string;
+  const buildId = provenance.buildId as string;
+  const frozenAt = "2026-07-22T00:00:00.000Z";
+  const releaseBytes = Buffer.from(canonical({ ...provenance, frozen: true, frozenAt }));
   const releasePath = path.join(outputRoot, "wedig-release.json");
   writeFileSync(releasePath, releaseBytes);
   const releaseSha256 = digest(releaseBytes);
@@ -74,50 +63,164 @@ export function createPhase6Fixture({
   const freezeRoot = path.join(outputRoot, "phase5-freeze");
   mkdirSync(freezeRoot, { recursive: true });
   const candidateSha256 = digest(provenanceBytes);
-  writeFileSync(path.join(freezeRoot, "candidate.json"), provenanceBytes);
-  writeFileSync(path.join(freezeRoot, "candidate.json.sha256"), `${candidateSha256}\n`);
-  writeFileSync(path.join(freezeRoot, "frozen.json"), releaseBytes);
-  writeFileSync(path.join(freezeRoot, "frozen.json.sha256"), `${releaseSha256}\n`);
+  const stagedCandidatePath = path.join(freezeRoot, "candidate.json");
+  const stagedCandidateDigestPath = path.join(freezeRoot, "candidate.json.sha256");
+  const stagedFrozenPath = path.join(freezeRoot, "frozen.json");
+  const stagedFrozenDigestPath = path.join(freezeRoot, "frozen.json.sha256");
+  writeFileSync(stagedCandidatePath, provenanceBytes);
+  writeFileSync(stagedCandidateDigestPath, `${candidateSha256}\n`);
+  writeFileSync(stagedFrozenPath, releaseBytes);
+  writeFileSync(stagedFrozenDigestPath, `${releaseSha256}\n`);
+
+  const externalUatPath = path.join(outputRoot, "05-EXTERNAL-UAT.md");
+  const stagedUatPath = path.join(freezeRoot, "external-uat.md");
+  const uatBytes = Buffer.from(`# Phase 5 R4 External UAT\n\n\`\`\`json\n${JSON.stringify({
+    schemaVersion: 1,
+    candidate: { manifestSha256: candidateSha256, frozenManifestSha256: releaseSha256 },
+    timing: { endedAt: "2026-07-21T23:58:00.000Z", rebootEndedAt: "2026-07-21T23:59:00.000Z" },
+    result: "passed",
+  }, null, 2)}\n\`\`\`\n`);
+  writeFileSync(externalUatPath, uatBytes);
+  writeFileSync(stagedUatPath, uatBytes);
+
+  const nodeExecutableSha256 = digest(readFileSync(process.execPath));
+  const settingsPath = path.join(outputRoot, "production-settings.json");
+  writeFileSync(settingsPath, canonical({
+    projectRoot: root,
+    outputDir: path.join(root, "02. output"),
+    port: 3108,
+    databasePath: path.join(outputRoot, "fixture.sqlite"),
+    artifactRoot: path.join(outputRoot, "artifacts"),
+    skipOAuthCheck: false,
+    startupTimeoutSeconds: 30,
+    expectedBuildId: buildId,
+    expectedSchemaVersion: Number(versions.schema),
+    localOrigin: "http://127.0.0.1:3108",
+    publicOrigin: "https://wedig.dev",
+    nodeExecutableSha256,
+    server: { executable: process.execPath, arguments: ["next", "start", "--hostname", "0.0.0.0", "--port", "3108"] },
+    tunnel: { executable: "cloudflared.exe", configPath: "config.yml", name: "wedig-prod", arguments: ["tunnel", "run", "wedig-prod"], metricsUrl: "http://127.0.0.1:20242/metrics" },
+  }));
+  const settingsSha256 = digest(readFileSync(settingsPath));
+  const taskIdentitySha256 = digest("phase5-r4-task-identity");
+  const taskProofBeforePath = path.join(outputRoot, "task-proof-before.json");
+  const taskProofAfterPath = path.join(outputRoot, "task-proof-after.json");
+  const taskProof = (observedAt: string, bootSessionId: string, lastBootAt: string) => ({
+    schemaVersion: 1, observedAt, releaseId, buildId, settingsSha256, taskIdentitySha256,
+    serverNodeVersion: "v22.23.1", nodeExecutableSha256,
+    taskXmlSha256: digest("phase5-r4-task-xml"), actionSha256: digest("phase5-r4-task-action"),
+    bootSessionId, lastBootAt, lastRunAt: observedAt, lastTaskResult: 0, status: "exact",
+  });
+  writeFileSync(taskProofBeforePath, canonical(taskProof("2026-07-21T23:57:00.000Z", digest("boot-before"), "2026-07-21T20:00:00.000Z")));
+  writeFileSync(taskProofAfterPath, canonical(taskProof("2026-07-21T23:59:30.000Z", digest("boot-after"), "2026-07-21T23:58:30.000Z")));
+
+  const checks = ["application", "database", "artifactStorage", "connectorCompatibility", "publicOrigin"];
+  const candidateReadinessPath = path.join(outputRoot, "wedig-readiness.candidate");
+  writeFileSync(candidateReadinessPath, canonical({
+    schemaVersion: 1, releaseId, observedAt: "2026-07-21T23:59:35.000Z", mode: "candidate", ready: true,
+    rows: checks.map((key) => ({ key, state: "ready" })),
+  }));
+  const tracePath = path.join(outputRoot, "phase5-trace.json");
+  const footagePath = path.join(outputRoot, "phase5-footage.mp4");
+  writeFileSync(tracePath, canonical({ schemaVersion: 1, releaseId, result: "passed" }));
+  writeFileSync(footagePath, Buffer.from("sanitized phase5 fixture footage bytes\n"));
+  const frozenReadinessPath = path.join(outputRoot, "wedig-readiness.json");
+  const collectedAt = "2026-07-22T00:00:10.000Z";
+  writeFileSync(frozenReadinessPath, canonical({
+    schemaVersion: 1, releaseId, observedAt: collectedAt,
+    checks: Object.fromEntries(checks.map((key) => [key, { state: "ready" }])),
+  }));
+
+  const ciReceipt = {
+    schemaVersion: 1,
+    artifactName: "phase5-node22-evidence",
+    workflowPath: ".github/workflows/ci.yml",
+    eventName: "push",
+    branch: `phase5-candidate/${sourceCommit.slice(0, 12)}`,
+    headSha: sourceCommit,
+    runId: 6001,
+    runAttempt: 1,
+    conclusion: "success",
+    runner: { os: "Windows", architecture: "X64" },
+    nodeVersion: "v22.23.1",
+    nodeExecutableSha256,
+    steps: { npmCi: "passed", dependencyTree: "passed", chromiumInstall: "passed", testRelease: "passed", schedulerRoundTrip: "passed" },
+    completedAt: "2026-07-21T23:55:00.000Z",
+  };
+  const ciEvidence = {
+    ...ciReceipt,
+    repository: "fixture/wedig",
+    artifactId: 6002,
+    artifactExpiresAt: "2026-08-21T23:55:00.000Z",
+    ciReceiptSha256: digest(canonical(ciReceipt)),
+  };
+  const ciEvidencePath = path.join(outputRoot, "05-CI-EVIDENCE.json");
+  writeFileSync(ciEvidencePath, canonical(ciEvidence));
+  const ciSelectorSha256 = digest(canonical({
+    repository: ciEvidence.repository,
+    runId: ciEvidence.runId,
+    runAttempt: ciEvidence.runAttempt,
+    artifactId: ciEvidence.artifactId,
+    headSha: ciEvidence.headSha,
+    artifactExpiresAt: ciEvidence.artifactExpiresAt,
+    nodeExecutableSha256: ciEvidence.nodeExecutableSha256,
+  }));
+  const footage = [{ alias: "main-demo", pathSha256: pathDigest(footagePath), sha256: digest(readFileSync(footagePath)) }];
+  const proofFields = {
+    settingsPathSha256: pathDigest(settingsPath),
+    settingsSha256,
+    nodeExecutableSha256,
+    ciEvidenceSha256: digest(canonical(ciEvidence)),
+    ciReceiptSha256: ciEvidence.ciReceiptSha256,
+    ciSelectorSha256,
+    taskProofBeforePathSha256: pathDigest(taskProofBeforePath),
+    taskProofBeforeSha256: digest(readFileSync(taskProofBeforePath)),
+    taskProofAfterPathSha256: pathDigest(taskProofAfterPath),
+    taskProofAfterSha256: digest(readFileSync(taskProofAfterPath)),
+    candidateReadinessPathSha256: pathDigest(candidateReadinessPath),
+    candidateReadinessSha256: digest(readFileSync(candidateReadinessPath)),
+    tracePathSha256: pathDigest(tracePath),
+    traceSha256: digest(readFileSync(tracePath)),
+    footage,
+  };
   const freezeTransactionPath = path.join(freezeRoot, "transaction.json");
-  writeFileSync(freezeTransactionPath, `${JSON.stringify({
+  writeFileSync(freezeTransactionPath, canonical({
     schemaVersion: 1,
     status: "published",
     sourceCommit,
     evidenceCommit,
-    releaseId: "release-phase5-001",
+    releaseId,
     candidateManifestSha256: candidateSha256,
     frozenManifestSha256: releaseSha256,
-    beforeUatSha256: "a".repeat(64),
-    afterUatSha256: "b".repeat(64),
-    frozenAt: "2026-07-22T00:00:00.000Z",
-  }, null, 2)}\n`);
+    beforeUatSha256: digest("phase5-r4-before-uat"),
+    afterUatSha256: digest(uatBytes),
+    frozenAt,
+    ...proofFields,
+    proofBindingSha256: digest(canonical(proofFields)),
+    frozenReadiness: {
+      pathSha256: pathDigest(frozenReadinessPath),
+      sha256: digest(readFileSync(frozenReadinessPath)),
+      settingsSha256,
+      nodeExecutableSha256,
+      collectedAt,
+    },
+  }));
 
   const draftBytes = readFileSync(scenariosPath);
   const rubricBytes = readFileSync(rubricPath);
   const draft = JSON.parse(draftBytes.toString("utf8")) as Json;
-  const binding = {
-    state: "issued",
-    issuedAt: "2026-07-22T00:00:30.000Z",
-    releaseId: "release-phase5-001",
-    sourceCommit,
-    evidenceCommit,
-    manifestSha256: releaseSha256,
-    frozenAt: "2026-07-22T00:00:00.000Z",
-    versions,
-  };
-  const issued = structuredClone(draft);
-  issued.schemaVersion = "wedig.phase6.scenarios-issued.v1";
-  issued.status = "issued";
-  issued.draftSha256 = digest(draftBytes);
-  issued.binding = binding;
-  issued.attemptRegistry = (draft.scenarios as Json[]).map((scenario) => ({
-    scenarioId: scenario.id,
-    expectedAttemptIds: [scenario.id === "TYP-SW-WEDIG" ? "attempt-001" : `attempt-${scenario.id}-001`],
-  }));
-  const issuedPath = path.join(outputRoot, "fixture-issued.json");
-  const issuedBytes = Buffer.from(`${JSON.stringify(issued, null, 2)}\n`);
-  writeFileSync(issuedPath, issuedBytes);
+  const issuedFixtureRoot = path.join(root, "tests", "fixtures", "phase6", "issued");
+  const issuedCurrentPath = path.join(issuedFixtureRoot, "current.json");
+  const issuedPointer = JSON.parse(readFileSync(issuedCurrentPath, "utf8")) as Json;
+  const issuedPath = path.join(issuedFixtureRoot, issuedPointer.archive as string);
+  const issuedBytes = readFileSync(issuedPath);
+  const issued = JSON.parse(issuedBytes.toString("utf8")) as Json;
   const issuedSha256 = digest(issuedBytes);
+  if (issuedSha256 !== issuedPointer.sha256 || (issued.binding as Json).manifestSha256 !== releaseSha256) {
+    throw new Error("invalid committed Phase 6 issued fixture");
+  }
+  const issuedCommit = execFileSync("git", ["log", "-1", "--format=%H", "--", relative(root, issuedPath)], { cwd: root, encoding: "utf8" }).trim();
+  const binding = issued.binding as Json;
 
   function fileEvidence(ref: string, kind: string, revision: number | null, file: string) {
     const bytes = readFileSync(file);
@@ -141,7 +244,8 @@ export function createPhase6Fixture({
     const value = JSON.parse(
       readFileSync(templatePath, "utf8")
         .replaceAll("__SCENARIO_SHA256__", digest(draftBytes))
-        .replaceAll("__RUBRIC_SHA256__", digest(rubricBytes)),
+        .replaceAll("__RUBRIC_SHA256__", digest(rubricBytes))
+        .replaceAll("release:release-phase5-001", `release:${releaseId}`),
     ) as Json;
     value.issuedContractSha256 = issuedSha256;
     value.claimStatus = "approved";
@@ -192,7 +296,7 @@ export function createPhase6Fixture({
       fileEvidence("scenario:TYP-SW-WEDIG", "scenario", 1, scenariosPath),
       fileEvidence("rubric:buildweek-evidence-v1", "rubric", 1, rubricPath),
       fileEvidence(`issued:${issuedSha256}`, "issued-contract", 1, issuedPath),
-      fileEvidence("release:release-phase5-001", "release", 1, releasePath),
+      fileEvidence(`release:${releaseId}`, "release", 1, releasePath),
       bytesEvidence("event:terminal-001", "event", 42, "terminal-event.json", `${JSON.stringify({
         eventType: "artifact.publication_decided", sequence: 42, artifactAlias: "artifact-001", revision: 1,
         sha256: artifact.sha256, publicationRef: "publication:publication-001", ledgerSha256: attempts.ledgerSha256,
@@ -268,6 +372,36 @@ export function createPhase6Fixture({
     evidence.source = { type: "local", path: relative(root, file) };
   }
 
+  function releaseArgs(overrides: {
+    releasePath?: string;
+    releaseDigestPath?: string;
+    freezeTransactionPath?: string;
+    issuedCommit?: string;
+    stagedFrozenPath?: string;
+  } = {}) {
+    return [
+      "--release-manifest", overrides.releasePath ?? releasePath,
+      "--release-digest", overrides.releaseDigestPath ?? releaseDigestPath,
+      "--freeze-transaction", overrides.freezeTransactionPath ?? freezeTransactionPath,
+      "--external-uat", externalUatPath,
+      "--staged-uat", stagedUatPath,
+      "--staged-candidate", stagedCandidatePath,
+      "--staged-candidate-digest", stagedCandidateDigestPath,
+      "--staged-frozen", overrides.stagedFrozenPath ?? stagedFrozenPath,
+      "--staged-frozen-digest", stagedFrozenDigestPath,
+      "--settings", settingsPath,
+      "--ci-evidence", ciEvidencePath,
+      "--task-proof-before", taskProofBeforePath,
+      "--task-proof-after", taskProofAfterPath,
+      "--candidate-readiness", candidateReadinessPath,
+      "--trace", tracePath,
+      "--footage", `main-demo=${footagePath}`,
+      "--frozen-readiness", frozenReadinessPath,
+      "--candidate-git-path", provenancePath,
+      "--issued-commit", overrides.issuedCommit ?? issuedCommit,
+    ];
+  }
+
   return {
     dossier,
     syncAttemptLedger,
@@ -282,5 +416,23 @@ export function createPhase6Fixture({
     releaseSha256,
     sourceCommit,
     evidenceCommit,
+    candidateGitPath: provenancePath,
+    issuedCommit,
+    issuedCurrentPath,
+    externalUatPath,
+    stagedUatPath,
+    stagedCandidatePath,
+    stagedCandidateDigestPath,
+    stagedFrozenPath,
+    stagedFrozenDigestPath,
+    settingsPath,
+    ciEvidencePath,
+    taskProofBeforePath,
+    taskProofAfterPath,
+    candidateReadinessPath,
+    tracePath,
+    footagePath,
+    frozenReadinessPath,
+    releaseArgs,
   };
 }

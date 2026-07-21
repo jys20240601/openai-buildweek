@@ -24,6 +24,10 @@ function digest(bytes: Buffer | string) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+function canonical(value: unknown) {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
+
 function relative(file: string) {
   return path.relative(root, file).replaceAll(path.sep, "/");
 }
@@ -60,6 +64,7 @@ function releaseArgs() {
     "--trace", fixture.tracePath,
     "--footage", `main-demo=${fixture.footagePath}`,
     "--frozen-readiness", fixture.frozenReadinessPath,
+    "--candidate-git-path", fixture.candidateGitPath,
   ];
 }
 
@@ -113,7 +118,12 @@ test("uses the exact Phase 5 R4 transaction schema and all staged proof bytes", 
 test("issued contract is anchored to an ancestor commit and immutable digest archive", () => {
   expect(fixture.issuedCommit).toMatch(/^[a-f0-9]{40}$/);
   expect(path.basename(fixture.issuedPath)).toBe(`${digest(readFileSync(fixture.issuedPath))}.json`);
-  expect(readFileSync(fixture.issuedCurrentPath)).toEqual(readFileSync(fixture.issuedPath));
+  const pointer = JSON.parse(readFileSync(fixture.issuedCurrentPath, "utf8")) as Json;
+  expect(pointer).toEqual({
+    schemaVersion: "wedig.phase6.issued-pointer.v1",
+    sha256: digest(readFileSync(fixture.issuedPath)),
+    archive: path.basename(fixture.issuedPath),
+  });
   const valid = run(["issued", "--input", fixture.issuedPath, "--issued-commit", fixture.issuedCommit, ...releaseArgs()]);
   expect(valid.status, valid.stderr).toBe(0);
   expectRejected(run(["issued", "--input", fixture.issuedPath, ...releaseArgs()]), "USAGE");
@@ -170,6 +180,52 @@ test("baseline ledger requires preregistry bindings, digest chain, and evidence 
     baselineEvidenceRef: "metric:baseline-sw", wedigEvidenceRef: "event:terminal-001",
   };
   expectRejected(run(dossierArgs(write("unbound-baseline", value))), "UNSUPPORTED_MULTIPLIER_LEDGER");
+
+  const bound = fixture.dossier();
+  const issuedSha256 = digest(readFileSync(fixture.issuedPath));
+  const rubricSha256 = digest(readFileSync(path.join(root, "evaluation", "rubric-v1.json")));
+  const baselineArm = (fixture.issued.baselineArms as Json[]).find((arm) => arm.id === "BASE-SW-MANUAL") as Json;
+  const baselineArmSha256 = digest(canonical(baselineArm));
+  addEvidence(bound, "handoff:baseline-sw-001", "task", "r4-bound-handoff.json", {
+    attemptId: "baseline-sw-attempt-001", manualHandoffs: 2, events: ["copy-task", "copy-result"],
+  });
+  addEvidence(bound, "review:baseline-sw-001", "review", "r4-bound-review.json", {
+    attemptId: "baseline-sw-attempt-001", independentReviews: 1, reviewerPersonAliases: ["person-reviewer-001"],
+  });
+  const record: Json = {
+    sequence: 1, attemptId: "baseline-sw-attempt-001", status: "succeeded", elapsedMs: 1320000,
+    manualHandoffs: 2, independentReviews: 1, handoffEvidenceRef: "handoff:baseline-sw-001",
+    reviewEvidenceRef: "review:baseline-sw-001", previousDigest: "0".repeat(64), recordDigest: "",
+  };
+  const digestable = { ...record };
+  delete digestable.recordDigest;
+  record.recordDigest = digest(canonical(digestable));
+  const ledger = {
+    schemaVersion: "wedig.phase6.baseline-attempt-ledger.v1", issuedContractSha256: issuedSha256,
+    releaseManifestSha256: fixture.releaseSha256, rubricSha256, baselineArmSha256,
+    baselineArmId: "BASE-SW-MANUAL", matchedPairId: "PAIR-SOFTWARE-01", pairedScenarioId: "TYP-SW-WEDIG",
+    registeredAttemptIds: ["baseline-sw-attempt-001"], registeredDenominator: 1, records: [record], headDigest: record.recordDigest,
+  };
+  const ledgerBytes = Buffer.from(`${JSON.stringify(ledger)}\n`);
+  addEvidence(bound, "ledger:baseline-sw-bound", "attempt-ledger", "r4-bound-ledger.json", ledger);
+  addEvidence(bound, "metric:baseline-sw-bound", "baseline-metric", "r4-bound-metric.json", {
+    schemaVersion: "wedig.phase6.baseline-metric.v1", issuedContractSha256: issuedSha256,
+    releaseManifestSha256: fixture.releaseSha256, rubricSha256, baselineArmSha256,
+    matchedPairId: "PAIR-SOFTWARE-01", armId: "BASE-SW-MANUAL", metric: "elapsedMs", unit: "milliseconds",
+    value: 1320000, attemptDenominator: 1, attemptLedgerRef: "ledger:baseline-sw-bound", attemptLedgerSha256: digest(ledgerBytes),
+  });
+  const boundClaim = (bound.claims as Json[])[0];
+  boundClaim.kind = "multiplier";
+  boundClaim.statement = "2x observed baseline-to-WeDig elapsed-time ratio for PAIR-SOFTWARE-01.";
+  boundClaim.evidenceRefs = ["metric:baseline-sw-bound", "ledger:baseline-sw-bound", "handoff:baseline-sw-001", "review:baseline-sw-001", "event:terminal-001"];
+  boundClaim.observed = {
+    matchedPairId: "PAIR-SOFTWARE-01", baselineArmId: "BASE-SW-MANUAL", wedigScenarioId: "TYP-SW-WEDIG",
+    numeratorMetric: "elapsedMs", denominatorMetric: "elapsedMs", numerator: 1320000, denominator: 660000,
+    ratio: 2, unit: "milliseconds", baselineAttemptDenominator: 1, wedigAttemptDenominator: 1,
+    baselineEvidenceRef: "metric:baseline-sw-bound", wedigEvidenceRef: "event:terminal-001",
+  };
+  const accepted = run(dossierArgs(write("bound-baseline", bound)));
+  expect(accepted.status, accepted.stderr).toBe(0);
 });
 
 test("privacy scanning rejects all WeDig production capability prefixes", () => {

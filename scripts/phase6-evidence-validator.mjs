@@ -23,6 +23,21 @@ const VERSION_KEYS = ["app", "connector", "node", "codex", "modelPolicy", "schem
 const RELEASE_KEYS = [
   "schemaVersion", "releaseId", "frozen", "createdAt", "frozenAt", "sourceCommit", "buildId", "versions", "compatibility",
 ];
+const FREEZE_TRANSACTION_KEYS = [
+  "schemaVersion", "status", "sourceCommit", "evidenceCommit", "releaseId", "candidateManifestSha256",
+  "frozenManifestSha256", "beforeUatSha256", "afterUatSha256", "frozenAt", "proofBindingSha256",
+  "settingsPathSha256", "settingsSha256", "nodeExecutableSha256", "ciEvidenceSha256", "ciReceiptSha256",
+  "ciSelectorSha256", "taskProofBeforePathSha256", "taskProofBeforeSha256", "taskProofAfterPathSha256",
+  "taskProofAfterSha256", "candidateReadinessPathSha256", "candidateReadinessSha256", "tracePathSha256",
+  "traceSha256", "footage", "frozenReadiness",
+];
+const PHASE5_PROOF_KEYS = [
+  "settingsPathSha256", "settingsSha256", "nodeExecutableSha256", "ciEvidenceSha256", "ciReceiptSha256",
+  "ciSelectorSha256", "taskProofBeforePathSha256", "taskProofBeforeSha256", "taskProofAfterPathSha256",
+  "taskProofAfterSha256", "candidateReadinessPathSha256", "candidateReadinessSha256", "tracePathSha256",
+  "traceSha256", "footage",
+];
+const PHASE5_CHECK_KEYS = ["application", "database", "artifactStorage", "connectorCompatibility", "publicOrigin"];
 const OUTPUT_ROLES = {
   "typical-edge": ["typical-edge-report"],
   adversarial: ["typical-edge-report", "adversarial-report"],
@@ -104,6 +119,10 @@ function digestBytes(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+function canonical(value) {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
+
 function equal(left, right) {
   return JSON.stringify(left) === JSON.stringify(right);
 }
@@ -112,9 +131,32 @@ function sameFileIdentity(left, right) {
   return left.dev === right.dev && left.ino === right.ino && left.size === right.size && left.mtimeNs === right.mtimeNs;
 }
 
+function ancestorIdentities(file) {
+  const values = [];
+  let current = path.dirname(path.resolve(file));
+  for (;;) {
+    const stat = lstatSync(current, { bigint: true });
+    values.push({ path: current, dev: stat.dev, ino: stat.ino, size: stat.size, mtimeNs: stat.mtimeNs, mode: stat.mode });
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return values;
+}
+
+function sameAncestorIdentities(left, right) {
+  return left.length === right.length && left.every((entry, index) => {
+    const other = right[index];
+    return other && entry.path === other.path && entry.dev === other.dev && entry.ino === other.ino &&
+      entry.size === other.size && entry.mtimeNs === other.mtimeNs && entry.mode === other.mode;
+  });
+}
+
 export function readStableFile(file, code, afterOpen = null) {
   let descriptor;
   try {
+    const beforeRealpath = realpathSync(file);
+    const beforeAncestors = ancestorIdentities(file);
     const beforePath = lstatSync(file, { bigint: true });
     if (!beforePath.isFile() || beforePath.isSymbolicLink()) reject(code);
     descriptor = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -124,7 +166,10 @@ export function readStableFile(file, code, afterOpen = null) {
     const bytes = readFileSync(descriptor);
     const after = fstatSync(descriptor, { bigint: true });
     const afterPath = lstatSync(file, { bigint: true });
-    if (!sameFileIdentity(before, after) || !sameFileIdentity(after, afterPath) || BigInt(bytes.byteLength) !== after.size) reject(code);
+    const afterRealpath = realpathSync(file);
+    const afterAncestors = ancestorIdentities(file);
+    if (beforeRealpath !== afterRealpath || !sameAncestorIdentities(beforeAncestors, afterAncestors) ||
+      !sameFileIdentity(before, after) || !sameFileIdentity(after, afterPath) || BigInt(bytes.byteLength) !== after.size) reject(code);
     return bytes;
   } catch (cause) {
     if (cause instanceof EvidenceValidationError) throw cause;
@@ -148,42 +193,102 @@ function readJson(file, code) {
   return { bytes, value };
 }
 
-function archivedReleaseCandidate(sourceCommit, evidenceCommit, releaseManifest) {
-  let trackedFiles;
-  try {
-    execFileSync("git", ["cat-file", "-e", `${sourceCommit}^{commit}`], { cwd: REPOSITORY_ROOT, stdio: "ignore" });
-    execFileSync("git", ["cat-file", "-e", `${evidenceCommit}^{commit}`], { cwd: REPOSITORY_ROOT, stdio: "ignore" });
-    execFileSync("git", ["merge-base", "--is-ancestor", sourceCommit, evidenceCommit], { cwd: REPOSITORY_ROOT, stdio: "ignore" });
-    trackedFiles = execFileSync("git", ["ls-tree", "-r", "--name-only", evidenceCommit], {
-      cwd: REPOSITORY_ROOT, encoding: "utf8", maxBuffer: 8 * 1024 * 1024,
-    }).split(/\r?\n/).filter((file) => path.posix.basename(file) === "wedig-release.json");
-  } catch {
-    reject("FREEZE_TRANSACTION_BINDING");
-  }
-  const stableKeys = RELEASE_KEYS.filter((key) => !["frozen", "frozenAt"].includes(key));
-  const matches = [];
-  for (const file of trackedFiles) {
-    try {
-      const bytes = Buffer.from(execFileSync("git", ["show", `${evidenceCommit}:${file}`], {
-        cwd: REPOSITORY_ROOT, maxBuffer: 1024 * 1024,
-      }));
-      const candidate = exactKeys(JSON.parse(bytes.toString("utf8")), RELEASE_KEYS, "FREEZE_TRANSACTION_BINDING");
-      if (candidate.frozen === false && candidate.frozenAt === null &&
-        stableKeys.every((key) => equal(candidate[key], releaseManifest[key]))) matches.push({ bytes, candidate });
-    } catch { /* a non-manifest namesake cannot authenticate the transaction */ }
-  }
-  if (matches.length !== 1) reject("FREEZE_TRANSACTION_BINDING");
-  return matches[0];
+function repositoryRelative(file, code) {
+  const relative = path.relative(REPOSITORY_ROOT, path.resolve(file)).replaceAll(path.sep, "/");
+  if (!relative || relative.startsWith("../") || path.isAbsolute(relative) || relative.split("/").includes("..")) reject(code);
+  return relative;
 }
 
-function validateFreezeTransaction(transactionFile, releaseFile) {
+function gitCommit(value, code) {
+  if (!COMMIT.test(value)) reject(code);
+  try {
+    execFileSync("git", ["cat-file", "-e", `${value}^{commit}`], { cwd: REPOSITORY_ROOT, stdio: "ignore" });
+  } catch { reject(code); }
+  return value;
+}
+
+function gitBlob(commit, file, code) {
+  try {
+    return Buffer.from(execFileSync("git", ["show", `${commit}:${file}`], {
+      cwd: REPOSITORY_ROOT, maxBuffer: 4 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"],
+    }));
+  } catch { reject(code); }
+}
+
+function archivedReleaseCandidate(sourceCommit, evidenceCommit, gitPath, releaseManifest) {
+  gitCommit(sourceCommit, "FREEZE_TRANSACTION_BINDING");
+  gitCommit(evidenceCommit, "FREEZE_TRANSACTION_BINDING");
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", sourceCommit, evidenceCommit], { cwd: REPOSITORY_ROOT, stdio: "ignore" });
+  } catch { reject("FREEZE_TRANSACTION_BINDING"); }
+  if (typeof gitPath !== "string" || path.isAbsolute(gitPath) || gitPath.split(/[\\/]/).includes("..")) reject("FREEZE_CANDIDATE_GIT_PATH");
+  const normalized = gitPath.replaceAll("\\", "/");
+  const bytes = gitBlob(evidenceCommit, normalized, "FREEZE_TRANSACTION_BINDING");
+  let candidate;
+  try { candidate = exactKeys(JSON.parse(bytes.toString("utf8")), RELEASE_KEYS, "FREEZE_TRANSACTION_BINDING"); } catch { reject("FREEZE_TRANSACTION_BINDING"); }
+  const stableKeys = RELEASE_KEYS.filter((key) => !["frozen", "frozenAt"].includes(key));
+  if (candidate.frozen !== false || candidate.frozenAt !== null ||
+    stableKeys.some((key) => !equal(candidate[key], releaseManifest[key]))) reject("FREEZE_TRANSACTION_BINDING");
+  return { bytes, candidate };
+}
+
+function normalizedPathSha256(file) {
+  const canonicalPath = realpathSync(file);
+  return digestBytes(process.platform === "win32" ? canonicalPath.toLowerCase() : canonicalPath);
+}
+
+function boundProofFile(file, pathSha256, sha256, code) {
+  const bytes = readStableFile(file, code);
+  if (normalizedPathSha256(file) !== pathSha256 || digestBytes(bytes) !== sha256) reject(code);
+  return bytes;
+}
+
+function validatePhase5TaskProof(value, transaction, releaseFile, settings, code) {
+  const proof = exactKeys(value, [
+    "schemaVersion", "observedAt", "releaseId", "buildId", "settingsSha256", "taskIdentitySha256",
+    "serverNodeVersion", "nodeExecutableSha256", "taskXmlSha256", "actionSha256", "bootSessionId",
+    "lastBootAt", "lastRunAt", "lastTaskResult", "status",
+  ], code);
+  if (proof.schemaVersion !== 1 || proof.releaseId !== transaction.releaseId || proof.buildId !== releaseFile.manifest.buildId ||
+    proof.settingsSha256 !== transaction.settingsSha256 || proof.nodeExecutableSha256 !== transaction.nodeExecutableSha256 ||
+    proof.serverNodeVersion !== `v${releaseFile.manifest.versions.node}` || proof.status !== "exact" || proof.lastTaskResult !== 0 ||
+    !iso(proof.observedAt, code) || !iso(proof.lastBootAt, code) || !iso(proof.lastRunAt, code) ||
+    ["taskIdentitySha256", "taskXmlSha256", "actionSha256", "bootSessionId"].some((key) => !SHA256.test(proof[key])) ||
+    settings.nodeExecutableSha256 !== proof.nodeExecutableSha256) reject(code);
+  return proof;
+}
+
+function validatePhase5Readiness(value, transaction, mode, code) {
+  const readiness = exactKeys(value, ["schemaVersion", "releaseId", "observedAt", "mode", "ready", "rows"], code);
+  if (readiness.schemaVersion !== 1 || readiness.releaseId !== transaction.releaseId || readiness.mode !== mode || readiness.ready !== true ||
+    !iso(readiness.observedAt, code) || !Array.isArray(readiness.rows) || readiness.rows.length !== PHASE5_CHECK_KEYS.length ||
+    PHASE5_CHECK_KEYS.some((key) => !readiness.rows.some((row) => equal(row, { key, state: "ready" })))) reject(code);
+}
+
+function validatePhase5Ci(bytes, transaction, releaseFile) {
+  let ci;
+  try { ci = exactKeys(JSON.parse(bytes.toString("utf8")), [
+    "schemaVersion", "artifactName", "workflowPath", "eventName", "branch", "headSha", "runId", "runAttempt",
+    "conclusion", "runner", "nodeVersion", "nodeExecutableSha256", "steps", "completedAt", "repository", "artifactId",
+    "artifactExpiresAt", "ciReceiptSha256",
+  ], "FREEZE_CI_EVIDENCE"); } catch { reject("FREEZE_CI_EVIDENCE"); }
+  const { repository, artifactId, artifactExpiresAt, ciReceiptSha256, ...receipt } = ci;
+  if (ci.schemaVersion !== 1 || ci.artifactName !== "phase5-node22-evidence" || ci.workflowPath !== ".github/workflows/ci.yml" ||
+    ci.eventName !== "push" || ci.conclusion !== "success" || ci.headSha !== transaction.sourceCommit ||
+    ci.nodeVersion !== `v${releaseFile.manifest.versions.node}` || ci.nodeExecutableSha256 !== transaction.nodeExecutableSha256 ||
+    !Number.isSafeInteger(ci.runId) || ci.runId < 1 || !Number.isSafeInteger(ci.runAttempt) || ci.runAttempt < 1 ||
+    !Number.isSafeInteger(artifactId) || artifactId < 1 || !iso(ci.completedAt, "FREEZE_CI_EVIDENCE") ||
+    !iso(artifactExpiresAt, "FREEZE_CI_EVIDENCE") || !SHA256.test(ciReceiptSha256) ||
+    ciReceiptSha256 !== digestBytes(canonical(receipt)) || ciReceiptSha256 !== transaction.ciReceiptSha256 ||
+    digestBytes(canonical(ci)) !== transaction.ciEvidenceSha256) reject("FREEZE_CI_EVIDENCE");
+  const selector = { repository, runId: ci.runId, runAttempt: ci.runAttempt, artifactId, headSha: ci.headSha, artifactExpiresAt, nodeExecutableSha256: ci.nodeExecutableSha256 };
+  if (digestBytes(canonical(selector)) !== transaction.ciSelectorSha256) reject("FREEZE_CI_SELECTOR");
+  return ci;
+}
+
+function validateFreezeTransaction(transactionFile, releaseFile, options) {
   const transactionJson = readJson(transactionFile, "FREEZE_TRANSACTION_FILE");
-  const transaction = object(transactionJson.value, "FREEZE_TRANSACTION_KEYS");
-  const required = [
-    "schemaVersion", "status", "sourceCommit", "evidenceCommit", "releaseId", "candidateManifestSha256",
-    "frozenManifestSha256", "beforeUatSha256", "afterUatSha256", "frozenAt",
-  ];
-  if (required.some((key) => !Object.hasOwn(transaction, key))) reject("FREEZE_TRANSACTION_KEYS");
+  const transaction = exactKeys(transactionJson.value, FREEZE_TRANSACTION_KEYS, "FREEZE_TRANSACTION_KEYS");
   if (transaction.schemaVersion !== 1 || transaction.status !== "published" || !COMMIT.test(transaction.sourceCommit) ||
     !COMMIT.test(transaction.evidenceCommit) || string(transaction.releaseId, "FREEZE_TRANSACTION_BINDING") !== releaseFile.manifest.releaseId ||
     ["candidateManifestSha256", "frozenManifestSha256", "beforeUatSha256", "afterUatSha256"].some((key) => !SHA256.test(transaction[key])) ||
@@ -191,22 +296,64 @@ function validateFreezeTransaction(transactionFile, releaseFile) {
     transaction.sourceCommit !== releaseFile.manifest.sourceCommit || transaction.frozenManifestSha256 !== releaseFile.sha256) {
     reject("FREEZE_TRANSACTION_BINDING");
   }
-  const archived = archivedReleaseCandidate(transaction.sourceCommit, transaction.evidenceCommit, releaseFile.manifest);
+  if (PHASE5_PROOF_KEYS.filter((key) => key !== "footage").some((key) => !SHA256.test(transaction[key])) ||
+    !Array.isArray(transaction.footage) || transaction.footage.length < 1 || transaction.frozenReadiness === null) reject("FREEZE_TRANSACTION_KEYS");
+  const archived = archivedReleaseCandidate(transaction.sourceCommit, transaction.evidenceCommit, options.candidateGitPath, releaseFile.manifest);
   if (digestBytes(archived.bytes) !== transaction.candidateManifestSha256) reject("FREEZE_TRANSACTION_BINDING");
 
-  const directory = path.dirname(transactionFile);
-  const candidateBytes = readStableFile(path.join(directory, "candidate.json"), "FREEZE_STAGED_BYTES");
-  const candidateDigest = readStableFile(path.join(directory, "candidate.json.sha256"), "FREEZE_STAGED_BYTES").toString("utf8");
-  const frozenBytes = readStableFile(path.join(directory, "frozen.json"), "FREEZE_STAGED_BYTES");
-  const frozenDigest = readStableFile(path.join(directory, "frozen.json.sha256"), "FREEZE_STAGED_BYTES").toString("utf8");
+  const candidateBytes = readStableFile(options.stagedCandidate, "FREEZE_STAGED_BYTES");
+  const candidateDigest = readStableFile(options.stagedCandidateDigest, "FREEZE_STAGED_BYTES").toString("utf8");
+  const frozenBytes = readStableFile(options.stagedFrozen, "FREEZE_STAGED_BYTES");
+  const frozenDigest = readStableFile(options.stagedFrozenDigest, "FREEZE_STAGED_BYTES").toString("utf8");
+  const externalUat = readStableFile(options.externalUat, "FREEZE_UAT_BYTES");
+  const stagedUat = readStableFile(options.stagedUat, "FREEZE_UAT_BYTES");
   if (!/^[a-f0-9]{64}\r?\n?$/.test(candidateDigest) || !/^[a-f0-9]{64}\r?\n?$/.test(frozenDigest) ||
     !candidateBytes.equals(archived.bytes) || candidateDigest.trim() !== transaction.candidateManifestSha256 ||
     digestBytes(candidateBytes) !== candidateDigest.trim() || !frozenBytes.equals(releaseFile.bytes) ||
-    frozenDigest.trim() !== transaction.frozenManifestSha256 || digestBytes(frozenBytes) !== frozenDigest.trim()) reject("FREEZE_STAGED_BYTES");
+    frozenDigest.trim() !== transaction.frozenManifestSha256 || digestBytes(frozenBytes) !== frozenDigest.trim() ||
+    !externalUat.equals(stagedUat) || digestBytes(externalUat) !== transaction.afterUatSha256) reject("FREEZE_STAGED_BYTES");
+
+  const settingsBytes = boundProofFile(options.settings, transaction.settingsPathSha256, transaction.settingsSha256, "FREEZE_SETTINGS");
+  let settings;
+  try { settings = exactKeys(JSON.parse(settingsBytes.toString("utf8")), [
+    "projectRoot", "outputDir", "port", "databasePath", "artifactRoot", "skipOAuthCheck", "startupTimeoutSeconds",
+    "expectedBuildId", "expectedSchemaVersion", "localOrigin", "publicOrigin", "nodeExecutableSha256", "server", "tunnel",
+  ], "FREEZE_SETTINGS"); } catch { reject("FREEZE_SETTINGS"); }
+  if (settings.nodeExecutableSha256 !== transaction.nodeExecutableSha256 || releaseFile.manifest.versions.node !== "22.23.1") reject("FREEZE_NODE_BINDING");
+  const ciBytes = readStableFile(options.ciEvidence, "FREEZE_CI_EVIDENCE");
+  validatePhase5Ci(ciBytes, transaction, releaseFile);
+  const beforeBytes = boundProofFile(options.taskProofBefore, transaction.taskProofBeforePathSha256, transaction.taskProofBeforeSha256, "FREEZE_TASK_PROOF");
+  const afterBytes = boundProofFile(options.taskProofAfter, transaction.taskProofAfterPathSha256, transaction.taskProofAfterSha256, "FREEZE_TASK_PROOF");
+  const before = validatePhase5TaskProof(JSON.parse(beforeBytes.toString("utf8")), transaction, releaseFile, settings, "FREEZE_TASK_PROOF");
+  const after = validatePhase5TaskProof(JSON.parse(afterBytes.toString("utf8")), transaction, releaseFile, settings, "FREEZE_TASK_PROOF");
+  if (before.taskIdentitySha256 !== after.taskIdentitySha256 || before.taskXmlSha256 !== after.taskXmlSha256 || before.actionSha256 !== after.actionSha256 || before.bootSessionId === after.bootSessionId) reject("FREEZE_TASK_PROOF");
+  const readinessBytes = boundProofFile(options.candidateReadiness, transaction.candidateReadinessPathSha256, transaction.candidateReadinessSha256, "FREEZE_CANDIDATE_READINESS");
+  validatePhase5Readiness(JSON.parse(readinessBytes.toString("utf8")), transaction, "candidate", "FREEZE_CANDIDATE_READINESS");
+  boundProofFile(options.trace, transaction.tracePathSha256, transaction.traceSha256, "FREEZE_TRACE");
+  const footage = options.footage.map((entry) => {
+    const separator = entry.indexOf("=");
+    if (separator < 1) reject("FREEZE_FOOTAGE");
+    const alias = entry.slice(0, separator), file = entry.slice(separator + 1);
+    if (!/^[a-z0-9][a-z0-9-]{2,40}$/.test(alias)) reject("FREEZE_FOOTAGE");
+    const expected = transaction.footage.find((item) => item.alias === alias);
+    if (!expected || !exactKeys(expected, ["alias", "pathSha256", "sha256"], "FREEZE_FOOTAGE")) reject("FREEZE_FOOTAGE");
+    boundProofFile(file, expected.pathSha256, expected.sha256, "FREEZE_FOOTAGE");
+    return expected;
+  }).sort((left, right) => left.alias.localeCompare(right.alias, "en"));
+  if (!equal(footage, transaction.footage) || new Set(footage.map((entry) => entry.alias)).size !== footage.length) reject("FREEZE_FOOTAGE");
+  const binding = Object.fromEntries(PHASE5_PROOF_KEYS.map((key) => [key, transaction[key]]));
+  if (digestBytes(canonical(binding)) !== transaction.proofBindingSha256) reject("FREEZE_PROOF_BINDING");
+  const frozenReadiness = exactKeys(transaction.frozenReadiness, ["pathSha256", "sha256", "settingsSha256", "nodeExecutableSha256", "collectedAt"], "FREEZE_READINESS");
+  if (frozenReadiness.settingsSha256 !== transaction.settingsSha256 || frozenReadiness.nodeExecutableSha256 !== transaction.nodeExecutableSha256 || !iso(frozenReadiness.collectedAt, "FREEZE_READINESS")) reject("FREEZE_READINESS");
+  const frozenReadinessBytes = boundProofFile(options.frozenReadiness, frozenReadiness.pathSha256, frozenReadiness.sha256, "FREEZE_READINESS");
+  let readiness;
+  try { readiness = exactKeys(JSON.parse(frozenReadinessBytes.toString("utf8")), ["schemaVersion", "releaseId", "observedAt", "checks"], "FREEZE_READINESS"); } catch { reject("FREEZE_READINESS"); }
+  if (readiness.schemaVersion !== 1 || readiness.releaseId !== transaction.releaseId || readiness.observedAt !== frozenReadiness.collectedAt ||
+    !equal(Object.keys(readiness.checks).sort(), [...PHASE5_CHECK_KEYS].sort()) || PHASE5_CHECK_KEYS.some((key) => !equal(readiness.checks[key], { state: "ready" }))) reject("FREEZE_READINESS");
   return { transaction, archivedCandidate: archived.candidate, transactionBytes: transactionJson.bytes };
 }
 
-function validateReleaseFiles(manifestFile, digestFile, transactionFile) {
+function validateReleaseFiles(manifestFile, digestFile, transactionFile, options) {
   if (path.resolve(digestFile) !== `${path.resolve(manifestFile)}.sha256`) reject("RELEASE_DIGEST_PATH");
   const releaseFile = readJson(manifestFile, "RELEASE_MANIFEST");
   let detached;
@@ -231,7 +378,7 @@ function validateReleaseFiles(manifestFile, digestFile, transactionFile) {
   const compatibility = exactKeys(manifest.compatibility, ["node", "codex", "connector"], "RELEASE_MANIFEST_COMPATIBILITY");
   Object.values(compatibility).forEach((entry) => string(entry, "RELEASE_MANIFEST_COMPATIBILITY"));
   const proof = { ...releaseFile, manifest, sha256 };
-  return { ...proof, ...validateFreezeTransaction(transactionFile, proof) };
+  return { ...proof, ...validateFreezeTransaction(transactionFile, proof, options) };
 }
 
 function nullReleaseBinding(value) {
@@ -385,7 +532,7 @@ function issuedReleaseBinding(value, rubricId, releaseProof) {
 
 export function validateIssuedContract(value, { draftContract, draftSha256, rubricId, releaseProof }) {
   const issued = exactKeys(value, [
-    "schemaVersion", "manifestId", "status", "createdAt", "draftSha256", "binding", "attemptRegistry", "distribution", "baselineArms", "scenarios",
+    "schemaVersion", "manifestId", "status", "createdAt", "draftSha256", "binding", "attemptRegistry", "baselineAttemptRegistry", "distribution", "baselineArms", "scenarios",
   ], "ISSUED_KEYS");
   if (issued.schemaVersion !== "wedig.phase6.scenarios-issued.v1" || issued.manifestId !== draftContract.manifest.manifestId || issued.status !== "issued") reject("ISSUED_IDENTITY");
   if (issued.draftSha256 !== draftSha256) reject("ISSUED_DRAFT_DIGEST");
@@ -407,7 +554,59 @@ export function validateIssuedContract(value, { draftContract, draftSha256, rubr
     attemptIds.forEach((attemptId) => registeredAttemptIds.add(attemptId));
     attemptRegistry.set(entry.scenarioId, attemptIds);
   }
-  return { manifest: issued, scenarios: issued.scenarios, baselineArms: issued.baselineArms, attemptRegistry };
+  if (!Array.isArray(issued.baselineAttemptRegistry) || issued.baselineAttemptRegistry.length !== issued.baselineArms.length) reject("ISSUED_BASELINE_ATTEMPT_REGISTRY");
+  const baselineAttemptRegistry = new Map();
+  for (const [index, value] of issued.baselineAttemptRegistry.entries()) {
+    const entry = exactKeys(value, ["baselineArmId", "expectedAttemptIds"], "ISSUED_BASELINE_ATTEMPT_REGISTRY");
+    if (entry.baselineArmId !== issued.baselineArms[index].id || baselineAttemptRegistry.has(entry.baselineArmId)) reject("ISSUED_BASELINE_ATTEMPT_REGISTRY");
+    const attemptIds = stringArray(entry.expectedAttemptIds, "ISSUED_BASELINE_ATTEMPT_REGISTRY", { nonempty: true });
+    if (attemptIds.some((attemptId) => registeredAttemptIds.has(attemptId))) reject("ISSUED_BASELINE_ATTEMPT_REGISTRY");
+    attemptIds.forEach((attemptId) => registeredAttemptIds.add(attemptId));
+    baselineAttemptRegistry.set(entry.baselineArmId, attemptIds);
+  }
+  return { manifest: issued, scenarios: issued.scenarios, baselineArms: issued.baselineArms, attemptRegistry, baselineAttemptRegistry };
+}
+
+function validateIssuedAnchor(inputFile, issuedCommit) {
+  gitCommit(issuedCommit, "ISSUED_COMMIT_ANCHOR");
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", issuedCommit, "HEAD"], { cwd: REPOSITORY_ROOT, stdio: "ignore" });
+  } catch { reject("ISSUED_COMMIT_ANCESTOR"); }
+  const input = readJson(inputFile, "ISSUED_FILE");
+  let archiveFile = path.resolve(inputFile);
+  let archive = input;
+  let declaredSha256;
+  if (input.value?.schemaVersion === "wedig.phase6.issued-pointer.v1") {
+    const pointer = exactKeys(input.value, ["schemaVersion", "sha256", "archive"], "ISSUED_POINTER");
+    if (!SHA256.test(pointer.sha256) || pointer.archive !== `${pointer.sha256}.json` || path.basename(inputFile) !== "current.json") reject("ISSUED_POINTER");
+    archiveFile = path.join(path.dirname(inputFile), pointer.archive);
+    archive = readJson(archiveFile, "ISSUED_FILE");
+    declaredSha256 = pointer.sha256;
+  }
+  const archiveSha256 = digestBytes(archive.bytes);
+  if (path.basename(archiveFile) !== `${archiveSha256}.json` || (declaredSha256 && declaredSha256 !== archiveSha256)) reject("ISSUED_ARCHIVE_PATH");
+  const pointerFile = path.join(path.dirname(archiveFile), "current.json");
+  const pointer = readJson(pointerFile, "ISSUED_POINTER");
+  const pointerValue = exactKeys(pointer.value, ["schemaVersion", "sha256", "archive"], "ISSUED_POINTER");
+  if (pointerValue.schemaVersion !== "wedig.phase6.issued-pointer.v1" || pointerValue.sha256 !== archiveSha256 || pointerValue.archive !== path.basename(archiveFile)) reject("ISSUED_POINTER");
+  const archivePath = repositoryRelative(archiveFile, "ISSUED_ARCHIVE_PATH");
+  const pointerPath = repositoryRelative(pointerFile, "ISSUED_POINTER");
+  if (!gitBlob(issuedCommit, archivePath, "ISSUED_COMMIT_BLOB").equals(archive.bytes) ||
+    !gitBlob(issuedCommit, pointerPath, "ISSUED_COMMIT_BLOB").equals(pointer.bytes)) reject("ISSUED_COMMIT_BLOB");
+  let commitTime;
+  try {
+    commitTime = execFileSync("git", ["show", "-s", "--format=%cI", issuedCommit], { cwd: REPOSITORY_ROOT, encoding: "utf8" }).trim();
+  } catch { reject("ISSUED_COMMIT_ANCHOR"); }
+  return { ...archive, archiveFile, archiveSha256, issuedCommit, commitTime };
+}
+
+function validateIssuedCommitTime(anchor, issuedContract) {
+  const issuedAt = issuedContract.manifest.binding.issuedAt;
+  if (Number.isNaN(Date.parse(anchor.commitTime)) || Date.parse(anchor.commitTime) > Date.parse(issuedAt)) reject("ISSUED_COMMIT_TIME");
+  for (const commit of [issuedContract.manifest.binding.sourceCommit, issuedContract.manifest.binding.evidenceCommit]) {
+    try { execFileSync("git", ["merge-base", "--is-ancestor", commit, anchor.issuedCommit], { cwd: REPOSITORY_ROOT, stdio: "ignore" }); }
+    catch { reject("ISSUED_COMMIT_ANCESTOR"); }
+  }
 }
 
 export function validateRubricContract(value) {
@@ -504,7 +703,7 @@ function containsForbiddenEvidenceKey(value) {
 
 function rejectPrivateEvidence(bytes) {
   const text = bytes.toString("utf8");
-  if (/phase6-private-canary|(?:private|secret)[-_ ]?canary|authorization\s*[:=]\s*bearer\s+\S+|\bbearer\s+[a-z0-9._~+/-]{12,}|\bsk-(?:proj-)?[a-z0-9_-]{12,}|\b(?:github_pat_|gh[op]_)[a-z0-9_]{12,}|\bwedig_(?:room|account|agent)_(?:token|capability|credential)_[a-z0-9_-]{12,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/i.test(text)) {
+  if (/phase6-private-canary|(?:private|secret)[-_ ]?canary|authorization\s*[:=]\s*bearer\s+\S+|\bbearer\s+[a-z0-9._~+/-]{12,}|\bsk-(?:proj-)?[a-z0-9_-]{12,}|\b(?:github_pat_|gh[op]_)[a-z0-9_]{12,}|\b(?:oca|ocl|oas|ocu|oc)_[a-z0-9_-]{24,}\b|\bwedig_(?:room|account|agent)_(?:token|capability|credential)_[a-z0-9_-]{12,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/i.test(text)) {
     reject("DOSSIER_EVIDENCE_PRIVACY");
   }
   try {
@@ -553,7 +752,7 @@ function median(values) {
   return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
 }
 
-function validateBaselineMultiplierEvidence(observed, evidenceRefs) {
+function validateBaselineMultiplierEvidence(observed, evidenceRefs, context) {
   if (observed.numeratorMetric !== "elapsedMs" || observed.denominatorMetric !== "elapsedMs" || observed.unit !== "milliseconds") {
     reject("UNSUPPORTED_MULTIPLIER_LEDGER");
   }
@@ -561,37 +760,68 @@ function validateBaselineMultiplierEvidence(observed, evidenceRefs) {
     evidenceRefs, observed.baselineEvidenceRef, "baseline-metric", "UNSUPPORTED_MULTIPLIER_LEDGER",
   ), "UNSUPPORTED_MULTIPLIER_LEDGER");
   const metric = exactKeys(baselineMetric, [
-    "schemaVersion", "matchedPairId", "armId", "metric", "unit", "value", "attemptDenominator", "attemptLedgerRef",
+    "schemaVersion", "issuedContractSha256", "releaseManifestSha256", "rubricSha256", "baselineArmSha256",
+    "matchedPairId", "armId", "metric", "unit", "value", "attemptDenominator", "attemptLedgerRef", "attemptLedgerSha256",
   ], "UNSUPPORTED_MULTIPLIER_LEDGER");
+  const baselineArm = context.issuedContract.baselineArms.find((arm) => arm.id === observed.baselineArmId);
+  const baselineArmSha256 = baselineArm ? digestBytes(canonical(baselineArm)) : null;
   if (metric.schemaVersion !== "wedig.phase6.baseline-metric.v1" || metric.matchedPairId !== observed.matchedPairId ||
-    metric.armId !== observed.baselineArmId || metric.metric !== "elapsedMs" || metric.unit !== "milliseconds") {
+    metric.armId !== observed.baselineArmId || metric.metric !== "elapsedMs" || metric.unit !== "milliseconds" ||
+    metric.issuedContractSha256 !== context.issuedSha256 || metric.releaseManifestSha256 !== context.releaseProof.sha256 ||
+    metric.rubricSha256 !== context.rubricSha256 || metric.baselineArmSha256 !== baselineArmSha256 || !SHA256.test(metric.attemptLedgerSha256)) {
     reject("UNSUPPORTED_MULTIPLIER_LEDGER");
   }
-  const ledger = evidenceJson(resolveEvidence(
+  const ledgerEvidence = resolveEvidence(
     evidenceRefs, metric.attemptLedgerRef, "attempt-ledger", "UNSUPPORTED_MULTIPLIER_LEDGER",
-  ), "UNSUPPORTED_MULTIPLIER_LEDGER");
+  );
+  const ledger = evidenceJson(ledgerEvidence, "UNSUPPORTED_MULTIPLIER_LEDGER");
   const attempts = exactKeys(ledger, [
-    "schemaVersion", "baselineArmId", "matchedPairId", "registeredDenominator", "records",
+    "schemaVersion", "issuedContractSha256", "releaseManifestSha256", "rubricSha256", "baselineArmSha256",
+    "baselineArmId", "matchedPairId", "pairedScenarioId", "registeredAttemptIds", "registeredDenominator", "records", "headDigest",
   ], "UNSUPPORTED_MULTIPLIER_LEDGER");
+  const preregistered = context.issuedContract.baselineAttemptRegistry.get(observed.baselineArmId);
   if (attempts.schemaVersion !== "wedig.phase6.baseline-attempt-ledger.v1" || attempts.baselineArmId !== observed.baselineArmId ||
     attempts.matchedPairId !== observed.matchedPairId || !Array.isArray(attempts.records) || attempts.records.length === 0 ||
-    attempts.registeredDenominator !== attempts.records.length) reject("UNSUPPORTED_MULTIPLIER_LEDGER");
+    attempts.pairedScenarioId !== context.scenario.id || attempts.issuedContractSha256 !== context.issuedSha256 ||
+    attempts.releaseManifestSha256 !== context.releaseProof.sha256 || attempts.rubricSha256 !== context.rubricSha256 ||
+    attempts.baselineArmSha256 !== baselineArmSha256 || !equal(attempts.registeredAttemptIds, preregistered) ||
+    attempts.registeredDenominator !== attempts.records.length || attempts.registeredDenominator !== preregistered?.length ||
+    ledgerEvidence.sha256 !== metric.attemptLedgerSha256) reject("UNSUPPORTED_MULTIPLIER_LEDGER");
   const ids = new Set();
-  const elapsed = attempts.records.map((value) => {
-    const record = exactKeys(value, ["attemptId", "status", "elapsedMs"], "UNSUPPORTED_MULTIPLIER_LEDGER");
+  let previousDigest = "0".repeat(64);
+  const elapsed = attempts.records.map((value, index) => {
+    const record = exactKeys(value, [
+      "sequence", "attemptId", "status", "elapsedMs", "manualHandoffs", "independentReviews",
+      "handoffEvidenceRef", "reviewEvidenceRef", "previousDigest", "recordDigest",
+    ], "UNSUPPORTED_MULTIPLIER_LEDGER");
     string(record.attemptId, "UNSUPPORTED_MULTIPLIER_LEDGER");
-    if (ids.has(record.attemptId) || !ATTEMPT_STATES.includes(record.status)) reject("UNSUPPORTED_MULTIPLIER_LEDGER");
+    if (ids.has(record.attemptId) || record.attemptId !== preregistered[index] || record.sequence !== index + 1 ||
+      !ATTEMPT_STATES.includes(record.status) || record.previousDigest !== previousDigest || !SHA256.test(record.recordDigest)) reject("UNSUPPORTED_MULTIPLIER_LEDGER");
+    const digestable = { ...record };
+    delete digestable.recordDigest;
+    if (record.recordDigest !== digestBytes(canonical(digestable))) reject("UNSUPPORTED_MULTIPLIER_LEDGER");
+    const handoff = evidenceJson(resolveEvidence(evidenceRefs, record.handoffEvidenceRef, "task", "UNSUPPORTED_MULTIPLIER_LEDGER"), "UNSUPPORTED_MULTIPLIER_LEDGER");
+    const handoffProof = exactKeys(handoff, ["attemptId", "manualHandoffs", "events"], "UNSUPPORTED_MULTIPLIER_LEDGER");
+    const review = evidenceJson(resolveEvidence(evidenceRefs, record.reviewEvidenceRef, "review", "UNSUPPORTED_MULTIPLIER_LEDGER"), "UNSUPPORTED_MULTIPLIER_LEDGER");
+    const reviewProof = exactKeys(review, ["attemptId", "independentReviews", "reviewerPersonAliases"], "UNSUPPORTED_MULTIPLIER_LEDGER");
+    if (handoffProof.attemptId !== record.attemptId || handoffProof.manualHandoffs !== record.manualHandoffs ||
+      !Array.isArray(handoffProof.events) || handoffProof.events.length !== record.manualHandoffs ||
+      reviewProof.attemptId !== record.attemptId || reviewProof.independentReviews !== record.independentReviews ||
+      !Array.isArray(reviewProof.reviewerPersonAliases) || reviewProof.reviewerPersonAliases.length !== record.independentReviews ||
+      record.manualHandoffs < 1 || record.independentReviews < 1) reject("UNSUPPORTED_MULTIPLIER_LEDGER");
     ids.add(record.attemptId);
+    previousDigest = record.recordDigest;
     return integer(record.elapsedMs, "UNSUPPORTED_MULTIPLIER_LEDGER", 1);
   });
   const observedMedian = median(elapsed);
+  if (attempts.headDigest !== previousDigest) reject("UNSUPPORTED_MULTIPLIER_LEDGER");
   if (metric.attemptDenominator !== attempts.records.length || metric.value !== observedMedian ||
     observed.baselineAttemptDenominator !== attempts.records.length || observed.numerator !== observedMedian) {
     reject("UNSUPPORTED_MULTIPLIER_LEDGER");
   }
 }
 
-function validateClaims(value, { attemptDenominator, evidenceRefs, scenario, baselineArms, claimStatus, metrics, terminal }) {
+function validateClaims(value, { attemptDenominator, evidenceRefs, scenario, baselineArms, claimStatus, metrics, terminal, issuedContract, issuedSha256, releaseProof, rubricSha256 }) {
   if (!Array.isArray(value)) reject("DOSSIER_CLAIMS");
   if (claimStatus === "observed-failure" && value.length !== 0) reject("DOSSIER_FAILURE_CLAIMS");
   const ids = new Set();
@@ -625,7 +855,7 @@ function validateClaims(value, { attemptDenominator, evidenceRefs, scenario, bas
       const denominator = finite(observed.denominator, "DOSSIER_MULTIPLIER_VALUE", Number.EPSILON);
       const ratio = finite(observed.ratio, "DOSSIER_MULTIPLIER_RATIO", Number.EPSILON);
       integer(observed.baselineAttemptDenominator, "DOSSIER_MULTIPLIER_DENOMINATOR", 1);
-      validateBaselineMultiplierEvidence(observed, evidenceRefs);
+      validateBaselineMultiplierEvidence(observed, evidenceRefs, { issuedContract, issuedSha256, releaseProof, rubricSha256, scenario });
       if (Math.abs(ratio - numerator / denominator) > 1e-9 || observed.wedigAttemptDenominator !== attemptDenominator ||
         observed.denominator !== metrics.elapsedMs || observed.wedigEvidenceRef !== terminal.eventRef) reject("UNSUPPORTED_MULTIPLIER_EVIDENCE");
       resolveEvidence(evidenceRefs, observed.wedigEvidenceRef, "event", "UNSUPPORTED_MULTIPLIER_EVIDENCE");
@@ -956,7 +1186,7 @@ export function validateDossier(value, { scenarioContract, rubricContract, scena
   validateInjections(dossier.injections, { scenario, evidenceRefs, artifact, attempts, metrics, claimStatus: dossier.claimStatus });
   validateClaims(dossier.claims, {
     attemptDenominator: denominator, evidenceRefs, scenario, baselineArms: scenarioContract.baselineArms, claimStatus: dossier.claimStatus,
-    metrics, terminal,
+    metrics, terminal, issuedContract, issuedSha256, releaseProof, rubricSha256,
   });
   if ([...evidenceRefs.values()].some((entry) => !entry.used)) reject("DOSSIER_EVIDENCE_ORPHAN");
   return { dossier, scenario };
@@ -973,27 +1203,34 @@ function outputFileDescriptor(value, code = "OUTPUT_PAYLOAD_REFERENCE") {
   return { descriptor, bytes };
 }
 
-function outputDossierDescriptor(value) {
+function outputDossierDescriptor(value, context) {
   const descriptor = exactKeys(value, ["scenarioId", "path", "sha256", "byteSize", "claimStatus", "attemptDenominator"], "OUTPUT_PAYLOAD_REFERENCE");
   string(descriptor.scenarioId, "OUTPUT_PAYLOAD_REFERENCE");
   if (!["approved", "observed-failure"].includes(descriptor.claimStatus)) reject("OUTPUT_PAYLOAD_REFERENCE");
   integer(descriptor.attemptDenominator, "OUTPUT_PAYLOAD_REFERENCE", 1);
   const source = outputFileDescriptor({ path: descriptor.path, sha256: descriptor.sha256, byteSize: descriptor.byteSize });
   let dossier;
-  try { dossier = object(JSON.parse(source.bytes.toString("utf8")), "OUTPUT_PAYLOAD_REFERENCE"); } catch { reject("OUTPUT_PAYLOAD_REFERENCE"); }
+  try {
+    dossier = object(JSON.parse(source.bytes.toString("utf8")), "OUTPUT_DOSSIER_INVALID");
+    validateDossier(dossier, context);
+  } catch { reject("OUTPUT_DOSSIER_INVALID"); }
   if (dossier.schemaVersion !== "wedig.phase6.dossier.v1" || dossier.scenarioId !== descriptor.scenarioId ||
     dossier.claimStatus !== descriptor.claimStatus || dossier.attempts?.denominator !== descriptor.attemptDenominator) reject("OUTPUT_PAYLOAD_REFERENCE");
   return descriptor;
 }
 
-function validateDossierReportPayload(payload, role, expectedCount) {
+function validateDossierReportPayload(payload, role, expectedCount, context) {
   const report = exactKeys(payload, ["reportId", "dossierCount", "dossiers"], "OUTPUT_PAYLOAD_SCHEMA");
   string(report.reportId, "OUTPUT_PAYLOAD_SCHEMA");
   if (report.dossierCount !== expectedCount || !Array.isArray(report.dossiers) || report.dossiers.length !== expectedCount) reject("OUTPUT_PAYLOAD_SCHEMA");
-  const dossiers = report.dossiers.map(outputDossierDescriptor);
+  const dossiers = report.dossiers.map((entry) => outputDossierDescriptor(entry, context));
   if (new Set(dossiers.map((entry) => entry.scenarioId)).size !== expectedCount || !report.reportId.includes(role.replace("-report", ""))) {
     reject("OUTPUT_PAYLOAD_SCHEMA");
   }
+  const expected = context.issuedContract.scenarios
+    .filter((scenario) => role === "adversarial-report" ? scenario.category === "adversarial" : scenario.category !== "adversarial")
+    .map((scenario) => scenario.id).sort();
+  if (!equal(dossiers.map((entry) => entry.scenarioId).sort(), expected)) reject("OUTPUT_REQUIRED_SCENARIO_SET");
 }
 
 function validateBaselineOutputPayload(payload, role) {
@@ -1025,7 +1262,7 @@ function validateBaselineOutputPayload(payload, role) {
   if (metric.elapsedMedianMs !== median(elapsed) || metric.attemptDenominator !== ledger.records.length) reject("OUTPUT_PAYLOAD_SCHEMA");
 }
 
-function validateMatchedOutputPayload(payload) {
+function validateMatchedOutputPayload(payload, context) {
   const report = exactKeys(payload, ["reportId", "pairCount", "pairs"], "OUTPUT_PAYLOAD_SCHEMA");
   if (string(report.reportId, "OUTPUT_PAYLOAD_SCHEMA") !== "matched-comparison-v1" || report.pairCount !== 3 ||
     !Array.isArray(report.pairs) || report.pairs.length !== 3) reject("OUTPUT_PAYLOAD_SCHEMA");
@@ -1036,18 +1273,21 @@ function validateMatchedOutputPayload(payload) {
     if (pairIds.has(pair.matchedPairId)) reject("OUTPUT_PAYLOAD_SCHEMA");
     pairIds.add(pair.matchedPairId);
     outputFileDescriptor(pair.baselineFile);
-    outputDossierDescriptor(pair.wedigDossier);
+    const dossier = outputDossierDescriptor(pair.wedigDossier, context);
+    const arm = context.issuedContract.baselineArms.find((entry) => entry.matchedPairId === pair.matchedPairId);
+    if (!arm || dossier.scenarioId !== arm.pairedScenarioId) reject("OUTPUT_REQUIRED_SCENARIO_SET");
   }
 }
 
-function validateFinalOutputPayload(payload) {
+function validateFinalOutputPayload(payload, context) {
   const report = exactKeys(payload, ["reportId", "dossierCount", "dossiers", "baselineCount", "baselines"], "OUTPUT_PAYLOAD_SCHEMA");
   if (string(report.reportId, "OUTPUT_PAYLOAD_SCHEMA") !== "phase6-final-v1" || report.dossierCount !== 10 || report.baselineCount !== 3 ||
     !Array.isArray(report.dossiers) || report.dossiers.length !== 10 || !Array.isArray(report.baselines) || report.baselines.length !== 3) {
     reject("OUTPUT_PAYLOAD_SCHEMA");
   }
-  const dossiers = report.dossiers.map(outputDossierDescriptor);
+  const dossiers = report.dossiers.map((entry) => outputDossierDescriptor(entry, context));
   if (new Set(dossiers.map((entry) => entry.scenarioId)).size !== 10) reject("OUTPUT_PAYLOAD_SCHEMA");
+  if (!equal(dossiers.map((entry) => entry.scenarioId).sort(), context.issuedContract.scenarios.map((entry) => entry.id).sort())) reject("OUTPUT_REQUIRED_SCENARIO_SET");
   report.baselines.forEach((entry) => outputFileDescriptor(entry));
 }
 
@@ -1066,17 +1306,17 @@ function validateJudgeOutputPayload(payload) {
   }
 }
 
-function validateOutputPayload(role, payload) {
-  if (role === "typical-edge-report") return validateDossierReportPayload(payload, role, 7);
-  if (role === "adversarial-report") return validateDossierReportPayload(payload, role, 3);
+function validateOutputPayload(role, payload, context) {
+  if (role === "typical-edge-report") return validateDossierReportPayload(payload, role, 7, context);
+  if (role === "adversarial-report") return validateDossierReportPayload(payload, role, 3, context);
   if (["baseline-software", "baseline-game", "baseline-unreal"].includes(role)) return validateBaselineOutputPayload(payload, role);
-  if (role === "matched-comparison-report") return validateMatchedOutputPayload(payload);
-  if (role === "phase6-final-report") return validateFinalOutputPayload(payload);
+  if (role === "matched-comparison-report") return validateMatchedOutputPayload(payload, context);
+  if (role === "phase6-final-report") return validateFinalOutputPayload(payload, context);
   if (role === "judge-reproduction-report") return validateJudgeOutputPayload(payload);
   reject("OUTPUT_PAYLOAD_SCHEMA");
 }
 
-function validateOutputIndex(value, { stage, issuedSha256, releaseProof }) {
+function validateOutputIndex(value, { stage, issuedSha256, releaseProof, dossierContext }) {
   const index = exactKeys(value, ["schemaVersion", "issuedContractSha256", "releaseManifestSha256", "entries"], "OUTPUT_INDEX_KEYS");
   if (index.schemaVersion !== "wedig.phase6.outputs.v1" || index.issuedContractSha256 !== issuedSha256 ||
     index.releaseManifestSha256 !== releaseProof.sha256 || !Array.isArray(index.entries)) reject("OUTPUT_INDEX_BINDING");
@@ -1099,7 +1339,7 @@ function validateOutputIndex(value, { stage, issuedSha256, releaseProof }) {
     }
     if (output.schemaVersion !== "wedig.phase6.output.v1" || output.role !== entry.role ||
       output.issuedContractSha256 !== issuedSha256 || output.releaseManifestSha256 !== releaseProof.sha256) reject("OUTPUT_EVIDENCE_MISMATCH");
-    validateOutputPayload(entry.role, object(output.payload, "OUTPUT_PAYLOAD_SCHEMA"));
+    validateOutputPayload(entry.role, object(output.payload, "OUTPUT_PAYLOAD_SCHEMA"), dossierContext);
     rejectPrivateEvidence(bytes);
     entries.set(entry.role, entry);
   }
@@ -1112,21 +1352,37 @@ function parseArguments(argv) {
   if (!["contract", "issued", "dossier", "outputs"].includes(mode)) reject("USAGE");
   const options = {
     scenarios: DEFAULT_SCENARIOS, rubric: DEFAULT_RUBRIC, input: null, issued: null,
-    releaseManifest: null, releaseDigest: null, freezeTransaction: null, index: null, stage: null,
+    releaseManifest: null, releaseDigest: null, freezeTransaction: null, externalUat: null, stagedUat: null,
+    stagedCandidate: null, stagedCandidateDigest: null, stagedFrozen: null, stagedFrozenDigest: null,
+    settings: null, ciEvidence: null, taskProofBefore: null, taskProofAfter: null, candidateReadiness: null,
+    trace: null, footage: [], frozenReadiness: null, candidateGitPath: null, issuedCommit: null, index: null, stage: null,
   };
   for (let index = 0; index < rest.length; index += 2) {
     const flag = rest[index];
     const value = rest[index + 1];
-    if (!value || !["--scenarios", "--rubric", "--input", "--issued", "--release-manifest", "--release-digest", "--freeze-transaction", "--index", "--stage"].includes(flag)) reject("USAGE");
+    if (!value || ![
+      "--scenarios", "--rubric", "--input", "--issued", "--release-manifest", "--release-digest", "--freeze-transaction",
+      "--external-uat", "--staged-uat", "--staged-candidate", "--staged-candidate-digest", "--staged-frozen",
+      "--staged-frozen-digest", "--settings", "--ci-evidence", "--task-proof-before", "--task-proof-after",
+      "--candidate-readiness", "--trace", "--footage", "--frozen-readiness", "--candidate-git-path", "--issued-commit",
+      "--index", "--stage",
+    ].includes(flag)) reject("USAGE");
     const key = flag.slice(2).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
-    options[key] = flag === "--stage" ? value : path.resolve(value);
+    if (flag === "--footage") options.footage.push(value);
+    else if (["--stage", "--candidate-git-path", "--issued-commit"].includes(flag)) options[key] = value;
+    else options[key] = path.resolve(value);
   }
   const needsRelease = ["issued", "dossier", "outputs"].includes(mode);
-  if (needsRelease && (!options.releaseManifest || !options.releaseDigest || !options.freezeTransaction)) reject("USAGE");
+  const releaseKeys = [
+    "releaseManifest", "releaseDigest", "freezeTransaction", "externalUat", "stagedUat", "stagedCandidate",
+    "stagedCandidateDigest", "stagedFrozen", "stagedFrozenDigest", "settings", "ciEvidence", "taskProofBefore",
+    "taskProofAfter", "candidateReadiness", "trace", "frozenReadiness", "candidateGitPath", "issuedCommit",
+  ];
+  if (needsRelease && (releaseKeys.some((key) => !options[key]) || options.footage.length < 1)) reject("USAGE");
   if (mode === "dossier" && (!options.input || !options.issued || options.index || options.stage)) reject("USAGE");
   if (mode === "issued" && (!options.input || options.issued || options.index || options.stage)) reject("USAGE");
   if (mode === "outputs" && (!options.index || !options.issued || !OUTPUT_ROLES[options.stage] || options.input)) reject("USAGE");
-  if (mode === "contract" && (options.input || options.issued || options.releaseManifest || options.releaseDigest || options.freezeTransaction || options.index || options.stage)) reject("USAGE");
+  if (mode === "contract" && (options.input || options.issued || options.releaseManifest || options.releaseDigest || options.freezeTransaction || options.index || options.stage || options.issuedCommit || options.footage.length)) reject("USAGE");
   return { mode, options };
 }
 
@@ -1137,19 +1393,21 @@ export function validateFiles({ mode, options }) {
   const rubricContract = validateRubricContract(rubricFile.value);
   const scenarioSha256 = digestBytes(scenarioFile.bytes);
   const rubricSha256 = digestBytes(rubricFile.bytes);
-  const releaseProof = mode === "contract" ? null : validateReleaseFiles(options.releaseManifest, options.releaseDigest, options.freezeTransaction);
+  const releaseProof = mode === "contract" ? null : validateReleaseFiles(options.releaseManifest, options.releaseDigest, options.freezeTransaction, options);
   if (mode === "issued") {
-    const issuedFile = readJson(options.input, "ISSUED_FILE");
+    const issuedFile = validateIssuedAnchor(options.input, options.issuedCommit);
     const issuedContract = validateIssuedContract(issuedFile.value, {
       draftContract: scenarioContract, draftSha256: scenarioSha256, rubricId: rubricContract.rubric.rubricId, releaseProof,
     });
+    validateIssuedCommitTime(issuedFile, issuedContract);
     return { status: "ok", mode, scenarios: issuedContract.scenarios.length, issuedSha256: digestBytes(issuedFile.bytes), draftSha256: scenarioSha256 };
   }
   if (mode === "dossier") {
-    const issuedFile = readJson(options.issued, "ISSUED_FILE");
+    const issuedFile = validateIssuedAnchor(options.issued, options.issuedCommit);
     const issuedContract = validateIssuedContract(issuedFile.value, {
       draftContract: scenarioContract, draftSha256: scenarioSha256, rubricId: rubricContract.rubric.rubricId, releaseProof,
     });
+    validateIssuedCommitTime(issuedFile, issuedContract);
     const issuedSha256 = digestBytes(issuedFile.bytes);
     const dossierFile = readJson(options.input, "DOSSIER_FILE");
     const validated = validateDossier(dossierFile.value, {
@@ -1158,13 +1416,18 @@ export function validateFiles({ mode, options }) {
     return { status: "ok", mode, scenarioId: validated.scenario.id, claimStatus: validated.dossier.claimStatus, scenarioSha256, issuedSha256, rubricSha256 };
   }
   if (mode === "outputs") {
-    const issuedFile = readJson(options.issued, "ISSUED_FILE");
-    validateIssuedContract(issuedFile.value, {
+    const issuedFile = validateIssuedAnchor(options.issued, options.issuedCommit);
+    const issuedContract = validateIssuedContract(issuedFile.value, {
       draftContract: scenarioContract, draftSha256: scenarioSha256, rubricId: rubricContract.rubric.rubricId, releaseProof,
     });
+    validateIssuedCommitTime(issuedFile, issuedContract);
     const issuedSha256 = digestBytes(issuedFile.bytes);
     const outputIndex = readJson(options.index, "OUTPUT_INDEX_FILE");
-    const validated = validateOutputIndex(outputIndex.value, { stage: options.stage, issuedSha256, releaseProof });
+    const dossierContext = {
+      scenarioContract, rubricContract, scenarioSha256, rubricSha256, issuedContract, issuedSha256,
+      issuedBytes: issuedFile.bytes, releaseProof,
+    };
+    const validated = validateOutputIndex(outputIndex.value, { stage: options.stage, issuedSha256, releaseProof, dossierContext });
     return { status: "ok", mode, stage: validated.stage, outputs: validated.outputs, issuedSha256, releaseSha256: releaseProof.sha256 };
   }
   return { status: "ok", mode, scenarios: scenarioContract.scenarios.length, matchedPairs: 3, scenarioSha256, rubricSha256 };

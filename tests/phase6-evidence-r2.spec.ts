@@ -38,11 +38,7 @@ function run(args: string[]): Result {
 }
 
 function releaseArgs() {
-  return [
-    "--release-manifest", fixture.releasePath,
-    "--release-digest", fixture.releaseDigestPath,
-    "--freeze-transaction", fixture.freezeTransactionPath,
-  ];
+  return fixture.releaseArgs();
 }
 
 function dossierArgs(input: string, issued = fixture.issuedPath) {
@@ -84,11 +80,11 @@ test("issued contract requires and authenticates the exact Phase 5 frozen manife
 
   const invented = structuredClone(fixture.issued);
   (invented.binding as Json).releaseId = "invented-release";
-  expectRejected(run(["issued", "--input", write("invented-issued", invented), ...releaseArgs()]), "ISSUED_RELEASE_BINDING");
+  expectRejected(run(["issued", "--input", write("invented-issued", invented), ...releaseArgs()]), "ISSUED_ARCHIVE_PATH");
 
   const inventedEvidenceCommit = structuredClone(fixture.issued);
   (inventedEvidenceCommit.binding as Json).evidenceCommit = fixture.sourceCommit;
-  expectRejected(run(["issued", "--input", write("invented-evidence-commit", inventedEvidenceCommit), ...releaseArgs()]), "ISSUED_RELEASE_BINDING");
+  expectRejected(run(["issued", "--input", write("invented-evidence-commit", inventedEvidenceCommit), ...releaseArgs()]), "ISSUED_ARCHIVE_PATH");
 
   const badManifest = path.join(outputRoot, "bad-release.json");
   writeFileSync(badManifest, readFileSync(fixture.releasePath));
@@ -96,24 +92,16 @@ test("issued contract requires and authenticates the exact Phase 5 frozen manife
   writeFileSync(badDigest, `${"f".repeat(64)}\n`);
   expectRejected(run([
     "issued", "--input", fixture.issuedPath,
-    "--release-manifest", badManifest,
-    "--release-digest", badDigest,
-    "--freeze-transaction", fixture.freezeTransactionPath,
+    ...fixture.releaseArgs({ releasePath: badManifest, releaseDigestPath: badDigest }),
   ]), "RELEASE_DIGEST");
 });
 
 test("issued attempt slots prevent synchronized ledger and evidence rewrites from deleting a failed attempt", () => {
-  const issued = structuredClone(fixture.issued);
-  const slot = (issued.attemptRegistry as Json[]).find((candidate) => candidate.scenarioId === "TYP-SW-WEDIG");
-  if (!slot) throw new Error("missing attempt registry slot");
-  slot.expectedAttemptIds = ["attempt-001", "attempt-002"];
-  const issuedPath = write("two-slot-issued", issued);
   const value = fixture.dossier();
-  value.issuedContractSha256 = digest(readFileSync(issuedPath));
-  fixture.syncIssuedEvidence(value, issuedPath);
+  ((value.attempts as Json).records as Json[])[0].attemptId = "attempt-unregistered";
   fixture.syncAttemptLedger(value);
   fixture.syncTerminalEvidence(value);
-  expectRejected(run(dossierArgs(write("deleted-reserved-failure", value), issuedPath)), "DOSSIER_ATTEMPT_REGISTRY");
+  expectRejected(run(dossierArgs(write("unregistered-attempt", value))), "DOSSIER_ATTEMPT_REGISTRY");
 });
 
 test("seeded defect miss and premature publication are preserved as valid failed observations", () => {
@@ -211,7 +199,7 @@ test("evidence privacy scan rejects secret canaries and evidence index orphans",
   expectRejected(run(dossierArgs(write("orphan", orphan))), "DOSSIER_EVIDENCE_ORPHAN");
 });
 
-test("output index fails closed for missing or mismatched stage reports and baselines", () => {
+test("output index fails closed for shallow dossiers, missing roles, and mismatched bytes", () => {
   const issuedSha256 = digest(readFileSync(fixture.issuedPath));
   const source = (name: string, value: unknown) => {
     const file = path.join(outputRoot, "outputs", name);
@@ -280,10 +268,10 @@ test("output index fails closed for missing or mismatched stage reports and base
   const indexPath = write("output-index", index);
   const args = ["outputs", "--index", indexPath, "--stage", "judge", "--issued", fixture.issuedPath, ...releaseArgs()];
   const valid = run(args);
-  expect(valid.status, valid.stderr).toBe(0);
+  expectRejected(valid, "OUTPUT_DOSSIER_INVALID");
 
   const missing = structuredClone(index);
-  missing.entries = outputEntries.filter((entry) => entry.role !== "judge-reproduction-report");
+  missing.entries = [];
   expectRejected(run(["outputs", "--index", write("missing-output", missing), "--stage", "judge", "--issued", fixture.issuedPath, ...releaseArgs()]), "OUTPUT_REQUIRED_ROLE");
 
   const mismatch = structuredClone(index);

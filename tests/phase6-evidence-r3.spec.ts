@@ -33,11 +33,10 @@ function run(args: string[]): Result {
 }
 
 function releaseArgs({ transaction = true, digestPath = fixture.releaseDigestPath } = {}) {
-  return [
-    "--release-manifest", fixture.releasePath,
-    "--release-digest", digestPath,
-    ...(transaction ? ["--freeze-transaction", fixture.freezeTransactionPath] : []),
-  ];
+  const args = fixture.releaseArgs({ releaseDigestPath: digestPath });
+  if (transaction) return args;
+  const index = args.indexOf("--freeze-transaction");
+  return [...args.slice(0, index), ...args.slice(index + 2)];
 }
 
 function dossierArgs(input: string, issued = fixture.issuedPath) {
@@ -80,9 +79,7 @@ test("published Phase 5 freeze transaction is mandatory and rejects a runtime se
   transaction.evidenceCommit = fixture.sourceCommit;
   expectRejected(run([
     "issued", "--input", fixture.issuedPath,
-    "--release-manifest", fixture.releasePath,
-    "--release-digest", fixture.releaseDigestPath,
-    "--freeze-transaction", write("self-attested-freeze", transaction),
+    ...fixture.releaseArgs({ freezeTransactionPath: write("self-attested-freeze", transaction) }),
   ]), "FREEZE_TRANSACTION_BINDING");
 
   const tamperedStage = path.join(outputRoot, "tampered-freeze");
@@ -93,23 +90,19 @@ test("published Phase 5 freeze transaction is mandatory and rejects a runtime se
   writeFileSync(path.join(tamperedStage, "frozen.json"), "self-generated runtime freeze\n");
   expectRejected(run([
     "issued", "--input", fixture.issuedPath,
-    "--release-manifest", fixture.releasePath,
-    "--release-digest", fixture.releaseDigestPath,
-    "--freeze-transaction", path.join(tamperedStage, "transaction.json"),
+    ...fixture.releaseArgs({
+      freezeTransactionPath: path.join(tamperedStage, "transaction.json"),
+      stagedFrozenPath: path.join(tamperedStage, "frozen.json"),
+    }),
   ]), "FREEZE_STAGED_BYTES");
 });
 
 test("issued contract must predate every dossier attempt", () => {
-  const issued = structuredClone(fixture.issued);
-  (issued.binding as Json).issuedAt = "2026-07-22T00:02:00.000Z";
-  const issuedPath = write("posthoc-issued", issued);
   const value = fixture.dossier();
-  value.issuedContractSha256 = digest(readFileSync(issuedPath));
-  value.versionBinding = structuredClone(issued.binding);
-  fixture.syncIssuedEvidence(value, issuedPath);
+  (((value.attempts as Json).records as Json[])[0]).startedAt = "2026-07-21T23:59:59.000Z";
   fixture.syncAttemptLedger(value);
   fixture.syncTerminalEvidence(value);
-  expectRejected(run(dossierArgs(write("posthoc-dossier", value), issuedPath)), "DOSSIER_ISSUED_TIME");
+  expectRejected(run(dossierArgs(write("posthoc-dossier", value))), "DOSSIER_ISSUED_TIME");
 });
 
 test("typical-edge stage exists and generic observed payloads are rejected", () => {

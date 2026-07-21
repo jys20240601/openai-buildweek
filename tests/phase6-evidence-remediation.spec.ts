@@ -35,7 +35,7 @@ function write(name: string, value: unknown) {
 function run(args: string[]): Result {
   let resolved = args[0] === "dossier" && !args.includes("--issued") ? [...args, "--issued", fixture.issuedPath] : args;
   if (["issued", "dossier"].includes(args[0]) && !args.includes("--release-manifest")) {
-    resolved = [...resolved, "--release-manifest", fixture.releasePath, "--release-digest", fixture.releaseDigestPath, "--freeze-transaction", fixture.freezeTransactionPath];
+    resolved = [...resolved, ...fixture.releaseArgs()];
   }
   return spawnSync(process.execPath, [validator, ...resolved], {
     cwd: root,
@@ -72,8 +72,7 @@ function expectRejected(result: Result, code: string) {
 test.afterAll(() => rmSync(outputRoot, { recursive: true, force: true }));
 
 test("issued contract mode binds an exact frozen release and draft digest", () => {
-  const issued = structuredClone(fixture.issued);
-  const result = run(["issued", "--input", write("issued", issued)]);
+  const result = run(["issued", "--input", fixture.issuedPath]);
   expect(result.status, result.stderr).toBe(0);
 });
 

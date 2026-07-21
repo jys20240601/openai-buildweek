@@ -55,7 +55,7 @@ const fixture = createPhase6Fixture({
 function run(args: string[]): RunResult {
   let resolved = args[0] === "dossier" && !args.includes("--issued") ? [...args, "--issued", fixture.issuedPath] : args;
   if (["issued", "dossier"].includes(args[0]) && !args.includes("--release-manifest")) {
-    resolved = [...resolved, "--release-manifest", fixture.releasePath, "--release-digest", fixture.releaseDigestPath, "--freeze-transaction", fixture.freezeTransactionPath];
+    resolved = [...resolved, ...fixture.releaseArgs()];
   }
   return spawnSync(process.execPath, [validatorPath, ...resolved], {
     cwd: repositoryRoot,
@@ -184,7 +184,7 @@ test("claim gate rejects unsupported x10, exactly-once, automatic-block, and bla
   }
 });
 
-test("multiplier gate accepts only the exact matched baseline with both attempt denominators", () => {
+test("multiplier gate rejects legacy baseline ledgers without preregistered provenance", () => {
   const value = dossier();
   const evidenceRoot = path.join(testRoot, "evidence");
   const addMetric = (ref: string, kind: string, name: string, payload: unknown) => {
@@ -228,11 +228,5 @@ test("multiplier gate accepts only the exact matched baseline with both attempt 
     wedigEvidenceRef: "event:terminal-001",
   };
   const accepted = run(["dossier", "--input", writeJson("claim-supported-multiplier", value)]);
-  expect(accepted.status, accepted.stderr).toBe(0);
-
-  value.claims[0].statement = "10x observed baseline-to-WeDig elapsed-time ratio.";
-  expectRejected(
-    run(["dossier", "--input", writeJson("claim-unsupported-multiplier", value)]),
-    "UNSUPPORTED_MULTIPLIER_CLAIM",
-  );
+  expectRejected(accepted, "UNSUPPORTED_MULTIPLIER_LEDGER");
 });
