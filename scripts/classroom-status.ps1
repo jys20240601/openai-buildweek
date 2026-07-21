@@ -52,6 +52,7 @@ $DataPath = Full-Path $DataPath
 $ArtifactRoot = Full-Path $ArtifactRoot
 $ReleaseManifestPath = Full-Path $ReleaseManifestPath
 $ReadinessPath = Full-Path $ReadinessPath
+$SnapshotPath = if ($Candidate) { "$ReadinessPath.candidate" } else { $ReadinessPath }
 
 $checkKeys = @("application", "database", "artifactStorage", "connectorCompatibility", "publicOrigin")
 $states = @{}
@@ -187,19 +188,19 @@ function Read-TunnelConnections {
 
 function Write-AtomicReadiness {
   param($Snapshot)
-  $parent = Split-Path $ReadinessPath -Parent
+  $parent = Split-Path $SnapshotPath -Parent
   New-Item -ItemType Directory -Force -Path $parent | Out-Null
-  $temporary = Join-Path $parent (".{0}.{1}.tmp" -f ([IO.Path]::GetFileName($ReadinessPath)), [Guid]::NewGuid().ToString("N"))
+  $temporary = Join-Path $parent (".{0}.{1}.tmp" -f ([IO.Path]::GetFileName($SnapshotPath)), [Guid]::NewGuid().ToString("N"))
   try {
     $source = ($Snapshot | ConvertTo-Json -Depth 8 -Compress) + [Environment]::NewLine
     [IO.File]::WriteAllText($temporary, $source, [Text.UTF8Encoding]::new($false))
     if ($SimulatePublishFailure) { throw "Simulated readiness publication interruption." }
-    if (Test-Path -LiteralPath $ReadinessPath) {
-      $backup = "$ReadinessPath.$([Guid]::NewGuid().ToString('N')).bak"
-      [IO.File]::Replace($temporary, $ReadinessPath, $backup)
+    if (Test-Path -LiteralPath $SnapshotPath) {
+      $backup = "$SnapshotPath.$([Guid]::NewGuid().ToString('N')).bak"
+      [IO.File]::Replace($temporary, $SnapshotPath, $backup)
       Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
     } else {
-      [IO.File]::Move($temporary, $ReadinessPath)
+      [IO.File]::Move($temporary, $SnapshotPath)
     }
   } finally {
     if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
@@ -209,7 +210,8 @@ function Write-AtomicReadiness {
 $manifest = Read-VerifiedManifest
 $localHealth = Read-Health $BaseUrl
 $publicHealth = Read-Health $PublicOrigin
-$databaseFacts = Read-DatabaseFacts
+$ProbeNodeVersion = try { Normalize-Version ([string](& $NodeExecutable --version 2>$null)) } catch { $null }
+$databaseFacts = if ($manifest -and $ProbeNodeVersion -ceq (Normalize-Version ([string]$manifest.versions.node))) { Read-DatabaseFacts } else { $null }
 
 if ($manifest -and $localHealth -and [string]$localHealth.buildId -ceq [string]$manifest.buildId -and
     [string]$localHealth.schemaVersion -ceq [string]$manifest.versions.schema) {
@@ -226,7 +228,7 @@ if ($states.database -eq "ready" -and (Test-ArtifactFacts $databaseFacts.artifac
 } else { $states.artifactStorage = "failed" }
 
 if (-not $ObservedNodeVersion) {
-  try { $ObservedNodeVersion = Normalize-Version ([string](& $NodeExecutable --version 2>$null)) } catch { $ObservedNodeVersion = $null }
+  $ObservedNodeVersion = $ProbeNodeVersion
 }
 if (-not $ObservedCodexVersion) {
   try { $ObservedCodexVersion = Normalize-Version ([string](& $CodexExecutable --version 2>$null)) } catch { $ObservedCodexVersion = $null }

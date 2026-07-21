@@ -7,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -19,6 +20,9 @@ const RELEASE_REPORT = ".planning/phases/05-durable-deployment-onboarding-and-re
 const EXTERNAL_UAT = ".planning/phases/05-durable-deployment-onboarding-and-release-freeze/05-EXTERNAL-UAT.md";
 const ARTIFACT_NAME = "phase5-node22-evidence";
 const WORKFLOW_PATH = ".github/workflows/ci.yml";
+const EXACT_NODE_VERSION = "22.23.1";
+const FREEZE_STAGE_DIR = ".data/phase5-freeze";
+const FREEZE_TRANSACTION = `${FREEZE_STAGE_DIR}/transaction.json`;
 const VERSION_KEYS = ["app", "connector", "node", "codex", "modelPolicy", "schema", "rubric"];
 const CHECK_KEYS = ["application", "database", "artifactStorage", "connectorCompatibility", "publicOrigin"];
 const REQUIRED_SOURCE_FILES = [
@@ -35,7 +39,16 @@ const REQUIRED_SOURCE_FILES = [
   WORKFLOW_PATH,
 ];
 const CANDIDATE_DIRTY_ALLOWLIST = new Set([MANIFEST, DIGEST, CI_EVIDENCE, RELEASE_REPORT]);
-const FREEZE_DIRTY_ALLOWLIST = new Set([...CANDIDATE_DIRTY_ALLOWLIST, EXTERNAL_UAT]);
+const FREEZE_STAGE_FILES = [
+  FREEZE_TRANSACTION,
+  `${FREEZE_STAGE_DIR}/candidate.json`,
+  `${FREEZE_STAGE_DIR}/candidate.json.sha256`,
+  `${FREEZE_STAGE_DIR}/frozen.json`,
+  `${FREEZE_STAGE_DIR}/frozen.json.sha256`,
+  `${FREEZE_STAGE_DIR}/external-uat.md`,
+];
+const FREEZE_DIRTY_ALLOWLIST = new Set([...CANDIDATE_DIRTY_ALLOWLIST, EXTERNAL_UAT, ...FREEZE_STAGE_FILES]);
+const EVIDENCE_COMMIT_ALLOWLIST = new Set([MANIFEST, DIGEST, CI_EVIDENCE]);
 const COMPATIBILITY = {
   node: ">=22.16.0 <25.0.0",
   codex: ">=0.144.0 <1.0.0",
@@ -118,6 +131,27 @@ function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
 }
 
+function samePath(left, right) {
+  const normalizedLeft = path.resolve(left), normalizedRight = path.resolve(right);
+  return process.platform === "win32"
+    ? normalizedLeft.toLowerCase() === normalizedRight.toLowerCase()
+    : normalizedLeft === normalizedRight;
+}
+
+function externalFile(target, code) {
+  if (!path.isAbsolute(target) || !existsSync(target)) reject(code);
+  let canonicalPath;
+  try {
+    if (lstatSync(path.resolve(target)).isSymbolicLink()) reject(code);
+    canonicalPath = realpathSync(target);
+  } catch {
+    reject(code);
+  }
+  const relative = path.relative(root, canonicalPath);
+  if ((!relative.startsWith("..") && !path.isAbsolute(relative)) || !lstatSync(canonicalPath).isFile()) reject(code);
+  return canonicalPath;
+}
+
 function atomicWrite(target, bytes) {
   mkdirSync(path.dirname(target), { recursive: true });
   const temporary = `${target}.${process.pid}-${randomBytes(6).toString("hex")}.tmp`;
@@ -169,6 +203,19 @@ function options(args, allowed, required = []) {
   return parsed;
 }
 
+function proofOptions(args, allowed, required = []) {
+  const trace = [], footage = [], ordinary = [];
+  for (let index = 0; index < args.length; index += 2) {
+    const key = args[index], value = args[index + 1];
+    if (!key?.startsWith("--") || value === undefined) reject("invalid-options");
+    if (key === "--trace-file") trace.push(value);
+    else if (key === "--footage-file") footage.push(value);
+    else ordinary.push(key, value);
+  }
+  if (trace.length > 1) reject("trace-proof-input");
+  return { parsed: options(ordinary, allowed, required), trace: trace[0], footage };
+}
+
 function verifyCandidate() {
   assertDirtyAllowlist(CANDIDATE_DIRTY_ALLOWLIST);
   const candidate = readManifest(false);
@@ -204,9 +251,7 @@ function prepare(args) {
     },
     compatibility: COMPATIBILITY,
   }, false);
-  if (!/^22\.\d+\.\d+$/.test(manifest.versions.node)) reject("candidate-node-not-22");
-  const [, nodeMinor] = manifest.versions.node.split(".").map(Number);
-  if (nodeMinor < 16) reject("candidate-node-not-22");
+  if (manifest.versions.node !== EXACT_NODE_VERSION) reject("candidate-node-not-exact");
   const bytes = canonical(manifest);
   atomicWrite(absolute(MANIFEST), bytes);
   atomicWrite(absolute(DIGEST), `${sha256(bytes)}\n`);
@@ -223,12 +268,36 @@ function validateCiEvidence(value, expected = {}) {
     !Number.isSafeInteger(value.runId) || value.runId < 1 || !Number.isSafeInteger(value.runAttempt) || value.runAttempt < 1 ||
     !iso(value.completedAt) || !iso(value.artifactExpiresAt) || Date.parse(value.artifactExpiresAt) <= Date.now() || Date.parse(value.artifactExpiresAt) <= Date.parse(value.completedAt) ||
     !exactKeys(value.runner, ["os", "architecture"]) || value.runner.os !== "Windows" || !safeIdentifier(value.runner.architecture) ||
-    !/^v22\.\d+\.\d+$/.test(value.nodeVersion) || !exactKeys(value.steps, STEP_KEYS) || STEP_KEYS.some((key) => value.steps[key] !== "passed")) reject("invalid-ci-evidence");
+    value.nodeVersion !== `v${EXACT_NODE_VERSION}` || !exactKeys(value.steps, STEP_KEYS) || STEP_KEYS.some((key) => value.steps[key] !== "passed")) reject("invalid-ci-evidence");
   if (expected.sourceCommit && value.headSha !== expected.sourceCommit) reject("ci-source-mismatch");
   if (expected.branch && value.branch !== expected.branch) reject("ci-branch-mismatch");
   if (expected.runId && value.runId !== expected.runId) reject("ci-run-mismatch");
   if (expected.runAttempt && value.runAttempt !== expected.runAttempt) reject("ci-attempt-mismatch");
+  if (expected.manifestNode && value.nodeVersion !== `v${expected.manifestNode}`) reject("ci-node-mismatch");
   return value;
+}
+
+function githubRepository() {
+  const remote = git(["remote", "get-url", "origin"]).stdout.trim();
+  const match = remote.match(/github\.com(?::|\/)([^/]+)\/([^/]+)$/i);
+  if (!match) reject("github-repository");
+  return `${match[1]}/${match[2].replace(/\.git$/i, "")}`;
+}
+
+function gh(args, code) {
+  const executable = process.env.WEDIG_GH_EXECUTABLE || "gh";
+  const prefix = process.env.WEDIG_GH_PREFIX ? [process.env.WEDIG_GH_PREFIX] : [];
+  const result = spawnSync(executable, [...prefix, ...args], { cwd: root, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+  if (result.status !== 0) reject(code);
+  return result.stdout;
+}
+
+function ghJson(args, code) {
+  try {
+    return JSON.parse(gh(args, code));
+  } catch {
+    reject(code);
+  }
 }
 
 function ingestCiEvidence(args) {
@@ -236,7 +305,28 @@ function ingestCiEvidence(args) {
   const sourceCommit = resolveCommit(parsed["--source-commit"]);
   const runId = Number(parsed["--run-id"]), runAttempt = Number(parsed["--run-attempt"]);
   if (!Number.isSafeInteger(runId) || runId < 1 || !Number.isSafeInteger(runAttempt) || runAttempt < 1) reject("invalid-ci-selector");
-  const directory = realpathSync(path.resolve(parsed["--download-dir"]));
+  const candidate = readManifest(false);
+  if (candidate.manifest.sourceCommit !== sourceCommit || candidate.manifest.versions.node !== EXACT_NODE_VERSION) reject("ci-source-mismatch");
+  let directory;
+  try {
+    directory = realpathSync(path.resolve(parsed["--download-dir"]));
+  } catch {
+    reject("ci-download-directory");
+  }
+  if (!lstatSync(directory).isDirectory() || lstatSync(directory).isSymbolicLink() || readdirSync(directory).length !== 0) reject("ci-download-not-empty");
+  const repository = githubRepository(), endpoint = `repos/${repository}/actions/runs/${runId}`;
+  const run = ghJson(["api", endpoint], "ci-run-query");
+  if (run?.id !== runId || run?.run_attempt !== runAttempt || run?.event !== "push" || run?.head_branch !== parsed["--branch"] ||
+    run?.head_sha !== sourceCommit || run?.status !== "completed" || run?.conclusion !== "success" || run?.path !== WORKFLOW_PATH) reject("ci-run-metadata");
+  const artifactList = ghJson(["api", `${endpoint}/artifacts`, "--paginate", "--slurp"], "ci-artifact-query");
+  const artifactPages = Array.isArray(artifactList) ? artifactList : [artifactList];
+  const artifacts = artifactPages.flatMap((page) => Array.isArray(page?.artifacts) ? page.artifacts : [])
+    .filter((artifact) => artifact?.name === ARTIFACT_NAME);
+  if (artifacts.length !== 1) reject("ci-artifact-cardinality");
+  const artifact = artifacts[0];
+  if (!Number.isSafeInteger(artifact?.id) || artifact.id < 1 || artifact.expired !== false || !iso(artifact.expires_at) ||
+    Date.parse(artifact.expires_at) <= Date.now() || artifact?.workflow_run?.id !== runId || artifact?.workflow_run?.head_sha !== sourceCommit) reject("ci-artifact-expired");
+  gh(["run", "download", String(runId), "--name", ARTIFACT_NAME, "--dir", directory], "ci-artifact-download");
   const entries = readdirSync(directory);
   if (entries.length !== 1 || entries[0] !== `${ARTIFACT_NAME}.json`) reject("ci-artifact-cardinality");
   const input = path.join(directory, entries[0]);
@@ -246,7 +336,9 @@ function ingestCiEvidence(args) {
     branch: parsed["--branch"],
     runId,
     runAttempt,
+    manifestNode: candidate.manifest.versions.node,
   });
+  if (value.artifactExpiresAt !== artifact.expires_at) reject("ci-artifact-expiry-mismatch");
   atomicWrite(absolute(CI_EVIDENCE), canonical(value));
   process.stdout.write(canonical(value));
 }
@@ -257,9 +349,11 @@ function verifyCi(args) {
   if (fromManifest > 1) reject("invalid-options");
   const parsed = options(filtered, ["--source-commit", "--input"]);
   if ((parsed["--source-commit"] === undefined) === (fromManifest === 0)) reject("missing-source-commit");
-  const sourceCommit = fromManifest ? readManifest().manifest.sourceCommit : resolveCommit(parsed["--source-commit"]);
+  const manifest = readManifest().manifest;
+  const sourceCommit = fromManifest ? manifest.sourceCommit : resolveCommit(parsed["--source-commit"]);
+  if (sourceCommit !== manifest.sourceCommit) reject("ci-source-mismatch");
   const input = path.resolve(parsed["--input"] || absolute(CI_EVIDENCE));
-  const value = validateCiEvidence(readJson(input, "invalid-ci-json"), { sourceCommit });
+  const value = validateCiEvidence(readJson(input, "invalid-ci-json"), { sourceCommit, manifestNode: manifest.versions.node });
   process.stdout.write(canonical(value));
 }
 
@@ -277,10 +371,18 @@ function recordEvidenceCommit(args) {
   assertDirtyAllowlist(CANDIDATE_DIRTY_ALLOWLIST);
   const { manifest } = readManifest(false);
   const evidenceCommit = resolveCommit(parsed["--evidence-commit"]);
-  if (evidenceCommit === manifest.sourceCommit || git(["merge-base", "--is-ancestor", manifest.sourceCommit, evidenceCommit], { allowFailure: true }).status !== 0) reject("invalid-evidence-commit");
+  if (evidenceCommit === manifest.sourceCommit || evidenceCommit !== resolveCommit("HEAD") ||
+    git(["merge-base", "--is-ancestor", manifest.sourceCommit, evidenceCommit], { allowFailure: true }).status !== 0) reject("invalid-evidence-commit");
+  const commits = git(["rev-list", "--reverse", "--parents", `${manifest.sourceCommit}..${evidenceCommit}`]).stdout.trim().split(/\r?\n/).filter(Boolean);
+  for (const row of commits) {
+    const parts = row.trim().split(/\s+/);
+    if (parts.length !== 2) reject("evidence-commit-paths");
+    const changed = git(["diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", parts[0]]).stdout.split(/\r?\n/).filter(Boolean).map((entry) => entry.replaceAll("\\", "/"));
+    if (changed.some((entry) => !EVIDENCE_COMMIT_ALLOWLIST.has(entry))) reject("evidence-commit-paths");
+  }
   const archived = git(["show", `${evidenceCommit}:${MANIFEST}`]).stdout;
   if (archived !== readFileSync(absolute(MANIFEST), "utf8")) reject("evidence-manifest-mismatch");
-  validateCiEvidence(JSON.parse(git(["show", `${evidenceCommit}:${CI_EVIDENCE}`]).stdout), { sourceCommit: manifest.sourceCommit });
+  validateCiEvidence(JSON.parse(git(["show", `${evidenceCommit}:${CI_EVIDENCE}`]).stdout), { sourceCommit: manifest.sourceCommit, manifestNode: manifest.versions.node });
   const state = { schemaVersion: 1, sourceCommit: manifest.sourceCommit, evidenceCommit };
   atomicWrite(absolute(RELEASE_REPORT), `# Phase 5 Release Evidence\n\n\`\`\`json\n${JSON.stringify(state, null, 2)}\n\`\`\`\n`);
   process.stdout.write(canonical({ sourceCommit: state.sourceCommit, evidenceCommit }));
@@ -292,64 +394,297 @@ function readEvidenceInput(target) {
   return { raw, value: JSON.parse(fenced ? fenced[1] : raw), fenced: Boolean(fenced) };
 }
 
-function writeEvidenceInput(target, input, value) {
+function renderEvidenceInput(input, value) {
   const json = JSON.stringify(value, null, 2);
-  atomicWrite(target, input.fenced ? input.raw.replace(/```json\s+[\s\S]*?\s+```/, `\`\`\`json\n${json}\n\`\`\``) : `${json}\n`);
+  return input.fenced ? input.raw.replace(/```json\s+[\s\S]*?\s+```/, `\`\`\`json\n${json}\n\`\`\``) : `${json}\n`;
 }
 
-function validateSettingsPath(settingsPath) {
-  if (!path.isAbsolute(settingsPath) || !existsSync(settingsPath)) reject("SettingsPath-invalid");
-  const canonicalPath = realpathSync(settingsPath);
-  const relative = path.relative(root, canonicalPath);
-  if (!relative.startsWith("..") && !path.isAbsolute(relative)) reject("SettingsPath-must-be-external");
-  const value = readJson(canonicalPath, "SettingsPath-invalid");
-  if (!value || typeof value !== "object" || Array.isArray(value)) reject("SettingsPath-invalid");
+function writeEvidenceInput(target, input, value) {
+  atomicWrite(target, renderEvidenceInput(input, value));
+}
+
+function existingPath(target, type, code) {
+  if (typeof target !== "string" || !path.isAbsolute(target) || !existsSync(target)) reject(code);
+  let canonicalPath;
+  try {
+    canonicalPath = realpathSync(target);
+  } catch {
+    reject(code);
+  }
+  const stats = lstatSync(canonicalPath);
+  if (stats.isSymbolicLink() || (type === "file" ? !stats.isFile() : !stats.isDirectory())) reject(code);
   return canonicalPath;
 }
 
-function validateCandidateReadiness(target, releaseId) {
+function validateSettingsPath(settingsPath, manifest) {
+  const canonicalPath = externalFile(settingsPath, "SettingsPath-invalid");
+  const raw = readFileSync(canonicalPath, "utf8"), value = readJson(canonicalPath, "SettingsPath-invalid");
+  const keys = ["projectRoot", "outputDir", "port", "databasePath", "artifactRoot", "skipOAuthCheck", "startupTimeoutSeconds", "expectedBuildId", "expectedSchemaVersion", "localOrigin", "publicOrigin", "server", "tunnel"];
+  if (!exactKeys(value, keys) || !exactKeys(value.server, ["executable", "arguments"]) ||
+    !exactKeys(value.tunnel, ["executable", "configPath", "name", "arguments", "metricsUrl"])) reject("SettingsPath-schema");
+  const projectRoot = existingPath(value.projectRoot, "directory", "SettingsPath-project");
+  const databasePath = existingPath(value.databasePath, "file", "SettingsPath-database");
+  const artifactRoot = existingPath(value.artifactRoot, "directory", "SettingsPath-artifacts");
+  const serverExecutable = existingPath(value.server.executable, "file", "SettingsPath-server");
+  const tunnelExecutable = existingPath(value.tunnel.executable, "file", "SettingsPath-tunnel");
+  const tunnelConfig = existingPath(value.tunnel.configPath, "file", "SettingsPath-tunnel");
+  const nextCli = path.join(root, "node_modules", "next", "dist", "bin", "next");
+  const expectedServerArguments = [nextCli, "start", "--hostname", "0.0.0.0", "--port", "3108"];
+  const expectedTunnelArguments = ["tunnel", "--config", tunnelConfig, "--metrics", "127.0.0.1:20242", "run", "wedig-prod"];
+  if (!samePath(projectRoot, root) || !samePath(path.resolve(value.outputDir), path.join(root, "02. output")) || value.port !== 3108 ||
+    value.skipOAuthCheck !== false || value.startupTimeoutSeconds !== 30 || value.expectedBuildId !== manifest.buildId ||
+    value.expectedSchemaVersion !== Number(manifest.versions.schema) || value.localOrigin !== "http://127.0.0.1:3108" ||
+    value.publicOrigin !== "https://wedig.dev" || !/node(?:\.exe)?$/i.test(serverExecutable) ||
+    !Array.isArray(value.server.arguments) || JSON.stringify(value.server.arguments) !== JSON.stringify(expectedServerArguments) ||
+    value.tunnel.name !== "wedig-prod" || value.tunnel.metricsUrl !== "http://127.0.0.1:20242/metrics" ||
+    !Array.isArray(value.tunnel.arguments) || JSON.stringify(value.tunnel.arguments.map((entry, index) => index === 2 ? existingPath(entry, "file", "SettingsPath-tunnel") : entry)) !== JSON.stringify(expectedTunnelArguments)) reject("SettingsPath-contract");
+  const identity = {
+    taskName: "WeDig Production",
+    taskPath: "\\",
+    projectRoot,
+    launcherPath: path.join(root, "scripts", "start-wedig-production.ps1"),
+    powershellPath: path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    port: 3108,
+    settingsPath: canonicalPath,
+    databasePath,
+    artifactRoot,
+    serverExecutable,
+    serverArguments: expectedServerArguments,
+    tunnelExecutable,
+    tunnelConfig,
+    tunnelArguments: expectedTunnelArguments,
+    releaseId: manifest.releaseId,
+    buildId: manifest.buildId,
+    schemaVersion: manifest.versions.schema,
+  };
+  return { canonicalPath, settingsSha256: sha256(raw), taskIdentitySha256: sha256(canonical(identity)) };
+}
+
+function powershell(args) {
+  const executable = process.env.WEDIG_POWERSHELL_EXECUTABLE || "powershell.exe";
+  const prefix = process.env.WEDIG_POWERSHELL_PREFIX ? [process.env.WEDIG_POWERSHELL_PREFIX] : [];
+  const result = spawnSync(executable, [...prefix, ...args], { cwd: root, encoding: "utf8" });
+  if (result.status !== 0) reject("task-status-failed");
+  let value;
+  try {
+    value = JSON.parse(result.stdout.trim());
+  } catch {
+    reject("task-status-invalid");
+  }
+  if (!exactKeys(value, ["mode", "taskName", "exact", "changed"]) || value.mode !== "status" ||
+    value.taskName !== "WeDig Production" || value.exact !== true || value.changed !== false) reject("task-status-invalid");
+}
+
+function captureTaskProof(args) {
+  const parsed = options(args, ["--SettingsPath", "--output"], ["--SettingsPath", "--output"]);
+  const candidate = readManifest(false), settings = validateSettingsPath(parsed["--SettingsPath"], candidate.manifest);
+  const output = path.resolve(parsed["--output"]), relative = path.relative(root, output);
+  if (!path.isAbsolute(parsed["--output"]) || (!relative.startsWith("..") && !path.isAbsolute(relative)) || existsSync(output)) reject("task-proof-output");
+  powershell(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", absolute("scripts/wedig-production-task.ps1"),
+    "-Mode", "Status", "-SettingsPath", settings.canonicalPath, "-Json"]);
+  const receipt = {
+    schemaVersion: 1,
+    observedAt: new Date().toISOString(),
+    releaseId: candidate.manifest.releaseId,
+    buildId: candidate.manifest.buildId,
+    settingsSha256: settings.settingsSha256,
+    taskIdentitySha256: settings.taskIdentitySha256,
+    status: "exact",
+  };
+  atomicWrite(output, canonical(receipt));
+  process.stdout.write(canonical(receipt));
+}
+
+function taskProof(target, settings, manifest, code) {
+  const value = readJson(externalFile(target, code), code);
+  if (!exactKeys(value, ["schemaVersion", "observedAt", "releaseId", "buildId", "settingsSha256", "taskIdentitySha256", "status"]) ||
+    value.schemaVersion !== 1 || !iso(value.observedAt) || value.releaseId !== manifest.releaseId || value.buildId !== manifest.buildId ||
+    value.settingsSha256 !== settings.settingsSha256 || value.taskIdentitySha256 !== settings.taskIdentitySha256 || value.status !== "exact") reject(code);
+  return value;
+}
+
+function validateReadiness(target, releaseId, mode) {
   const value = readJson(target, "candidate-readiness-invalid");
-  if (value.mode !== "candidate" || value.releaseId !== releaseId || value.ready !== true || !Array.isArray(value.rows) || value.rows.length !== CHECK_KEYS.length ||
+  if (value.mode !== mode || value.schemaVersion !== 1 || value.releaseId !== releaseId || value.ready !== true || !Array.isArray(value.rows) || value.rows.length !== CHECK_KEYS.length ||
     CHECK_KEYS.some((key) => !value.rows.some((row) => exactKeys(row, ["key", "state"]) && row.key === key && row.state === "ready"))) reject("candidate-readiness-invalid");
   if (!iso(value.observedAt) || Math.abs(Date.now() - Date.parse(value.observedAt)) > 5 * 60_000) reject("candidate-readiness-stale");
+  return value;
+}
+
+function archivedCandidate(state) {
+  const bytes = git(["show", `${state.evidenceCommit}:${MANIFEST}`]).stdout;
+  const digest = git(["show", `${state.evidenceCommit}:${DIGEST}`]).stdout.trim().toLowerCase();
+  if (!SHA256.test(digest) || sha256(bytes) !== digest) reject("candidate-evidence-drift");
+  const manifest = parseManifest(JSON.parse(bytes), false);
+  if (state.sourceCommit !== manifest.sourceCommit) reject("release-state-source-mismatch");
+  return { bytes, digest, manifest };
+}
+
+function validatorArguments(mode, input, manifestPath, digestPath, candidatePath, candidateDigestPath, proof) {
+  const args = [absolute("scripts/phase5-external-uat.mjs"), mode, "--input", input, "--manifest", manifestPath, "--manifest-sha256", digestPath];
+  if (mode !== "validate-candidate") args.push("--candidate-manifest", candidatePath, "--candidate-manifest-sha256", candidateDigestPath);
+  if (proof.trace) args.push("--trace-file", proof.trace);
+  for (const footage of proof.footage) args.push("--footage-file", footage);
+  return args;
+}
+
+function runValidator(mode, input, manifestPath, digestPath, candidatePath, candidateDigestPath, proof) {
+  const result = spawnSync(process.execPath, validatorArguments(mode, input, manifestPath, digestPath, candidatePath, candidateDigestPath, proof), {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 2 * 1024 * 1024,
+  });
+  if (result.status !== 0) reject(mode === "validate-candidate" ? "validate-candidate-failed" : "validate-frozen-failed");
+  let output;
+  try {
+    output = JSON.parse(result.stdout);
+  } catch {
+    reject("validator-output");
+  }
+  const expectedStage = mode === "validate-candidate" ? "candidate" : "frozen";
+  if (output?.valid !== true || output?.validationStage !== expectedStage) reject("validator-output");
+  return output;
+}
+
+function freezePaths() {
+  return {
+    directory: absolute(FREEZE_STAGE_DIR),
+    transaction: absolute(FREEZE_TRANSACTION),
+    candidate: absolute(`${FREEZE_STAGE_DIR}/candidate.json`),
+    candidateDigest: absolute(`${FREEZE_STAGE_DIR}/candidate.json.sha256`),
+    frozen: absolute(`${FREEZE_STAGE_DIR}/frozen.json`),
+    frozenDigest: absolute(`${FREEZE_STAGE_DIR}/frozen.json.sha256`),
+    uat: absolute(`${FREEZE_STAGE_DIR}/external-uat.md`),
+  };
+}
+
+function validateTransaction(value) {
+  const keys = ["schemaVersion", "status", "sourceCommit", "evidenceCommit", "releaseId", "candidateManifestSha256", "frozenManifestSha256", "beforeUatSha256", "afterUatSha256", "frozenAt"];
+  if (!exactKeys(value, keys) || value.schemaVersion !== 1 || !["validated", "published"].includes(value.status) ||
+    !SHA40.test(value.sourceCommit) || !SHA40.test(value.evidenceCommit) || !safeIdentifier(value.releaseId) ||
+    !SHA256.test(value.candidateManifestSha256) || !SHA256.test(value.frozenManifestSha256) ||
+    !SHA256.test(value.beforeUatSha256) || !SHA256.test(value.afterUatSha256) || !iso(value.frozenAt)) reject("freeze-transaction-invalid");
+  return value;
+}
+
+function validateStaged(paths, transaction, candidate) {
+  const candidateBytes = readFileSync(paths.candidate, "utf8"), candidateDigest = readFileSync(paths.candidateDigest, "utf8").trim();
+  const frozenBytes = readFileSync(paths.frozen, "utf8"), frozenDigest = readFileSync(paths.frozenDigest, "utf8").trim();
+  const uatBytes = readFileSync(paths.uat, "utf8");
+  if (candidateBytes !== candidate.bytes || candidateDigest !== candidate.digest || sha256(candidateBytes) !== candidateDigest ||
+    frozenDigest !== transaction.frozenManifestSha256 || sha256(frozenBytes) !== frozenDigest || sha256(uatBytes) !== transaction.afterUatSha256) reject("freeze-stage-drift");
+}
+
+function publishOne(target, before, after, label) {
+  const current = readFileSync(target, "utf8");
+  if (current === after) return;
+  if (current !== before) reject("freeze-publish-conflict");
+  atomicWrite(target, after);
+  if (process.env.WEDIG_FREEZE_INTERRUPT_AFTER === label) reject("freeze-interrupted");
 }
 
 function freeze(args) {
-  const parsed = options(args, ["--input", "--manifest-sha256", "--candidate-readiness", "--SettingsPath", "--frozen-at"], ["--input", "--manifest-sha256", "--candidate-readiness", "--SettingsPath", "--frozen-at"]);
+  const proof = proofOptions(args,
+    ["--input", "--manifest-sha256", "--candidate-readiness", "--SettingsPath", "--task-proof-before", "--task-proof-after", "--frozen-at"],
+    ["--input", "--manifest-sha256", "--candidate-readiness", "--SettingsPath", "--task-proof-before", "--task-proof-after", "--frozen-at"]);
+  const parsed = proof.parsed, uatPath = path.resolve(parsed["--input"]), paths = freezePaths();
+  if (!samePath(uatPath, absolute(EXTERNAL_UAT)) || !samePath(parsed["--manifest-sha256"], absolute(DIGEST))) reject("freeze-fixed-path");
   assertDirtyAllowlist(FREEZE_DIRTY_ALLOWLIST);
-  const candidate = readManifest(false);
-  const state = reportState();
-  if (state.sourceCommit !== candidate.manifest.sourceCommit) reject("release-state-source-mismatch");
-  const archivedBytes = git(["show", `${state.evidenceCommit}:${MANIFEST}`]).stdout;
-  const archivedDigest = git(["show", `${state.evidenceCommit}:${DIGEST}`]).stdout.trim();
-  if (archivedBytes !== candidate.bytes || archivedDigest !== candidate.digest) reject("candidate-evidence-drift");
-  validateSettingsPath(parsed["--SettingsPath"]);
-  validateCandidateReadiness(path.resolve(parsed["--candidate-readiness"]), candidate.manifest.releaseId);
-  const validator = spawnSync(process.execPath, [absolute("scripts/phase5-external-uat.mjs"), "validate-candidate", "--input", parsed["--input"], "--manifest", absolute(MANIFEST), "--manifest-sha256", parsed["--manifest-sha256"]], { cwd: root, encoding: "utf8" });
-  if (validator.status !== 0) reject("validate-candidate-failed");
-  const uatPath = path.resolve(parsed["--input"]), uat = readEvidenceInput(uatPath);
-  if (uat.value?.candidate?.manifestSha256 !== candidate.digest || uat.value?.candidate?.frozenManifestSha256 !== null) reject("candidate-uat-digest-mismatch");
-  const journeyEndedAt = uat.value?.timing?.endedAt;
-  const rebootEndedAt = uat.value?.timing?.rebootEndedAt;
-  if (!iso(journeyEndedAt) || !iso(rebootEndedAt) || !iso(parsed["--frozen-at"]) ||
-    Date.parse(parsed["--frozen-at"]) < Math.max(Date.parse(journeyEndedAt), Date.parse(rebootEndedAt))) reject("freeze-before-uat");
-  const frozen = { ...candidate.manifest, frozen: true, frozenAt: parsed["--frozen-at"] };
-  const frozenBytes = canonical(parseManifest(frozen, true)), frozenDigest = sha256(frozenBytes);
-  const beforeUatHash = sha256(uat.raw);
-  uat.value.candidate.frozenManifestSha256 = frozenDigest;
-  writeEvidenceInput(uatPath, uat, uat.value);
-  atomicWrite(absolute(MANIFEST), frozenBytes);
-  atomicWrite(absolute(DIGEST), `${frozenDigest}\n`);
-  process.stdout.write(canonical({ sourceCommit: state.sourceCommit, evidenceCommit: state.evidenceCommit, manifestSha256: candidate.digest, frozenManifestSha256: frozenDigest, beforeUatSha256: beforeUatHash, afterUatSha256: sha256(readFileSync(uatPath)) }));
+  const state = reportState(), candidate = archivedCandidate(state);
+  validateCiEvidence(readJson(absolute(CI_EVIDENCE), "invalid-ci-json"), { sourceCommit: candidate.manifest.sourceCommit, manifestNode: candidate.manifest.versions.node });
+  const settings = validateSettingsPath(parsed["--SettingsPath"], candidate.manifest);
+  const beforeTask = taskProof(parsed["--task-proof-before"], settings, candidate.manifest, "task-proof-before");
+  const afterTask = taskProof(parsed["--task-proof-after"], settings, candidate.manifest, "task-proof-after");
+  if (beforeTask.taskIdentitySha256 !== afterTask.taskIdentitySha256) reject("task-identity-drift");
+  if (!path.resolve(parsed["--candidate-readiness"]).toLowerCase().endsWith(".candidate")) reject("candidate-readiness-invalid");
+  validateReadiness(path.resolve(parsed["--candidate-readiness"]), candidate.manifest.releaseId, "candidate");
+
+  let transaction;
+  const resumed = existsSync(paths.transaction);
+  if (resumed) {
+    transaction = validateTransaction(readJson(paths.transaction, "freeze-transaction-invalid"));
+    if (transaction.sourceCommit !== state.sourceCommit || transaction.evidenceCommit !== state.evidenceCommit ||
+      transaction.candidateManifestSha256 !== candidate.digest || transaction.frozenAt !== parsed["--frozen-at"]) reject("freeze-transaction-conflict");
+    validateStaged(paths, transaction, candidate);
+  } else {
+    const liveCandidate = readManifest(false);
+    if (liveCandidate.bytes !== candidate.bytes || liveCandidate.digest !== candidate.digest) reject("candidate-evidence-drift");
+    const uat = readEvidenceInput(uatPath);
+    if (uat.value?.candidate?.manifestSha256 !== candidate.digest || uat.value?.candidate?.frozenManifestSha256 !== null) reject("candidate-uat-digest-mismatch");
+    const journeyEndedAt = uat.value?.timing?.endedAt, rebootEndedAt = uat.value?.timing?.rebootEndedAt;
+    if (!iso(journeyEndedAt) || !iso(rebootEndedAt) || !iso(parsed["--frozen-at"]) ||
+      Date.parse(rebootEndedAt) < Date.parse(journeyEndedAt) || Date.parse(parsed["--frozen-at"]) < Date.parse(rebootEndedAt) ||
+      Date.parse(beforeTask.observedAt) > Date.parse(rebootEndedAt) || Date.parse(afterTask.observedAt) < Date.parse(rebootEndedAt)) reject("freeze-before-uat");
+    runValidator("validate-candidate", uatPath, absolute(MANIFEST), absolute(DIGEST), undefined, undefined, proof);
+    const frozen = { ...candidate.manifest, frozen: true, frozenAt: parsed["--frozen-at"] };
+    const frozenBytes = canonical(parseManifest(frozen, true)), frozenDigest = sha256(frozenBytes);
+    const updated = structuredClone(uat.value);
+    updated.candidate.frozenManifestSha256 = frozenDigest;
+    const updatedUat = renderEvidenceInput(uat, updated);
+    rmSync(paths.directory, { recursive: true, force: true });
+    mkdirSync(paths.directory, { recursive: true });
+    atomicWrite(paths.candidate, candidate.bytes);
+    atomicWrite(paths.candidateDigest, `${candidate.digest}\n`);
+    atomicWrite(paths.frozen, frozenBytes);
+    atomicWrite(paths.frozenDigest, `${frozenDigest}\n`);
+    atomicWrite(paths.uat, updatedUat);
+    runValidator("validate", paths.uat, paths.frozen, paths.frozenDigest, paths.candidate, paths.candidateDigest, proof);
+    transaction = {
+      schemaVersion: 1,
+      status: "validated",
+      sourceCommit: state.sourceCommit,
+      evidenceCommit: state.evidenceCommit,
+      releaseId: candidate.manifest.releaseId,
+      candidateManifestSha256: candidate.digest,
+      frozenManifestSha256: frozenDigest,
+      beforeUatSha256: sha256(uat.raw),
+      afterUatSha256: sha256(updatedUat),
+      frozenAt: parsed["--frozen-at"],
+    };
+    atomicWrite(paths.transaction, canonical(transaction));
+  }
+
+  runValidator("validate", paths.uat, paths.frozen, paths.frozenDigest, paths.candidate, paths.candidateDigest, proof);
+  publishOne(absolute(MANIFEST), candidate.bytes, readFileSync(paths.frozen, "utf8"), "manifest");
+  publishOne(absolute(DIGEST), `${candidate.digest}\n`, readFileSync(paths.frozenDigest, "utf8"), "digest");
+  const currentUat = readFileSync(uatPath, "utf8");
+  const stagedUat = readFileSync(paths.uat, "utf8");
+  if (currentUat !== stagedUat) {
+    if (sha256(currentUat) !== transaction.beforeUatSha256) reject("freeze-publish-conflict");
+    atomicWrite(uatPath, stagedUat);
+    if (process.env.WEDIG_FREEZE_INTERRUPT_AFTER === "uat") reject("freeze-interrupted");
+  }
+  runValidator("validate", uatPath, absolute(MANIFEST), absolute(DIGEST), paths.candidate, paths.candidateDigest, proof);
+  transaction.status = "published";
+  atomicWrite(paths.transaction, canonical(transaction));
+  process.stdout.write(canonical({
+    sourceCommit: state.sourceCommit,
+    evidenceCommit: state.evidenceCommit,
+    manifestSha256: candidate.digest,
+    frozenManifestSha256: transaction.frozenManifestSha256,
+    beforeUatSha256: transaction.beforeUatSha256,
+    afterUatSha256: transaction.afterUatSha256,
+    resumed,
+  }));
 }
 
-function verifyFrozen() {
+function verifyFrozen(args) {
+  const proof = proofOptions(args, ["--frozen-readiness"], ["--frozen-readiness"]);
   assertDirtyAllowlist(FREEZE_DIRTY_ALLOWLIST);
-  const frozen = readManifest(true), state = reportState();
-  const archived = parseManifest(JSON.parse(git(["show", `${state.evidenceCommit}:${MANIFEST}`]).stdout), false);
-  for (const key of Object.keys(archived)) if (!new Set(["frozen", "frozenAt"]).has(key) && JSON.stringify(archived[key]) !== JSON.stringify(frozen.manifest[key])) reject("frozen-field-drift");
-  const uat = readEvidenceInput(absolute(EXTERNAL_UAT)).value;
-  if (uat?.candidate?.manifestSha256 !== sha256(git(["show", `${state.evidenceCommit}:${MANIFEST}`]).stdout) || uat?.candidate?.frozenManifestSha256 !== frozen.digest) reject("frozen-uat-digest-mismatch");
+  const frozen = readManifest(true), state = reportState(), candidate = archivedCandidate(state), paths = freezePaths();
+  if (frozen.manifest.sourceCommit !== state.sourceCommit) reject("release-state-source-mismatch");
+  for (const key of Object.keys(candidate.manifest)) if (!new Set(["frozen", "frozenAt"]).has(key) && JSON.stringify(candidate.manifest[key]) !== JSON.stringify(frozen.manifest[key])) reject("frozen-field-drift");
+  validateCiEvidence(readJson(absolute(CI_EVIDENCE), "invalid-ci-json"), { sourceCommit: state.sourceCommit, manifestNode: frozen.manifest.versions.node });
+  const uat = readEvidenceInput(absolute(EXTERNAL_UAT));
+  const journeyEndedAt = uat.value?.timing?.endedAt, rebootEndedAt = uat.value?.timing?.rebootEndedAt;
+  if (uat.value?.candidate?.manifestSha256 !== candidate.digest || uat.value?.candidate?.frozenManifestSha256 !== frozen.digest ||
+    !iso(journeyEndedAt) || !iso(rebootEndedAt) || Date.parse(rebootEndedAt) < Date.parse(journeyEndedAt) ||
+    Date.parse(frozen.manifest.frozenAt) < Date.parse(rebootEndedAt)) reject("frozen-uat-digest-mismatch");
+  validateReadiness(path.resolve(proof.parsed["--frozen-readiness"]), frozen.manifest.releaseId, "frozen");
+  mkdirSync(paths.directory, { recursive: true });
+  atomicWrite(paths.candidate, candidate.bytes);
+  atomicWrite(paths.candidateDigest, `${candidate.digest}\n`);
+  runValidator("validate", absolute(EXTERNAL_UAT), absolute(MANIFEST), absolute(DIGEST), paths.candidate, paths.candidateDigest, proof);
   process.stdout.write(canonical({ verified: true, releaseId: frozen.manifest.releaseId, sourceCommit: state.sourceCommit, evidenceCommit: state.evidenceCommit }));
 }
 
@@ -366,7 +701,7 @@ async function publicSmoke(args) {
   const health = await healthResponse.json(), posts = await postsResponse.json();
   const expectedState = candidate.manifest.frozen ? "ready" : "not_frozen";
   if (health.buildId !== candidate.manifest.buildId || String(health.schemaVersion) !== candidate.manifest.versions.schema || !Array.isArray(posts?.posts)) reject("public-smoke-identity");
-  let matched = false;
+  const matchingPosts = [];
   for (const post of posts.posts.slice(0, 100)) {
     if (typeof post?.slug !== "string") continue;
     const releaseUrl = new URL("/api/release", origin);
@@ -374,10 +709,30 @@ async function publicSmoke(args) {
     const response = await fetch(releaseUrl, { signal: AbortSignal.timeout(5_000) });
     if (!response.ok) continue;
     const release = await response.json();
-    if (release.releaseId === candidate.manifest.releaseId && release.state === expectedState) { matched = true; break; }
+    if (release.releaseId === candidate.manifest.releaseId && release.state === expectedState) matchingPosts.push(post.slug);
   }
-  if (!matched) reject("public-smoke-identity");
-  process.stdout.write(canonical({ verified: true, state: expectedState, releaseId: candidate.manifest.releaseId }));
+  if (!matchingPosts.length) reject("public-smoke-identity");
+  let artifactVerified = false;
+  if (candidate.manifest.frozen) {
+    const uat = readEvidenceInput(absolute(EXTERNAL_UAT)).value, expectedSha = uat?.result?.artifactSha256;
+    const expectedRevision = uat?.result?.artifactRevision;
+    if (uat?.result?.releaseId !== candidate.manifest.releaseId || !SHA256.test(expectedSha) ||
+      expectedSha !== uat?.result?.publicDownloadSha256 || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) reject("public-smoke-uat");
+    const matches = [];
+    for (const slug of matchingPosts) {
+      const response = await fetch(new URL(`/api/posts/${encodeURIComponent(slug)}/artifacts`, origin), { signal: AbortSignal.timeout(5_000) });
+      if (!response.ok) continue;
+      const list = await response.json();
+      if (!Array.isArray(list?.artifacts)) continue;
+      for (const artifact of list.artifacts) if (artifact?.sha256 === expectedSha && artifact?.revisionNumber === expectedRevision && typeof artifact?.id === "string") matches.push({ slug, artifact });
+    }
+    if (matches.length !== 1) reject("public-smoke-artifact");
+    const match = matches[0];
+    const download = await fetch(new URL(`/api/posts/${encodeURIComponent(match.slug)}/artifacts/${encodeURIComponent(match.artifact.id)}?download=1`, origin), { signal: AbortSignal.timeout(5_000) });
+    if (!download.ok || sha256(Buffer.from(await download.arrayBuffer())) !== expectedSha) reject("public-smoke-checksum");
+    artifactVerified = true;
+  }
+  process.stdout.write(canonical({ verified: true, artifactVerified, state: expectedState, releaseId: candidate.manifest.releaseId }));
 }
 
 async function main() {
@@ -387,8 +742,9 @@ async function main() {
   if (command === "ingest-ci-evidence") return ingestCiEvidence(args);
   if (command === "verify-ci-evidence") return verifyCi(args);
   if (command === "record-evidence-commit") return recordEvidenceCommit(args);
+  if (command === "capture-task-proof") return captureTaskProof(args);
   if (command === "freeze") return freeze(args);
-  if (command === "verify-frozen") return verifyFrozen();
+  if (command === "verify-frozen") return verifyFrozen(args);
   if (command === "public-smoke") return publicSmoke(args);
   reject("command");
 }

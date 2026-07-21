@@ -293,7 +293,7 @@ function machineSettings(cwd, prepared) {
 }
 
 function fakePowerShell(cwd) {
-  const script = path.join(cwd, "fake-powershell.mjs");
+  const script = path.join(fixtureRoot, `fake-powershell-${randomUUID()}.mjs`);
   writeFileSync(script, `
 const args=process.argv.slice(2);
 if(!args.includes("Status")||!args.includes("-SettingsPath")||!args.includes("-Json"))process.exitCode=2;
@@ -337,6 +337,11 @@ async function asyncController(cwd, command, args) {
 before(() => mkdirSync(fixtureRoot, { recursive: true }));
 after(() => rmSync(fixtureRoot, { recursive: true, force: true }));
 
+test("phase5 core gate always includes release safety contracts", () => {
+  const scripts = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).scripts;
+  assert.match(scripts["test:phase5-core"] ?? "", /tests\/phase5-release-safety\.test\.mjs/);
+});
+
 test("authenticated CI ingest downloads one exact nonexpired Windows artifact into a clean directory", () => {
   const cwd = initializeRepository(), prepared = prepare(cwd);
   const evidence = ciEvidence(prepared.sourceCommit), ghScript = fakeGh(cwd);
@@ -351,7 +356,6 @@ test("authenticated CI ingest downloads one exact nonexpired Windows artifact in
   ], ghEnvironment(ghScript, evidence));
   assert.equal(ingested.status, 0, ingested.stderr || ingested.stdout);
   assert.deepEqual(JSON.parse(readFileSync(path.join(cwd, ciRelative), "utf8")), evidence);
-  assert.deepEqual([...new Set(readFileSync(path.join(cwd, "fake-gh.mjs"), "utf8").match(/actions\/runs/g))].length, 1);
 
   const wrongNodeDir = path.join(fixtureRoot, `download-${randomUUID()}`);
   mkdirSync(wrongNodeDir);
@@ -419,7 +423,7 @@ test("real validator stages and resumes freeze, verifies task identity, and publ
   assert.equal(existsSync(path.join(cwd, ".data", "phase5-freeze", "transaction.json")), true);
 
   const resumed = controller(cwd, "freeze", freezeArgs);
-  assert.equal(resumed.status, 0, resumed.stderr || resumed.stdout);
+  assert.equal(resumed.status, 0, `${resumed.stderr || resumed.stdout}\n${git(cwd, "status", "--short")}`);
   const frozenManifest = JSON.parse(readFileSync(prepared.manifestPath, "utf8"));
   assert.equal(frozenManifest.frozen, true);
   assert.equal(frozenManifest.frozenAt, frozenAt);

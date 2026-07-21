@@ -659,10 +659,11 @@ test("readiness always emits five safe rows and atomically retains the last comp
   const candidate = parseJson(runPowerShell(readinessPath, ["-SettingsPath", configPath, "-Candidate", "-Json"]));
   expect(candidate).toMatchObject({ mode: "candidate", releaseId, ready: true });
   expect((candidate.rows as Array<{ state: string }>).every((row) => row.state === "ready")).toBe(true);
-  const candidateSnapshot = JSON.parse(readFileSync(snapshotPath, "utf8"));
+  const candidateSnapshotPath = `${snapshotPath}.candidate`;
+  const candidateSnapshot = JSON.parse(readFileSync(candidateSnapshotPath, "utf8"));
   expect(candidateSnapshot.releaseId).toBe(releaseId);
   expect(Object.values(candidateSnapshot.checks).every((value) => JSON.stringify(value) === '{"state":"ready"}')).toBe(true);
-  const candidatePublished = readFileSync(snapshotPath, "utf8");
+  expect(readFileSync(snapshotPath, "utf8")).toBe(previous);
 
   const unsafeCanary = `${fixtureRoot}-must-not-leak`;
   const unsafeManifestSource = `${JSON.stringify({ ...manifest, releaseId: unsafeCanary }, null, 2)}\n`;
@@ -673,7 +674,7 @@ test("readiness always emits five safe rows and atomically retains the last comp
   const rejectedOutput = JSON.parse(rejected.stdout.trim());
   expect(rejectedOutput).toMatchObject({ releaseId: null, ready: false });
   expect(JSON.stringify(rejectedOutput)).not.toContain(unsafeCanary);
-  expect(readFileSync(snapshotPath, "utf8")).toBe(candidatePublished);
+  expect(readFileSync(snapshotPath, "utf8")).toBe(previous);
   writeFileSync(manifestPath, manifestSource);
   writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(manifestSource).digest("hex")}\n`);
 
