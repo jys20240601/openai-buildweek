@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { createHash, randomUUID } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const controllerPath = path.join(root, "scripts", "phase5-release.mjs");
+const dispatcherPath = path.join(root, "scripts", "phase5-ops-fixtures.cjs");
+const fixtureRoot = path.join(root, "test-results", `phase5-release-core-${process.pid}`);
+const evidenceRelative = ".planning/phases/05-durable-deployment-onboarding-and-release-freeze/05-CI-EVIDENCE.json";
+
+function run(executable, args, cwd = root) {
+  return spawnSync(executable, args, { cwd, env: process.env, encoding: "utf8", timeout: 30_000 });
+}
+
+function git(cwd, ...args) {
+  const result = run("git", args, cwd);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  return result.stdout.trim();
+}
+
+function controller(cwd, command, ...args) {
+  return run(process.execPath, [controllerPath, command, ...args], cwd);
+}
+
+function writeJson(target, value) {
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+}
+
+function initRepository() {
+  const cwd = path.join(fixtureRoot, randomUUID());
+  mkdirSync(path.join(cwd, "scripts"), { recursive: true });
+  copyFileSync(controllerPath, path.join(cwd, "scripts", "phase5-release.mjs"));
+  for (const name of ["phase5-ops-fixtures.cjs", "classroom-status.ps1", "wedig-production-task.ps1", "phase5-external-uat.mjs", "wedig-scheduler-roundtrip.ps1", "phase5-backup-restore.mjs", "phase5-trace-export.mjs", "phase5-load.mjs"])
+    writeFileSync(path.join(cwd, "scripts", name), `fixture ${name}\n`, "utf8");
+  writeJson(path.join(cwd, "package.json"), { name: "fixture", version: "1.0.0" });
+  mkdirSync(path.join(cwd, ".github", "workflows"), { recursive: true });
+  writeFileSync(path.join(cwd, ".github", "workflows", "ci.yml"), "name: CI\n", "utf8");
+  git(cwd, "init", "--initial-branch=worktree-agent-phase5-fixture");
+  git(cwd, "config", "user.email", "phase5@example.invalid");
+  git(cwd, "config", "user.name", "Phase 5 Fixture");
+  git(cwd, "add", ".github/workflows/ci.yml", "package.json", "scripts");
+  git(cwd, "commit", "-m", "fixture source");
+  return cwd;
+}
+
+function evidence(sourceCommit, overrides = {}) {
+  return {
+    schemaVersion: 1,
+    artifactName: "phase5-node22-evidence",
+    workflowPath: ".github/workflows/ci.yml",
+    eventName: "push",
+    branch: `phase5-candidate/${sourceCommit.slice(0, 12)}`,
+    headSha: sourceCommit,
+    runId: 123456,
+    runAttempt: 1,
+    conclusion: "success",
+    artifactExpiresAt: "2099-07-29T00:30:00.000Z",
+    runner: { os: "Windows", architecture: "X64" },
+    nodeVersion: "v22.23.1",
+    steps: { npmCi: "passed", dependencyTree: "passed", chromiumInstall: "passed", testRelease: "passed", schedulerRoundTrip: "passed" },
+    completedAt: "2026-07-22T00:30:00.000Z",
+    ...overrides,
+  };
+}
+
+before(() => mkdirSync(fixtureRoot, { recursive: true }));
+after(() => rmSync(fixtureRoot, { recursive: true, force: true }));
+
+test("dispatcher rejects missing zero-test and all-skipped JSON reports", () => {
+  assert.equal(existsSync(dispatcherPath), true, "PHASE5_RED_DISPATCHER_MISSING");
+  const report = path.join(fixtureRoot, "report.json");
+  const validate = () => run(process.execPath, [dispatcherPath, "validate-report", "readiness", report]);
+  assert.notEqual(validate().status, 0);
+  for (const [stats, status] of [
+    [{ expected: 0, skipped: 0, unexpected: 0, flaky: 0 }, 1],
+    [{ expected: 0, skipped: 2, unexpected: 0, flaky: 0 }, 1],
+    [{ expected: 2, skipped: 0, unexpected: 0, flaky: 0 }, 0],
+  ]) {
+    writeJson(report, { stats, suites: [] });
+    status ? assert.notEqual(validate().status, 0) : assert.equal(validate().status, 0);
+  }
+});
+
+test("controller separates source/evidence commits and requires exact Windows Node 22 proof", () => {
+  assert.equal(existsSync(controllerPath), true, "PHASE5_RED_RELEASE_CONTROLLER_MISSING");
+  const cwd = initRepository();
+  const sourceCommit = git(cwd, "rev-parse", "HEAD");
+  const prepare = controller(cwd, "prepare", "--source-commit", "HEAD", "--release-id", `wedig-${sourceCommit.slice(0, 12)}`, "--build-id", "phase5-build-01", "--app-version", "1.0.0", "--connector-version", "1.0.0", "--node-version", "22.23.1", "--codex-version", "0.144.6", "--model-policy-version", "codex-room-policy-v1", "--schema-version", "14", "--rubric-version", "buildweek-evidence-v1", "--created-at", "2026-07-22T00:00:00.000Z");
+  assert.equal(prepare.status, 0, prepare.stderr || prepare.stdout);
+  const manifestPath = path.join(cwd, "release", "wedig-release.json");
+  const bytes = readFileSync(manifestPath, "utf8"), manifest = JSON.parse(bytes);
+  assert.deepEqual({ sourceCommit: manifest.sourceCommit, frozen: manifest.frozen, frozenAt: manifest.frozenAt }, { sourceCommit, frozen: false, frozenAt: null });
+  assert.equal(readFileSync(`${manifestPath}.sha256`, "utf8").trim(), createHash("sha256").update(bytes).digest("hex"));
+  assert.equal(controller(cwd, "verify-candidate").status, 0);
+  mkdirSync(path.join(cwd, "src"));
+  writeFileSync(path.join(cwd, "src", "dirty.ts"), "dirty\n");
+  const dirty = controller(cwd, "verify-candidate");
+  assert.notEqual(dirty.status, 0);
+  assert.match(dirty.stderr, /dirty-source/);
+  rmSync(path.join(cwd, "src"), { recursive: true, force: true });
+
+  const download = path.join(cwd, "download"), input = path.join(download, "phase5-node22-evidence.json");
+  writeJson(input, evidence(sourceCommit));
+  const ingest = controller(cwd, "ingest-ci-evidence", "--download-dir", download, "--source-commit", sourceCommit, "--branch", `phase5-candidate/${sourceCommit.slice(0, 12)}`, "--run-id", "123456", "--run-attempt", "1");
+  assert.equal(ingest.status, 0, ingest.stderr || ingest.stdout);
+  const fixed = path.join(cwd, evidenceRelative);
+  assert.equal(controller(cwd, "verify-ci-evidence", "--source-commit", sourceCommit, "--input", fixed).status, 0);
+  const bad = path.join(cwd, "bad.json");
+  writeJson(bad, evidence(sourceCommit, { runner: { os: "Linux", architecture: "X64" } }));
+  assert.notEqual(controller(cwd, "verify-ci-evidence", "--source-commit", sourceCommit, "--input", bad).status, 0);
+
+  git(cwd, "add", "-f", "release/wedig-release.json", "release/wedig-release.json.sha256", evidenceRelative);
+  git(cwd, "commit", "-m", "fixture evidence");
+  const evidenceCommit = git(cwd, "rev-parse", "HEAD");
+  const record = controller(cwd, "record-evidence-commit", "--evidence-commit", evidenceCommit);
+  assert.equal(record.status, 0, record.stderr || record.stdout);
+  assert.deepEqual(JSON.parse(record.stdout), { sourceCommit, evidenceCommit });
+});
+
+test("package graph and candidate-only Windows CI contain every release blocker", () => {
+  const scripts = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).scripts;
+  for (const name of ["test:phase5-ops", "test:phase5-ui", "test:phase5-load", "test:phase5"]) assert.match(scripts[name] ?? "", /&&|phase5-ops-fixtures/);
+  assert.ok(scripts["test:release"].indexOf("test:phase5") < scripts["test:release"].indexOf("test:regression"));
+  const workflow = readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
+  for (const value of ["windows-latest", "22.23.1", "phase5-candidate/", "npm ci", "npm ls --all", "playwright install chromium", "npm run test:release", "wedig-scheduler-roundtrip.ps1", "WEDIG_REQUIRE_SCHEDULER_PROOF", "phase5-node22-evidence"])
+    assert.ok(workflow.includes(value), `missing CI contract: ${value}`);
+  const source = readFileSync(controllerPath, "utf8");
+  for (const value of ["prepare", "ingest-ci-evidence", "verify-ci-evidence", "verify-candidate", "record-evidence-commit", "freeze", "verify-frozen", "public-smoke", "validate-candidate", "frozenManifestSha256", "SettingsPath"])
+    assert.ok(source.includes(value), `missing controller contract: ${value}`);
+});
