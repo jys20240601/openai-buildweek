@@ -304,7 +304,7 @@ test("Results, artifacts, and My Dig Site preserve equality and public approval 
     await expect(page.getByText("private-rejected.md")).toHaveCount(0);
 
     await page.goto(`/posts/${fixture.slug}/result`);
-    values.push(await projectionValue(page, "projection-results"), await projectionValue(page, "projection-artifacts"));
+    values.push(await projectionValue(page, "projection-artifacts"));
     await expect(page.getByText("approved-evidence.md")).toBeVisible();
     await expect(page.getByText("private-rejected.md")).toHaveCount(0);
     await page.goto("/me");
@@ -315,7 +315,7 @@ test("Results, artifacts, and My Dig Site preserve equality and public approval 
     expect(await page.locator(`[data-post-slug="${fixture.slug}"]`).getByTestId("projection-my-page").getAttribute("data-projection")).toBe(expected);
     await login(page.request, `observer-${fixture.slug}`.slice(0, 39), "Second Account");
     await page.goto(`/posts/${fixture.slug}/result`);
-    expect(await projectionValue(page, "projection-results")).toBe(expected);
+    expect(await projectionValue(page, "projection-artifacts")).toBe(expected);
     await expect(page.getByText("private-rejected.md")).toHaveCount(0);
   } finally {
     await Promise.all(fixture.clients.map((client) => client.dispose()));

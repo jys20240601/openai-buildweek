@@ -5,7 +5,7 @@ import { expect, test } from "@playwright/test";
 import { migrateDatabase } from "../src/lib/db";
 import { ROOM_EVENT_TYPES, appendRoomEvent } from "../src/lib/room-event-store";
 
-const MIGRATION_COUNT = 13;
+const MIGRATION_COUNT = 14;
 const now = "2026-07-21T00:00:00.000Z";
 const migrateTo = migrateDatabase as (database: DatabaseSync, maxVersion?: number) => void;
 

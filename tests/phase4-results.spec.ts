@@ -223,6 +223,7 @@ test("legacy publication gaps are explicit and never upgraded into independent p
     const taskId = await createTask(room, "Legacy migration task"), artifact = await submit(room, taskId, "legacy.md", "legacy bytes");
     const database = new DatabaseSync(String(process.env.OPENCOLLAB_DB_PATH));
     try {
+      database.exec("PRAGMA busy_timeout=5000");
       const roomRow = database.prepare("SELECT id FROM rooms WHERE code=?").get(room.code) as { id: string } | undefined;
       if (!roomRow) throw new Error("Missing legacy fixture room");
       database.prepare(`INSERT INTO artifact_publication_decisions(
