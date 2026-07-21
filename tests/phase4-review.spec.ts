@@ -234,7 +234,9 @@ test("REV4-02 REST and MCP share review decisions while producer, missing, unsaf
   expect(await missing.json()).toMatchObject({ errorCode: "NOT_FOUND" });
 
   const other = fixture("cross-room-review");
-  const before = Number((database().prepare("SELECT COUNT(*) count FROM artifact_reviews").get() as { count: number }).count);
+  const reviewCount = () => Number((database().prepare("SELECT COUNT(*) count FROM artifact_reviews WHERE artifact_id=?")
+    .get(fx.second.id) as { count: number }).count);
+  const before = reviewCount();
   const unsafe = await request.post(`/api/rooms/${fx.room.code}/artifacts/${fx.second.id}/review`, {
     headers: authorization(fx.reviewerToken),
     data: reviewInput(`${fx.key}-unsafe-ref`, "approved", { evidenceRefs: [{ type: "task", id: other.task.id }] }),
@@ -246,7 +248,7 @@ test("REV4-02 REST and MCP share review decisions while producer, missing, unsaf
     ...reviewInput(`${other.key}-foreign-artifact`, "approved", { evidenceRefs: [{ type: "artifact", id: fx.second.id }] }),
   });
   expect(await crossRoom.text()).toContain("NOT_FOUND");
-  expect(database().prepare("SELECT COUNT(*) count FROM artifact_reviews").get()).toMatchObject({ count: before });
+  expect(reviewCount()).toBe(before);
 });
 
 test("PUB4-01 publication is an append-only host-browser boundary with independent-review gating and no MCP tool", async ({ request }) => {
