@@ -6,7 +6,7 @@ const { prepareLegacyDatabase } = require("./phase1-db-fixtures.cjs");
 
 const root = path.resolve(__dirname, "..");
 const testRoot = path.resolve(root, "test-results");
-const SUITES = ["schema", "artifacts", "review", "causal", "ui"];
+const SUITES = ["schema", "artifacts", "review", "causal", "ui", "results"];
 
 function assertTestPath(target) {
   if (target !== testRoot && !target.startsWith(`${testRoot}${path.sep}`)) {

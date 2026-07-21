@@ -116,7 +116,11 @@ async function completeRequiredWork(fixture: Fixture) {
   expect(await transition("submitted", 2, `submit-${fixture.slug}`)).toBeOK();
   expect(await fixture.host.post(`/api/rooms/${fixture.code}/artifacts/${artifactId}/review`, {
     headers: headers(fixture.hostToken),
-    data: { decision: "approved", note: "public", expectedVersion: 1, commandId: `approve-${artifactId}` },
+    data: { decision: "approved", evidenceNote: "Independent public verification passed.", evidenceRefs: [], expectedVersion: 1, commandId: `approve-${artifactId}` },
+  })).toBeOK();
+  expect(await fixture.host.post(`/api/rooms/${fixture.code}/artifacts/${artifactId}/publication`, {
+    headers: headers(fixture.hostToken),
+    data: { decision: "publish", note: "Human-selected public evidence.", limitations: "Small-room fixture only.", expectedArtifactVersion: 1, expectedDecisionVersion: 0, commandId: `publish-${artifactId}` },
   })).toBeOK();
   const approved = await fixture.host.patch(`/api/rooms/${fixture.code}/tasks/${taskId}`, {
     headers: headers(fixture.hostToken),
@@ -138,7 +142,7 @@ async function completeRequiredWork(fixture: Fixture) {
   const privateArtifactId = String((await privateArtifact.json()).artifact.id);
   expect(await fixture.host.post(`/api/rooms/${fixture.code}/artifacts/${privateArtifactId}/review`, {
     headers: headers(fixture.hostToken),
-    data: { decision: "rejected", note: "private", expectedVersion: 1, commandId: `reject-${privateArtifactId}` },
+    data: { decision: "revision_requested", evidenceNote: "Private revision request.", evidenceRefs: [], expectedVersion: 1, commandId: `reject-${privateArtifactId}` },
   })).toBeOK();
 
   const room = await fixture.host.get(`/api/rooms/${fixture.code}`, { headers: headers(fixture.hostToken) });
@@ -174,7 +178,7 @@ test("canonical zero, partial, task-100, and fully gated fixtures keep exact gat
   expect(fixtures.map(({ progress, completionState, unmetGates }) => ({ progress, completionState, unmetGates }))).toEqual([
     { progress: 0, completionState: "incomplete", unmetGates: ["required_tasks", "required_artifact", "independent_review", "host_publication"] },
     { progress: 25, completionState: "incomplete", unmetGates: ["required_tasks", "required_artifact", "independent_review", "host_publication"] },
-    { progress: 100, completionState: "incomplete", unmetGates: ["independent_review", "host_publication"] },
+    { progress: 100, completionState: "incomplete", unmetGates: ["required_artifact", "independent_review", "host_publication"] },
     { progress: 100, completionState: "complete", unmetGates: [] },
   ]);
 });
@@ -221,16 +225,16 @@ test("board, post, and office serialize one projection across refresh and accoun
     const { projection } = await completeRequiredWork(fixture);
     expect(projection).toMatchObject({
       progress: 100,
-      completionState: "incomplete",
-      publicationReady: false,
-      complete: false,
+      completionState: "complete",
+      publicationReady: true,
+      complete: true,
       gates: {
         tasksApproved: true,
         requiredArtifactApproved: true,
-        independentReviewApproved: false,
-        hostPublished: false,
+        independentReviewApproved: true,
+        hostPublished: true,
       },
-      unmetGates: ["independent_review", "host_publication"],
+      unmetGates: [],
     });
 
     await login(page.request, fixture.hostLogin, "Cross Surface Host");

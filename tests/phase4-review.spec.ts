@@ -262,7 +262,7 @@ test("PUB4-01 publication is an append-only host-browser boundary with independe
   };
   expect(() => api.decideArtifactPublication(fx.host, fx.second.id, input)).toThrow(/REVIEW_REQUIRED/);
   expect(database().prepare("SELECT COUNT(*) count FROM artifact_publication_decisions WHERE artifact_id=?").get(fx.second.id)).toMatchObject({ count: 0 });
-  api.reviewArtifactRevision(fx.reviewerAgent, fx.second.id, reviewInput(`${fx.key}-review-before-publish`,"approved",{evidenceNote:"PRIVATE_REVIEW_CANARY",evidenceRefs:[{type:"task",id:fx.task.id}]}));
+  api.reviewArtifactRevision(fx.reviewerAgent, fx.second.id, reviewInput(`${fx.key}-review-before-publish`,"approved",{evidenceNote:"PUBLIC_REVIEW_EVIDENCE",evidenceRefs:[{type:"task",id:fx.task.id}]}));
 
   const published = api.decideArtifactPublication(fx.host, fx.second.id, input)!;
   expect(published).toMatchObject({ replayed: false, publication: { artifactId: fx.second.id, hostMemberId: fx.host.memberId, decision: "publish", decisionVersion: 1, artifactVersion: 1 } });
@@ -272,7 +272,7 @@ test("PUB4-01 publication is an append-only host-browser boundary with independe
   expect(() => api.decideArtifactPublication(fx.host, fx.second.id, { ...input, decision: "reject" })).toThrow(/IDEMPOTENCY_CONFLICT/);
   const publicSlug=`public-${fx.key}`;database().prepare("UPDATE rooms SET post_slug=? WHERE id=?").run(publicSlug,fx.room.id);
   const publicView=JSON.stringify(listPostArtifacts(publicSlug));
-  expect(publicView).not.toContain("PRIVATE_REVIEW_CANARY");
+  expect(publicView).toContain("PUBLIC_REVIEW_EVIDENCE");
   expect(publicView).not.toContain("evidenceRefs");
   expect(publicView).toContain("Small-room evidence only.");
   const requested = await request.post(`/api/rooms/${fx.room.code}/artifacts/${fx.second.id}/publication`, {
