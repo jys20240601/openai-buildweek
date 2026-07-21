@@ -118,12 +118,14 @@ async function mcpTools(client: APIRequestContext, token: string) {
 }
 
 test("credential classes bind expiry, audience, subject, purpose, and scope with hash-only storage", async ({}, testInfo) => {
+  const previousDatabasePath = process.env.OPENCOLLAB_DB_PATH;
   process.env.OPENCOLLAB_DB_PATH = testInfo.outputPath("credentials.sqlite");
-  const modulePath = "../src/lib/" + "credential-store";
-  const credentials = await import(modulePath) as CredentialModule;
-  const createdAt = "2026-07-20T00:00:00.000Z";
-  const expiresAt = "2026-07-20T00:05:00.000Z";
-  const issued = credentials.issueCredential({
+  try {
+    const modulePath = "../src/lib/" + "credential-store";
+    const credentials = await import(modulePath) as CredentialModule;
+    const createdAt = "2026-07-20T00:00:00.000Z";
+    const expiresAt = "2026-07-20T00:05:00.000Z";
+    const issued = credentials.issueCredential({
     credentialClass: "room-agent",
     audience: "room:R1",
     subjectUserId: "U1",
@@ -164,15 +166,19 @@ test("credential classes bind expiry, audience, subject, purpose, and scope with
   expect(credentials.revokeCredentials({subjectUserId:"U1"},{credentialClass:"launch"},"2026-07-20T00:01:00.000Z")).toBe(1);
   expect(credentials.listCredentials({subjectUserId:"U1"}).filter((item)=>item.revokedAt)).toHaveLength(1);
 
-  const database = new DatabaseSync(process.env.OPENCOLLAB_DB_PATH);
-  try {
-    const rows = database.prepare("SELECT * FROM credentials").all();
-    const stored = JSON.stringify(rows);
-    expect(stored).not.toContain(issued.secret);
-    expect(stored).not.toContain(issued.secret.slice(4));
-    expect(stored).not.toContain("token\"");
+    const database = new DatabaseSync(process.env.OPENCOLLAB_DB_PATH);
+    try {
+      const rows = database.prepare("SELECT * FROM credentials").all();
+      const stored = JSON.stringify(rows);
+      expect(stored).not.toContain(issued.secret);
+      expect(stored).not.toContain(issued.secret.slice(4));
+      expect(stored).not.toContain("token\"");
+    } finally {
+      database.close();
+    }
   } finally {
-    database.close();
+    if (previousDatabasePath === undefined) delete process.env.OPENCOLLAB_DB_PATH;
+    else process.env.OPENCOLLAB_DB_PATH = previousDatabasePath;
   }
 });
 
