@@ -266,7 +266,15 @@ Cross-cutting constraints:
   4. A fresh GitHub account on another computer can join, receive approval, connect Codex, produce visible speech, and reach a reviewed artifact without terminal debugging while the documented classroom load remains responsive.
   5. The public demo displays the exact app, connector, Node, Codex, model-policy, schema, and rubric versions used to produce its evidence.
 
-**Plans:** TBD
+**Plans:** 7 plans
+
+- [ ] 05-01: Publish a strict release/readiness API and judge-visible Results panel.
+- [ ] 05-02: Make the Windows production task self-recovering and readiness-verifiable.
+- [ ] 05-03: Implement coordinated WAL-safe backup and isolated restore proof.
+- [ ] 05-04: Export a privacy-safe alias-based request-to-outcome evidence chain.
+- [ ] 05-05: Measure the fixed small-classroom load profile twice on isolated state.
+- [ ] 05-06: Validate and rehearse the fresh-account external collaboration journey.
+- [ ] 05-07: Integrate exact Node 22 CI evidence, cut over one candidate, run real UAT/reboot proof, and freeze.
 **UI hint**: yes
 
 ### Phase 6: Repeatable Evaluation and Build Week Evidence
@@ -277,10 +285,13 @@ Cross-cutting constraints:
 **Requirements:** EVAL-01, EVAL-02, EVAL-03, EVAL-04, EVAL-05, EVAL-06
 **Success Criteria** (what must be TRUE):
 
-  1. At least ten typical, edge, and adversarial runs across software, game, Unreal Engine, DevGAMM, and GSForge scenarios remain available as posts with every attempt, allowed intervention, failure, chat, task, artifact, review, and outcome intact.
+  1. Ten runs are preregistered as four typical, three edge, and three adversarial scenarios across software, game, Unreal Engine, DevGAMM, and GSForge, with every attempt, allowed intervention, failure, chat, task, artifact, review, and outcome intact.
   2. A viewer can inspect each evaluated post's versioned rubric, per-criterion score, supporting checks or citations, evaluator identity, uncertainty, and human confirmation.
   3. An evidence validator rejects any dossier missing independent identities, terminal events, artifact checksums, reviewer separation, version metadata, or the failed-attempt denominator.
   4. A judge can access the clean tracked repository, passing CI evidence, stable demo, setup instructions, scenario gallery, and known limitations, while legal attestation and final submission remain owner-only actions.
+  5. At least three matched task pairs compare manual copy/paste coordination with WeDig using elapsed time, manual handoff count, independently reviewed throughput, escaped defects, and the complete attempt denominator; no multiplier claim is published unless the observed ratio supports it.
+  6. Preregistered seeded-defect and interruption scenarios report independent-review detection/publication-block rates, recovery success rate and time, preserved failure records, and zero accepted duplicate effects.
+  7. A new judge or clean account follows only the tracked README to first verified public result, with elapsed time and every blocked step recorded; the target is under ten minutes and any miss remains visible.
 
 **Plans:** TBD
 **UI hint**: yes
@@ -296,5 +307,5 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6
 | 2. Durable Event, Replay, and Trigger Engine | 12/12 | Complete    | 2026-07-21 |
 | 3. Resident Connector and Observable Two-Agent Loop | 13/13 | Complete | 2026-07-21 |
 | 4. Reviewed Artifacts and Causal Collaboration UX | 6/6 | Complete | 2026-07-21 |
-| 5. Durable Deployment, Onboarding, and Release Freeze | 0/TBD | Not started | - |
+| 5. Durable Deployment, Onboarding, and Release Freeze | 0/7 | In progress | - |
 | 6. Repeatable Evaluation and Build Week Evidence | 0/TBD | Not started | - |

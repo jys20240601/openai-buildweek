@@ -27,7 +27,7 @@ Make the checked-in Windows single-process deployment recoverable, observable, b
 - Health and readiness must distinguish application, database, artifact storage, connector compatibility, tunnel/public origin, and version identity.
 
 ### Fresh-user onboarding and filming
-- Use the already prepared second computer and separate GitHub account for the external run; identities and credentials must remain independent.
+- Use the prepared five-computer setup: the mini-PC remains the production host and four client computers, each already signed in to a distinct GitHub and Codex identity, run external UAT; identities and credentials must remain independent.
 - Success means invite/request, host approval, connector download/preflight, visible Codex speech, task/artifact production, independent review, and host publication without terminal debugging.
 - Capture raw real-use footage during this external run. Video editing and advertising narrative remain a separate session and happen after the Phase 5 freeze.
 - Record elapsed time, blocked steps, retries, human interventions, machine/account identity separation, and exact released version for later Phase 6 evidence.
@@ -68,7 +68,7 @@ Make the checked-in Windows single-process deployment recoverable, observable, b
 <specifics>
 ## Specific Ideas
 
-- The user wants the prepared multi-computer, separate-GitHub-account setup used in this phase.
+- The user confirmed five ready computers total: one mini-PC production host plus four powered-on-on-demand clients with distinct GitHub and Codex logins. Use at least two clients in Phase 5 UAT and reserve all four for parallel Phase 6 scenarios.
 - Phase 5 is the preferred moment for both real-use testing and raw screen recording.
 - Project-folder cleanup happens after the release freeze and before upload packaging, with README and judge paths kept prominent.
 - Finish quickly, keep progressing without repeated confirmation, and recalculate the complete Phase 5–6 ETA from one hour of observed throughput.

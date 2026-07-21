@@ -4,15 +4,15 @@ milestone: v1.0
 milestone_name: milestone
 current_phase: 05
 current_phase_name: Durable Deployment, Onboarding, and Release Freeze
-status: ready
-stopped_at: Completed 04-06-PLAN.md
-last_updated: "2026-07-21T11:15:00.000Z"
+status: in_progress
+stopped_at: Phase 5 plans approved; Wave 1 ready to execute
+last_updated: "2026-07-21T12:31:55.089Z"
 last_activity: 2026-07-21
-last_activity_desc: Phase 4 release gate, production refresh, and public smoke completed
+last_activity_desc: Phase 5 planning and independent plan verification completed
 progress:
   total_phases: 6
   completed_phases: 4
-  total_plans: 37
+  total_plans: 44
   completed_plans: 37
 ---
 
@@ -27,10 +27,10 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 
 ## Current Position
 
-Phase: 05 (Durable Deployment, Onboarding, and Release Freeze) — READY
-Plan: Not yet planned
-Status: Ready for Phase 5 planning and external multi-computer UAT
-Last activity: 2026-07-21 — Phase 4 release gate, production refresh, and public smoke completed
+Phase: 05 (Durable Deployment, Onboarding, and Release Freeze) — IN PROGRESS
+Plan: 0 of 7 — Wave 1 ready to execute
+Status: Phase 5 plans approved; implementation and isolated verification are next
+Last activity: 2026-07-21 — Phase 5 planning and independent plan verification completed
 
 Progress: [███████░░░] 67% of milestone phases complete
 
@@ -178,6 +178,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-21T11:15:00.000Z
-Stopped at: Completed 04-06-PLAN.md
-Resume file: None
+Last session: 2026-07-21T12:31:55.089Z
+Stopped at: Phase 5 plans approved; Wave 1 ready to execute
+Resume file: .planning/phases/05-durable-deployment-onboarding-and-release-freeze/05-01-PLAN.md
