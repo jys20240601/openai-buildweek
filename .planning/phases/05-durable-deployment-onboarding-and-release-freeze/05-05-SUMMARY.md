@@ -26,7 +26,7 @@ key-files:
   modified: []
 key-decisions:
   - "The advertised envelope is exactly classroom-v1; command-line numeric overrides are rejected before side effects."
-  - "Every claimable attempt requires exactly 475 requests, all eleven exact workload fields, 208 distinct canonical effects, and a 1/1 identical-command retry proof."
+  - "Every claimable attempt requires exactly 475 requests, all eleven exact workload fields, 208 distinct response-derived effect keys, and a 1/1 backend-observed identical-command retry proof."
   - "Attempt status is recomputed from complete redacted evidence instead of trusting a caller-provided passing label."
 patterns-established:
   - "Isolated candidate: reject port 3108, wedig.dev, live .data paths, workspace-root outputs, and extra target fields."
@@ -58,7 +58,10 @@ coverage:
         ref: "tests/phase5-classroom-load.spec.ts#classroom-v1 real isolated HTTP SSE protocol continuity checksum and receipt uniqueness pass twice"
         status: pass
       - kind: integration
-        ref: "tests/phase5-classroom-load.spec.ts#receipt evidence records canonical effect cardinality and deterministic identical-command replay"
+        ref: "tests/phase5-classroom-load.spec.ts#receipt evidence records distinct response effect keys and deterministic backend replay proof"
+        status: pass
+      - kind: integration
+        ref: "tests/phase5-classroom-load.spec.ts#backend retry proof rejects a second row with a different generated ID but the same observable signature"
         status: pass
     human_judgment: false
   - id: D3
@@ -78,30 +81,30 @@ coverage:
         ref: "tests/phase5-classroom-load.spec.ts#Markdown evidence reports the measured envelope units thresholds and every redacted failure without averages"
         status: pass
     human_judgment: false
-duration: 119min
+duration: 138min
 completed: 2026-07-22
 status: complete
 ---
 
 # Phase 5 Plan 05: Classroom Load Evidence Summary
 
-**The locked classroom-v1 envelope now passes twice on isolated state with bounded execution, exact operations, continuous SSE history, canonical idempotent effects, inspectable SHA-256 values, and publishable tail-latency evidence.**
+**The locked classroom-v1 envelope now passes twice on isolated state with bounded execution, exact operations, continuous SSE history, backend-observed idempotent retry effects, inspectable SHA-256 values, and publishable tail-latency evidence.**
 
 ## Performance
 
-- **Duration:** 119 min
+- **Duration:** 138 min
 - **Started:** 2026-07-21T23:02:46+09:00
-- **Completed:** 2026-07-22T01:02:00+09:00
-- **Tasks:** 3 implementation tasks + 9 audit remediations
+- **Completed:** 2026-07-22T01:20:46+09:00
+- **Tasks:** 3 implementation tasks + 10 audit remediations
 - **Files created/modified:** 3
 
 ## Accomplishments
 
 - Locked 12 members, 12 SSE readers, 2 protocol connector sessions, 120 messages, 200 authenticated snapshots, 48 tasks, 12 64-KiB artifacts, bounded presence, health, public-page, and two-attempt counts.
 - Exercised the real Next.js route, SQLite, durable SSE, MCP JSON-RPC, command-receipt, artifact-write, and authenticated artifact-download paths on unique loopback ports and disposable roots.
-- Recorded 950/950 successful HTTP operations across the final two attempts, 416/416 unique canonical effects, 2/2 identical-command replays with the same receipts/effects and zero duplicates, 24/24 byte-and-SHA-256 artifact matches, and zero gaps, timeouts, unexpected 5xx responses, or failed operations.
+- Recorded 950/950 successful HTTP operations across the final two attempts, 416/416 distinct response effect keys, 2/2 identical-command replays with the same returned receipts/effects, and one matching backend row before and after each retry with zero duplicate backend effects; also recorded 24/24 byte-and-SHA-256 artifact matches and zero gaps, timeouts, unexpected 5xx responses, or failed operations.
 - Emitted exact-key JSON and Markdown with p50/p95/max, sample counts, explicit UTF-8/code-point/raw-byte/monotonic-time units, fixed thresholds, both attempt outcomes, and every redacted failure.
-- Made claimability exact and fact-derived: each attempt must carry the complete classroom-v1 profile, all eleven workload fields, exactly 475/475 operations, exactly 208 distinct receipt IDs and canonical effect IDs, a 1/1 replay proof, explicit zero failure counters, and every other integrity/latency gate.
+- Made claimability exact and fact-derived: each attempt must carry the complete classroom-v1 profile, all eleven workload fields, exactly 475/475 operations, exactly 208 distinct receipt IDs and response effect keys, a 1/1 replay proof, an ID-independent backend signature cardinality of one before and after retry, unchanged expected visible message cardinality, explicit zero failure counters, and every other integrity/latency gate.
 - Required exact latency denominators for every claimable attempt: 20 health, 200 snapshot, 193 mutation, and 5 public-page samples; omitted, failed, extra, or unknown samples fail closed.
 - Bounded SSE handshakes at 10 seconds and candidate builds at 5 minutes; timeout termination targets only the child owned by the runner and outer cleanup remains authoritative.
 - Published all 12 expected, metadata, and downloaded SHA-256 values per attempt in fixed-key JSON and a 24-row Markdown table without file paths, bodies, credentials, or private content.
@@ -126,7 +129,8 @@ Audit remediations were also committed atomically:
 6. **R2-F03: Preserve primary failures through independent best-effort cleanup** - `9edd33e` (fix)
 7. **R3-F01: Bound SSE handshakes and owned candidate builds** - `e7a3ca3` (fix)
 8. **R3-F02: Publish exact safe artifact SHA-256 evidence** - `0f584f9` (fix)
-9. **R3-F03: Prove identical-command replay and canonical effect cardinality** - `b7f9a1b` (fix)
+9. **R3-F03: Record identical-command replay and distinct response effect keys** - `b7f9a1b` (fix)
+10. **R4-F01: Prove retry cardinality from an ID-independent backend signature** - `dc7b4ec` (fix)
 
 ## Files Created/Modified
 
@@ -245,17 +249,25 @@ Audit remediations were also committed atomically:
 - **Verification:** Exact values survive JSON/Markdown normalization; omitted, truncated, malformed, and mismatched digest evidence fails claimability; the real run publishes 24/24 matched rows.
 - **Committed in:** `0f584f9`
 
-**13. [Independent audit R3-F03 - Critical] Proved identical-command idempotency and canonical effect cardinality**
+**13. [Independent audit R3-F03 - Critical] Recorded identical-command replay and response-derived effect keys**
 - **Found during:** Independent final audit
 - **Issue:** Distinct receipt IDs alone did not demonstrate server replay semantics or prove that one repeated command created no duplicate accepted effect.
-- **Fix:** Added one measured identical-message retry per attempt, required HTTP replay status, `replayed: true`, the same receipt ID, the same message ID, exactly one canonical snapshot effect, and zero retry duplicates. Canonical effect IDs are counted independently from receipt IDs at 208/208.
+- **Fix:** Added one measured identical-message retry per attempt and required HTTP replay status, `replayed: true`, the same receipt ID, and the same returned message ID. Also recorded 208/208 distinct response-derived effect keys independently from receipt IDs. The later R4 audit correctly identified that the initial snapshot check filtered by that returned ID and therefore did not independently prove backend row cardinality.
 - **Files modified:** `scripts/phase5-load.mjs`, `tests/phase5-classroom-load.spec.ts`
-- **Verification:** Both real attempts record 1/1 retries, 208/208 canonical effects, zero canonical/retry duplicates, and exact numerator/denominator evidence; negative mutations of every proof field fail closed.
+- **Verification:** Both real attempts record 1/1 returned replay evidence and 208/208 distinct response effect keys; negative mutations of every response proof field fail closed.
 - **Committed in:** `b7f9a1b`
+
+**14. [Independent audit R4-F01 - Critical] Replaced the generated-ID tautology with backend cardinality evidence**
+- **Found during:** Fourth independent final audit
+- **Issue:** The R3 retry check counted final snapshot rows by the original generated message ID. A retry-created duplicate row with a different ID was invisible, so the check could report one effect despite two command-correlated backend rows.
+- **Fix:** Added a RED regression with two rows carrying different generated IDs but the same exact observable body, member ID, and author name. The runner now snapshots immediately before retry, matches that unique signature rather than any generated ID, snapshots again after retry, and requires exactly one signature match both times plus unchanged expected visible message cardinality. The same returned receipt/effect checks remain separate response evidence, and the 208/208 field is explicitly named `responseEffectKeys` rather than backend cardinality.
+- **Files modified:** `scripts/phase5-load.mjs`, `tests/phase5-classroom-load.spec.ts`
+- **Verification:** The adversarial duplicate produces two backend signature matches, a changed 1-to-2 message cardinality, one duplicate effect, and a failed numerator. Both fresh real attempts record one signature match before and after, 100 messages before/after/expected, zero backend retry duplicates, and 1/1 retry proof.
+- **Committed in:** `dc7b4ec`
 
 ---
 
-**Total deviations:** 13 auto-fixed (2 bugs, 1 blocking workspace-integrity fix, 1 missing critical report guard, and 9 audit findings across three passes)
+**Total deviations:** 14 auto-fixed (2 bugs, 1 blocking workspace-integrity fix, 1 missing critical report guard, and 10 audit findings across four passes)
 **Impact on plan:** All fixes preserve the exact planned envelope and strengthen isolation, metric correctness, and evidence honesty. No larger capacity claim or production mutation was added.
 
 ## Issues Encountered
@@ -266,6 +278,7 @@ Audit remediations were also committed atomically:
 - The pre-merge audit found that factual gates were not yet schema-complete, lexical containment did not defeat junction aliases, and success-path cleanup was too narrow. All three findings received failing adversarial tests before their fixes and separate traceable commits.
 - The second audit found undersampled latency evidence, a preflight ordering gap at the generated run root, and cleanup error masking. Each received a failing regression first, an atomic fix commit carrying its R2 finding ID, and a fresh full-suite verification.
 - The independent final audit found two unbounded waits, count-only SHA evidence, and receipt-only uniqueness evidence. All three received RED-first behavioral/report contracts, atomic R3 commits, and a new isolated two-attempt report; the unrelated sibling worktree server already using port 3107 was observed and left untouched.
+- The fourth audit found that the R3 generated-ID snapshot filter was tautological for backend cardinality. R4-F01 received a RED regression with a different generated ID, an atomic fix, a fresh two-attempt report, and a full verification pass without contacting production.
 
 ## User Setup Required
 
@@ -281,15 +294,15 @@ None. The runner creates and removes only its isolated build/database/artifact r
 
 - RED contract: 8 discovered, 7 passed, 1 intended `PHASE5_RED_LOAD_EXPECTED` failure, 0 skipped.
 - Targeted plan gate: `npx playwright test tests/phase5-classroom-load.spec.ts --grep "classroom-v1|continuity|checksum"` - 4 passed.
-- Full final gate: `$env:PLAYWRIGHT_BASE_URL='http://127.0.0.1:1'; node node_modules/@playwright/test/cli.js test tests/phase5-classroom-load.spec.ts --reporter=line` - 18 passed using one serialized worker in 59.5 seconds. The dummy base URL disables the unrelated managed server; this specification exercises only runner-owned dynamic loopback candidates.
+- Full final gate: `$env:PLAYWRIGHT_BASE_URL='http://127.0.0.1:1'; node node_modules/@playwright/test/cli.js test tests/phase5-classroom-load.spec.ts --reporter=line` - 19 passed using one serialized worker in 48.3 seconds. The dummy base URL disables the unrelated managed server; this specification exercises only runner-owned dynamic loopback candidates.
 - Static gate: `npm run typecheck` - passed.
-- Latest report inspection: attempt denominator 2, passed attempts 2, failed attempts 0, claimable true, 950/950 operations, 208/208 unique receipts and 208/208 canonical effects in each attempt, 1/1 identical-command retries with zero duplicate effects, per-attempt latency samples exactly 20/200/193/5, aggregate samples exactly 40/400/386/10, 24/24 exact SHA rows, JSON and Markdown both present, and privacy canaries absent.
+- Latest report inspection: attempt denominator 2, passed attempts 2, failed attempts 0, claimable true, 950/950 operations, 208/208 unique receipts and 208/208 distinct response effect keys in each attempt, 1/1 identical-command retries with the same returned receipt/effect, backend signature matches 1 before and 1 after, message cardinality 100 before/after/expected, and zero duplicate backend retry effects; per-attempt latency samples are exactly 20/200/193/5, aggregate samples exactly 40/400/386/10, 24/24 exact SHA rows, and privacy canaries absent.
 - Preflight/cleanup inspection: the controlled junction target stayed empty, the blocked-mkdir case attempted all four root cleanups, the injected removal failure did not skip later roots, the retained normal run root contains only `reports`, and zero active load-runner or candidate-server children remain.
 
 ## Self-Check: PASSED
 
 - Created paths verified: `scripts/phase5-load.mjs`, `tests/phase5-classroom-load.spec.ts`, and `.planning/phases/05-durable-deployment-onboarding-and-release-freeze/05-05-SUMMARY.md`.
-- Task commits verified: `f662bca`, `4ebf446`, and `c1a4ee3`; remediation commits verified: `e3f238b`, `503bbf4`, `85e3847`, `0d4d4d8`, `bbdce87`, `9edd33e`, `e7a3ca3`, `0f584f9`, and `b7f9a1b`.
+- Task commits verified: `f662bca`, `4ebf446`, and `c1a4ee3`; remediation commits verified: `e3f238b`, `503bbf4`, `85e3847`, `0d4d4d8`, `bbdce87`, `9edd33e`, `e7a3ca3`, `0f584f9`, `b7f9a1b`, and `dc7b4ec`.
 - Branch verified: `worktree-agent-phase5-05` in `C:/Workspace/02. Projects/01. openai-buildweek-worktrees/phase5-05`.
 - Base ancestry verified: `d89013c183becd31d93c5546fbefddb5fa30cb96` is the unchanged plan base.
 - No production request, port 3108 process, live database/artifact content, account secret, room capability, or resident process was used or mutated; both reparse adversarial tests resolved filesystem metadata only and left their controlled/protected mutation targets untouched, and the unrelated 3107 sibling-worktree server was not terminated or changed.
