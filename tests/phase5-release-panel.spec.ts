@@ -107,7 +107,9 @@ test("release API fail closed strict projection and evidence relation", async ()
       checks: Object.fromEntries(checkKeys.map((key) => [key, { state: "ready" }])),
     }, null, 2)}\n`, "utf8");
 
-    const release = await import("../src/lib/release-manifest");
+    // Keep this production graph on Playwright's CommonJS hook so tsconfig aliases
+    // resolve consistently; native dynamic import bypasses the hook on Linux.
+    const release = require("../src/lib/release-manifest") as typeof import("../src/lib/release-manifest");
     const projected = release.readPublicRelease(slug, { connection, manifestPath, readinessPath, now: Date.parse(now) + 1_000 });
     expect(projected.state).toBe("ready");
     expect(projected.releaseId).toBe(releaseId);
