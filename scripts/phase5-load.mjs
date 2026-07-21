@@ -133,6 +133,8 @@ const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const WORKSPACE_ROOT = path.resolve(path.dirname(SCRIPT_PATH), "..");
 const NEXT_CLI = path.join(WORKSPACE_ROOT, "node_modules", "next", "dist", "bin", "next");
 const REQUEST_TIMEOUT_MS = 15_000;
+export const SSE_HANDSHAKE_TIMEOUT_MS = 10_000;
+export const BUILD_TIMEOUT_MS = 5 * 60_000;
 
 export function utf8Bytes(value) {
   if (typeof value !== "string") throw new Error("INVALID_TEXT_METRIC");
@@ -742,15 +744,38 @@ async function eachConcurrent(count, concurrency, action) {
   await Promise.all(workers);
 }
 
+export async function boundedSseHandshake(fetchImpl, url, headers, controller, timeoutMs = SSE_HANDSHAKE_TIMEOUT_MS) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || !controller?.signal) throw new Error("INVALID_SSE_HANDSHAKE_TIMEOUT");
+  let timeout;
+  const deadline = new Promise((_, reject) => {
+    timeout = setTimeout(() => {
+      controller.abort();
+      const error = new Error("SSE_HANDSHAKE_TIMEOUT");
+      error.name = "AbortError";
+      reject(error);
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([
+      fetchImpl(url, { headers, signal: controller.signal }),
+      deadline,
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function openSse(state, origin, roomCode, member) {
   operationStart(state, "sseReaders");
   const controller = new AbortController();
   const started = performance.now();
   try {
-    const response = await fetch(`${origin}/api/rooms/${roomCode}/events?after=0`, {
-      headers: { accept: "text/event-stream", ...authHeaders(member.secret) },
-      signal: controller.signal,
-    });
+    const response = await boundedSseHandshake(
+      fetch,
+      `${origin}/api/rooms/${roomCode}/events?after=0`,
+      { accept: "text/event-stream", ...authHeaders(member.secret) },
+      controller,
+    );
     if (response.status !== 200 || !response.body) {
       operationEnd(state, "sseReaders", false);
       if (response.status >= 500) state.unexpected5xx += 1;
@@ -1211,24 +1236,35 @@ async function availablePort() {
   });
 }
 
-async function runChild(command, args, options, ownedChildren) {
-  return await new Promise((resolve) => {
-    const child = spawn(command, args, { ...options, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-    ownedChildren.add(child);
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
-    let settled = false;
-    child.stdout.on("data", (chunk) => { stdoutBytes += chunk.length; });
-    child.stderr.on("data", (chunk) => { stderrBytes += chunk.length; });
+export async function runChild(command, args, options, ownedChildren, timeoutMs = BUILD_TIMEOUT_MS) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error("INVALID_CHILD_TIMEOUT");
+  const child = spawn(command, args, { ...options, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  ownedChildren.add(child);
+  let stdoutBytes = 0;
+  let stderrBytes = 0;
+  let settled = false;
+  child.stdout.on("data", (chunk) => { stdoutBytes += chunk.length; });
+  child.stderr.on("data", (chunk) => { stderrBytes += chunk.length; });
+  const completion = new Promise((resolve) => {
     const finish = (code) => {
       if (settled) return;
       settled = true;
       ownedChildren.delete(child);
-      resolve({ code, stdoutBytes, stderrBytes });
+      resolve({ code, stdoutBytes, stderrBytes, timedOut: false, cleanupComplete: true });
     };
     child.once("error", () => finish(-1));
     child.once("exit", (code) => finish(code ?? -1));
   });
+  let timeout;
+  const outcome = await Promise.race([
+    completion,
+    new Promise((resolve) => { timeout = setTimeout(() => resolve(null), timeoutMs); }),
+  ]);
+  clearTimeout(timeout);
+  if (outcome) return outcome;
+  const cleanupComplete = await stopOwnedChild(child);
+  if (cleanupComplete) ownedChildren.delete(child);
+  return { code: -1, stdoutBytes, stderrBytes, timedOut: true, cleanupComplete };
 }
 
 function buildFailureAttempt(attempt, port, category) {
@@ -1384,7 +1420,9 @@ async function executeLoad(layout) {
         reportRoot,
       };
       assertIsolatedTarget(target);
-      const result = build.code === 0 ? await runAttempt(attempt, target, tag, ownedChildren) : buildFailureAttempt(attempt, port, "build_failed");
+      const result = build.code === 0
+        ? await runAttempt(attempt, target, tag, ownedChildren)
+        : buildFailureAttempt(attempt, port, build.timedOut ? "build_timeout" : "build_failed");
       attempts.push(result);
       persistJson(reportRoot, `attempt-${attempt}`, safeAttempt(result, attempt));
     }

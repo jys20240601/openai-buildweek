@@ -94,6 +94,8 @@ function moduleAction(action: string, input?: unknown): ActionResult {
         expectedOperationsPerAttempt: module.EXPECTED_OPERATIONS_PER_ATTEMPT,
         expectedReceiptsPerAttempt: module.EXPECTED_RECEIPTS_PER_ATTEMPT,
         expectedLatencySamples: module.EXPECTED_LATENCY_SAMPLES,
+        sseHandshakeTimeoutMs: module.SSE_HANDSHAKE_TIMEOUT_MS,
+        buildTimeoutMs: module.BUILD_TIMEOUT_MS,
       }),
       validateProfiles: () => input.map(({ name, patch }) => {
         const candidate = structuredClone(module.CLASSROOM_PROFILE);
@@ -121,6 +123,47 @@ function moduleAction(action: string, input?: unknown): ActionResult {
         try { module.latencySummary(values); return { name, accepted: true }; }
         catch { return { name, accepted: false }; }
       }),
+      timeoutLifecycle: async () => {
+        const { spawn } = await import("node:child_process");
+        const handshakeController = new AbortController();
+        const handshakeStarted = Date.now();
+        let handshakeError = null;
+        try {
+          await module.boundedSseHandshake((_url, { signal }) => new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => {
+              const error = new Error("aborted");
+              error.name = "AbortError";
+              reject(error);
+            }, { once: true });
+          }), "http://127.0.0.1:1/events", {}, handshakeController, 40);
+        } catch (error) {
+          handshakeError = error instanceof Error ? error.name : "unknown";
+        }
+        const unowned = spawn(process.execPath, ["--eval", "setInterval(() => {}, 1000)"], { windowsHide: true, stdio: "ignore" });
+        const ownedChildren = new Set();
+        try {
+          const build = await module.runChild(
+            process.execPath,
+            ["--eval", "setInterval(() => {}, 1000)"],
+            { cwd: process.cwd(), env: process.env },
+            ownedChildren,
+            40,
+          );
+          return {
+            timeouts: { sse: module.SSE_HANDSHAKE_TIMEOUT_MS, build: module.BUILD_TIMEOUT_MS },
+            handshake: {
+              aborted: handshakeController.signal.aborted,
+              error: handshakeError,
+              elapsedMs: Date.now() - handshakeStarted,
+            },
+            build,
+            ownedChildrenRemaining: ownedChildren.size,
+            unownedAlive: unowned.exitCode === null && unowned.signalCode === null,
+          };
+        } finally {
+          try { unowned.kill(); } catch {}
+        }
+      },
       aggregate: () => module.aggregateClassroomAttempts(input),
       claimMutations: () => input.mutations.map(({ name, path, action, value }) => {
         const candidate = structuredClone(input.base);
@@ -202,6 +245,26 @@ test("classroom-v1 locks the exact finite operation totals and release threshold
     mutationP95Ms: 1000,
     publicPageP95Ms: 3000,
   });
+});
+
+test("SSE handshake and candidate build have bounded owned-only timeout cleanup", () => {
+  const lifecycle = valueOf<{
+    timeouts: { sse: number; build: number };
+    handshake: { aborted: boolean; error: string; elapsedMs: number };
+    build: { code: number; timedOut: boolean; cleanupComplete: boolean };
+    ownedChildrenRemaining: number;
+    unownedAlive: boolean;
+  }>(moduleAction("timeoutLifecycle"));
+  expect(lifecycle.timeouts.sse).toBeGreaterThan(0);
+  expect(lifecycle.timeouts.sse).toBeLessThanOrEqual(30_000);
+  expect(lifecycle.timeouts.build).toBeGreaterThan(0);
+  expect(lifecycle.timeouts.build).toBeLessThanOrEqual(9 * 60_000);
+  expect(lifecycle.handshake.aborted).toBe(true);
+  expect(lifecycle.handshake.error).toBe("AbortError");
+  expect(lifecycle.handshake.elapsedMs).toBeLessThan(5_000);
+  expect(lifecycle.build).toMatchObject({ code: -1, timedOut: true, cleanupComplete: true });
+  expect(lifecycle.ownedChildrenRemaining).toBe(0);
+  expect(lifecycle.unownedAlive).toBe(true);
 });
 
 test("classroom-v1 rejects zero negative fractional string NaN missing and extra profile fields before side effects", () => {
