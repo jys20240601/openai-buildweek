@@ -28,7 +28,8 @@ function moduleAction(action: string, input?: unknown): ActionResult {
       validateProfiles: () => input.map(({ name, patch }) => {
         const candidate = structuredClone(module.CLASSROOM_PROFILE);
         for (const [key, value] of Object.entries(patch || {})) {
-          candidate[key] = value === "__NaN__" ? Number.NaN : value;
+          if (value === "__DELETE__") delete candidate[key];
+          else candidate[key] = value === "__NaN__" ? Number.NaN : value;
         }
         try { module.validateClassroomProfile(candidate); return { name, accepted: true }; }
         catch { return { name, accepted: false }; }
@@ -128,7 +129,7 @@ test("classroom-v1 rejects zero negative fractional string NaN missing and extra
     { name: "fractional", patch: { tasks: 47.5 } },
     { name: "string", patch: { artifacts: "12" } },
     { name: "NaN", patch: { members: "__NaN__" } },
-    { name: "missing", patch: { sseReaders: undefined } },
+    { name: "missing", patch: { sseReaders: "__DELETE__" } },
     { name: "extra", patch: { releaseOverride: 99 } },
     { name: "changed exact count", patch: { protocolConnectors: 3 } },
   ];

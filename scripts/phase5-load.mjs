@@ -1,0 +1,960 @@
+import { spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
+
+export const CLASSROOM_PROFILE = Object.freeze({
+  version: "classroom-v1",
+  members: 12,
+  sseReaders: 12,
+  protocolConnectors: 2,
+  messages: 120,
+  snapshots: 200,
+  tasks: 48,
+  artifacts: 12,
+  artifactBytes: 64 * 1024,
+  presenceWrites: 12,
+  healthChecks: 20,
+  publicPages: 5,
+  attempts: 2,
+});
+
+export const METRIC_DEFINITIONS = Object.freeze({
+  requestBytes: "UTF-8 bytes via Buffer.byteLength(serialized request, utf8)",
+  responseBytes: "UTF-8 bytes via Buffer.byteLength(serialized response, utf8)",
+  payloadBytes: "UTF-8 bytes via Buffer.byteLength(user payload, utf8)",
+  userTextCodePoints: "Unicode code points via string iteration",
+  artifactBytes: "raw decoded bytes",
+  operationCounts: "attempted operations including every success and failure",
+  latencyMilliseconds: "monotonic performance.now elapsed milliseconds",
+});
+
+export const RELEASE_THRESHOLDS = Object.freeze({
+  unexpected5xx: 0,
+  timeouts: 0,
+  eventGaps: 0,
+  duplicateAcceptedEffects: 0,
+  artifactChecksumMismatches: 0,
+  healthP95Ms: 250,
+  snapshotP95Ms: 750,
+  mutationP95Ms: 1000,
+  publicPageP95Ms: 3000,
+});
+
+export const REPORT_KEYS = Object.freeze([
+  "schemaVersion",
+  "profile",
+  "metricDefinitions",
+  "thresholds",
+  "attemptDenominator",
+  "passedAttempts",
+  "failedAttempts",
+  "claimable",
+  "totals",
+  "latency",
+  "integrity",
+  "failures",
+  "attempts",
+]);
+
+const PROFILE_KEYS = Object.freeze(Object.keys(CLASSROOM_PROFILE));
+const TARGET_KEYS = Object.freeze([
+  "origin",
+  "port",
+  "workspaceRoot",
+  "distRoot",
+  "databasePath",
+  "artifactRoot",
+  "reportRoot",
+]);
+const LATENCY_CLASSES = Object.freeze(["health", "snapshot", "mutation", "publicPage"]);
+const SCRIPT_PATH = fileURLToPath(import.meta.url);
+const WORKSPACE_ROOT = path.resolve(path.dirname(SCRIPT_PATH), "..");
+const NEXT_CLI = path.join(WORKSPACE_ROOT, "node_modules", "next", "dist", "bin", "next");
+const REQUEST_TIMEOUT_MS = 15_000;
+
+export function utf8Bytes(value) {
+  if (typeof value !== "string") throw new Error("INVALID_TEXT_METRIC");
+  return Buffer.byteLength(value, "utf8");
+}
+
+export function unicodeCodePoints(value) {
+  if (typeof value !== "string") throw new Error("INVALID_TEXT_METRIC");
+  return [...value].length;
+}
+
+export function rawArtifactBytes(value) {
+  if (!Buffer.isBuffer(value)) throw new Error("INVALID_ARTIFACT_METRIC");
+  return value.length;
+}
+
+export function latencySummary(samples) {
+  if (!Array.isArray(samples) || samples.length === 0 || samples.some((value) => typeof value !== "number" || !Number.isFinite(value) || value <= 0)) {
+    throw new Error("INVALID_LATENCY_SAMPLES");
+  }
+  const sorted = [...samples].sort((left, right) => left - right);
+  const nearestRank = (percentile) => sorted[Math.ceil(percentile * sorted.length) - 1];
+  return {
+    p50: nearestRank(0.5),
+    p95: nearestRank(0.95),
+    max: sorted.at(-1),
+  };
+}
+
+export function validateClassroomProfile(candidate) {
+  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) throw new Error("INVALID_CLASSROOM_PROFILE");
+  if (Object.keys(candidate).length !== PROFILE_KEYS.length || PROFILE_KEYS.some((key) => !Object.hasOwn(candidate, key))) {
+    throw new Error("INVALID_CLASSROOM_PROFILE");
+  }
+  for (const key of PROFILE_KEYS) {
+    if (candidate[key] !== CLASSROOM_PROFILE[key]) throw new Error("INVALID_CLASSROOM_PROFILE");
+    if (key !== "version" && (!Number.isSafeInteger(candidate[key]) || candidate[key] <= 0)) throw new Error("INVALID_CLASSROOM_PROFILE");
+  }
+  return true;
+}
+
+function inside(parent, child) {
+  const relative = path.relative(path.resolve(parent), path.resolve(child));
+  return relative !== "" && !relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative);
+}
+
+export function assertIsolatedTarget(target) {
+  if (!target || typeof target !== "object" || Array.isArray(target)) throw new Error("UNSAFE_LOAD_TARGET");
+  if (Object.keys(target).length !== TARGET_KEYS.length || TARGET_KEYS.some((key) => !Object.hasOwn(target, key))) throw new Error("UNSAFE_LOAD_TARGET");
+  if (!Number.isSafeInteger(target.port) || target.port < 1024 || target.port > 65_535 || target.port === 3108) throw new Error("UNSAFE_LOAD_TARGET");
+  let parsed;
+  try {
+    parsed = new URL(target.origin);
+  } catch {
+    throw new Error("UNSAFE_LOAD_TARGET");
+  }
+  if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1" || parsed.port !== String(target.port)
+    || parsed.pathname !== "/" || parsed.username || parsed.password || parsed.search || parsed.hash) throw new Error("UNSAFE_LOAD_TARGET");
+  const workspaceRoot = path.resolve(target.workspaceRoot);
+  const testResultsRoot = path.join(workspaceRoot, "test-results");
+  if (workspaceRoot !== path.resolve(WORKSPACE_ROOT) || !TARGET_KEYS.slice(3).every((key) => typeof target[key] === "string" && path.isAbsolute(target[key]))) {
+    throw new Error("UNSAFE_LOAD_TARGET");
+  }
+  if (![target.distRoot, target.databasePath, target.artifactRoot, target.reportRoot].every((value) => inside(testResultsRoot, value))) {
+    throw new Error("UNSAFE_LOAD_TARGET");
+  }
+  const liveDatabase = path.join(workspaceRoot, ".data", "opencollab.sqlite");
+  const liveArtifacts = path.join(workspaceRoot, ".data", "artifacts");
+  if (path.resolve(target.databasePath) === path.resolve(liveDatabase) || path.resolve(target.artifactRoot) === path.resolve(liveArtifacts)) {
+    throw new Error("UNSAFE_LOAD_TARGET");
+  }
+  return true;
+}
+
+function emptyLatencySamples() {
+  return { health: [], snapshot: [], mutation: [], publicPage: [] };
+}
+
+function emptyTotals(planned) {
+  return { planned, attempted: 0, passed: 0, failed: 0 };
+}
+
+function summarizeMaybe(samples) {
+  return samples.length > 0 ? { ...latencySummary(samples), sampleCount: samples.length } : { p50: null, p95: null, max: null, sampleCount: 0 };
+}
+
+function safeAttempt(attempt) {
+  return {
+    attempt: attempt.attempt,
+    status: attempt.status,
+    target: attempt.target || { scope: "loopback", port: null, dist: "isolated", database: "isolated", artifacts: "isolated" },
+    totals: attempt.totals,
+    workload: attempt.workload || {},
+    sizes: attempt.sizes || { requestBytes: 0, responseBytes: 0, payloadBytes: 0, userTextCodePoints: 0, artifactBytes: 0 },
+    latency: Object.fromEntries(LATENCY_CLASSES.map((name) => [name, summarizeMaybe(attempt.latencySamples?.[name] || [])])),
+    eventContinuity: {
+      readers: Number(attempt.eventContinuity?.readers || 0),
+      contiguous: attempt.eventContinuity?.contiguous === true,
+      gapCount: Array.isArray(attempt.eventContinuity?.gaps) ? attempt.eventContinuity.gaps.length : 0,
+    },
+    receiptUniqueness: {
+      accepted: Number(attempt.receiptUniqueness?.accepted || 0),
+      unique: Number(attempt.receiptUniqueness?.unique || 0),
+      duplicateCount: Array.isArray(attempt.receiptUniqueness?.duplicates) ? attempt.receiptUniqueness.duplicates.length : 0,
+    },
+    artifactChecksums: {
+      expected: Number(attempt.artifactChecksums?.expected || 0),
+      matched: Number(attempt.artifactChecksums?.matched || 0),
+      mismatchCount: Array.isArray(attempt.artifactChecksums?.mismatches) ? attempt.artifactChecksums.mismatches.length : 0,
+    },
+    failures: (attempt.failures || []).map((failure) => ({
+      operation: String(failure.operation || "unknown"),
+      category: String(failure.category || "request_failed"),
+      status: Number.isInteger(failure.status) ? failure.status : null,
+    })),
+  };
+}
+
+export function aggregateClassroomAttempts(attempts) {
+  if (!Array.isArray(attempts) || attempts.length !== CLASSROOM_PROFILE.attempts) throw new Error("INVALID_ATTEMPT_DENOMINATOR");
+  const normalized = attempts.map(safeAttempt);
+  const samples = emptyLatencySamples();
+  for (const attempt of attempts) {
+    for (const name of LATENCY_CLASSES) samples[name].push(...(attempt.latencySamples?.[name] || []));
+  }
+  const totals = normalized.reduce((sum, attempt) => ({
+    planned: sum.planned + Number(attempt.totals?.planned || 0),
+    attempted: sum.attempted + Number(attempt.totals?.attempted || 0),
+    passed: sum.passed + Number(attempt.totals?.passed || 0),
+    failed: sum.failed + Number(attempt.totals?.failed || 0),
+  }), emptyTotals(0));
+  const passedAttempts = normalized.filter((attempt) => attempt.status === "passed").length;
+  const failures = normalized.flatMap((attempt) => attempt.failures.map((failure) => ({ attempt: attempt.attempt, ...failure })));
+  return {
+    schemaVersion: "phase5-classroom-load-v1",
+    profile: CLASSROOM_PROFILE,
+    metricDefinitions: METRIC_DEFINITIONS,
+    thresholds: RELEASE_THRESHOLDS,
+    attemptDenominator: CLASSROOM_PROFILE.attempts,
+    passedAttempts,
+    failedAttempts: CLASSROOM_PROFILE.attempts - passedAttempts,
+    claimable: passedAttempts === CLASSROOM_PROFILE.attempts,
+    totals,
+    latency: Object.fromEntries(LATENCY_CLASSES.map((name) => [name, summarizeMaybe(samples[name])])),
+    integrity: {
+      eventContinuity: normalized.every((attempt) => attempt.eventContinuity.contiguous),
+      receiptUniqueness: normalized.every((attempt) => attempt.receiptUniqueness.accepted === attempt.receiptUniqueness.unique && attempt.receiptUniqueness.duplicateCount === 0),
+      artifactChecksums: normalized.every((attempt) => attempt.artifactChecksums.expected === attempt.artifactChecksums.matched && attempt.artifactChecksums.mismatchCount === 0),
+    },
+    failures,
+    attempts: normalized,
+  };
+}
+
+function plannedOperations() {
+  return CLASSROOM_PROFILE.members * 2
+    + CLASSROOM_PROFILE.sseReaders
+    + CLASSROOM_PROFILE.protocolConnectors * 4
+    + CLASSROOM_PROFILE.messages
+    + CLASSROOM_PROFILE.snapshots
+    + CLASSROOM_PROFILE.tasks
+    + CLASSROOM_PROFILE.artifacts * 2
+    + CLASSROOM_PROFILE.presenceWrites
+    + CLASSROOM_PROFILE.healthChecks
+    + CLASSROOM_PROFILE.publicPages
+    + 1;
+}
+
+function createAttemptState(attempt, port) {
+  return {
+    attempt,
+    status: "failed",
+    target: { scope: "loopback", port, dist: "isolated", database: "isolated", artifacts: "isolated" },
+    totals: emptyTotals(plannedOperations()),
+    workload: Object.fromEntries([
+      ["members", CLASSROOM_PROFILE.members],
+      ["sseReaders", CLASSROOM_PROFILE.sseReaders],
+      ["protocolConnectors", CLASSROOM_PROFILE.protocolConnectors],
+      ["messages", CLASSROOM_PROFILE.messages],
+      ["snapshots", CLASSROOM_PROFILE.snapshots],
+      ["tasks", CLASSROOM_PROFILE.tasks],
+      ["artifacts", CLASSROOM_PROFILE.artifacts],
+      ["presenceWrites", CLASSROOM_PROFILE.presenceWrites],
+      ["healthChecks", CLASSROOM_PROFILE.healthChecks],
+      ["publicPages", CLASSROOM_PROFILE.publicPages],
+    ].map(([name, planned]) => [name, { planned, attempted: 0, passed: 0, failed: 0 }])),
+    sizes: { requestBytes: 0, responseBytes: 0, payloadBytes: 0, userTextCodePoints: 0, artifactBytes: 0 },
+    latencySamples: emptyLatencySamples(),
+    unexpected5xx: 0,
+    timeouts: 0,
+    eventContinuity: { readers: 0, contiguous: false, gaps: [] },
+    receiptUniqueness: { accepted: 0, unique: 0, duplicates: [] },
+    artifactChecksums: { expected: CLASSROOM_PROFILE.artifacts, matched: 0, mismatches: [] },
+    failures: [],
+    receiptIds: [],
+  };
+}
+
+function recordFailure(state, operation, category, status = null) {
+  state.failures.push({ operation, category, status: Number.isInteger(status) ? status : null });
+}
+
+function operationStart(state, workload) {
+  state.totals.attempted += 1;
+  if (workload) state.workload[workload].attempted += 1;
+}
+
+function operationEnd(state, workload, passed) {
+  state.totals[passed ? "passed" : "failed"] += 1;
+  if (workload) state.workload[workload][passed ? "passed" : "failed"] += 1;
+}
+
+function authHeaders(secret) {
+  return secret ? { authorization: `Bearer ${secret}` } : {};
+}
+
+async function requestText(state, { operation, workload, latencyClass, url, method = "GET", headers = {}, body, expected = [200], payloadText = "" }) {
+  operationStart(state, workload);
+  const serializedBody = body === undefined ? "" : typeof body === "string" ? body : JSON.stringify(body);
+  state.sizes.requestBytes += utf8Bytes(serializedBody);
+  state.sizes.payloadBytes += utf8Bytes(payloadText);
+  state.sizes.userTextCodePoints += unicodeCodePoints(payloadText);
+  const started = performance.now();
+  try {
+    const response = await fetch(url, {
+      method,
+      headers: { ...headers, ...(serializedBody ? { "content-type": "application/json" } : {}) },
+      ...(serializedBody ? { body: serializedBody } : {}),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    const text = await response.text();
+    const elapsed = Math.max(Number.EPSILON, performance.now() - started);
+    state.sizes.responseBytes += utf8Bytes(text);
+    if (latencyClass) state.latencySamples[latencyClass].push(elapsed);
+    const passed = expected.includes(response.status);
+    operationEnd(state, workload, passed);
+    if (response.status >= 500) state.unexpected5xx += 1;
+    if (!passed) recordFailure(state, operation, response.status >= 500 ? "unexpected_5xx" : "unexpected_status", response.status);
+    return { passed, status: response.status, text, headers: response.headers };
+  } catch (error) {
+    const elapsed = Math.max(Number.EPSILON, performance.now() - started);
+    if (latencyClass) state.latencySamples[latencyClass].push(elapsed);
+    const timeout = error?.name === "TimeoutError" || error?.name === "AbortError";
+    if (timeout) state.timeouts += 1;
+    operationEnd(state, workload, false);
+    recordFailure(state, operation, timeout ? "timeout" : "request_failed");
+    return { passed: false, status: null, text: "", headers: new Headers() };
+  }
+}
+
+async function requestJson(state, input) {
+  const response = await requestText(state, input);
+  if (!response.passed) return { ...response, value: null };
+  try {
+    return { ...response, value: JSON.parse(response.text) };
+  } catch {
+    operationEnd(state, input.workload, false);
+    state.totals.passed -= 1;
+    if (input.workload) state.workload[input.workload].passed -= 1;
+    recordFailure(state, input.operation, "invalid_json", response.status);
+    return { ...response, passed: false, value: null };
+  }
+}
+
+async function requestBinary(state, { operation, url, headers = {}, expected = [200] }) {
+  operationStart(state, null);
+  const started = performance.now();
+  try {
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const elapsed = Math.max(Number.EPSILON, performance.now() - started);
+    state.sizes.responseBytes += bytes.length;
+    void elapsed;
+    const passed = expected.includes(response.status);
+    operationEnd(state, null, passed);
+    if (response.status >= 500) state.unexpected5xx += 1;
+    if (!passed) recordFailure(state, operation, response.status >= 500 ? "unexpected_5xx" : "unexpected_status", response.status);
+    return { passed, status: response.status, bytes };
+  } catch (error) {
+    const elapsed = Math.max(Number.EPSILON, performance.now() - started);
+    void elapsed;
+    const timeout = error?.name === "TimeoutError" || error?.name === "AbortError";
+    if (timeout) state.timeouts += 1;
+    operationEnd(state, null, false);
+    recordFailure(state, operation, timeout ? "timeout" : "request_failed");
+    return { passed: false, status: null, bytes: Buffer.alloc(0) };
+  }
+}
+
+function requireValue(result, operation) {
+  if (!result.passed || !result.value) throw new Error(`DEPENDENCY_${operation}`);
+  return result.value;
+}
+
+function cookieFrom(headers) {
+  const values = typeof headers.getSetCookie === "function" ? headers.getSetCookie() : [headers.get("set-cookie") || ""];
+  return values.map((value) => value.split(";", 1)[0]).filter(Boolean).join("; ");
+}
+
+function receiptId(value) {
+  return typeof value?.receipt?.id === "string" ? value.receipt.id : null;
+}
+
+function acceptReceipt(state, value) {
+  const id = receiptId(value);
+  if (!id) {
+    recordFailure(state, "accepted_effect", "missing_receipt");
+    return;
+  }
+  state.receiptIds.push(id);
+}
+
+async function eachConcurrent(count, concurrency, action) {
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(count, concurrency) }, async () => {
+    while (cursor < count) {
+      const index = cursor;
+      cursor += 1;
+      await action(index);
+    }
+  });
+  await Promise.all(workers);
+}
+
+async function openSse(state, origin, roomCode, member) {
+  operationStart(state, "sseReaders");
+  const controller = new AbortController();
+  const started = performance.now();
+  try {
+    const response = await fetch(`${origin}/api/rooms/${roomCode}/events?after=0`, {
+      headers: { accept: "text/event-stream", ...authHeaders(member.secret) },
+      signal: controller.signal,
+    });
+    if (response.status !== 200 || !response.body) {
+      operationEnd(state, "sseReaders", false);
+      if (response.status >= 500) state.unexpected5xx += 1;
+      recordFailure(state, "sse_open", response.status >= 500 ? "unexpected_5xx" : "unexpected_status", response.status);
+      controller.abort();
+      return null;
+    }
+    operationEnd(state, "sseReaders", true);
+    const readerState = { controller, sequences: [], bytes: 0, done: null };
+    readerState.done = (async () => {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let pending = "";
+      try {
+        while (true) {
+          const next = await reader.read();
+          if (next.done) break;
+          readerState.bytes += next.value.byteLength;
+          pending += decoder.decode(next.value, { stream: true }).replace(/\r\n/g, "\n");
+          let boundary;
+          while ((boundary = pending.indexOf("\n\n")) >= 0) {
+            const block = pending.slice(0, boundary);
+            pending = pending.slice(boundary + 2);
+            const idLine = block.split("\n").find((line) => line.startsWith("id:"));
+            if (idLine) {
+              const sequence = Number(idLine.slice(3).trim());
+              if (Number.isSafeInteger(sequence) && sequence > 0) readerState.sequences.push(sequence);
+            }
+          }
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) recordFailure(state, "sse_read", error?.name === "AbortError" ? "timeout" : "stream_failed");
+      }
+    })();
+    const elapsed = Math.max(Number.EPSILON, performance.now() - started);
+    void elapsed;
+    return readerState;
+  } catch (error) {
+    operationEnd(state, "sseReaders", false);
+    const timeout = error?.name === "TimeoutError" || error?.name === "AbortError";
+    if (timeout) state.timeouts += 1;
+    recordFailure(state, "sse_open", timeout ? "timeout" : "request_failed");
+    controller.abort();
+    return null;
+  }
+}
+
+function mcpPayload(text) {
+  const dataLine = text.split(/\r?\n/).find((line) => line.startsWith("data: "));
+  return JSON.parse(dataLine ? dataLine.slice(6) : text);
+}
+
+async function mcpCall(state, origin, secret, id, method, params) {
+  const response = await requestText(state, {
+    operation: "protocol_call",
+    url: `${origin}/api/mcp`,
+    method: "POST",
+    headers: {
+      accept: "application/json, text/event-stream",
+      "mcp-protocol-version": "2025-06-18",
+      ...authHeaders(secret),
+    },
+    body: { jsonrpc: "2.0", id, method, params },
+    expected: [200],
+  });
+  if (!response.passed) return null;
+  try {
+    const payload = mcpPayload(response.text);
+    if (payload?.error || payload?.result?.isError) {
+      recordFailure(state, "protocol_call", "protocol_error", response.status);
+      return null;
+    }
+    return payload?.result || null;
+  } catch {
+    recordFailure(state, "protocol_call", "protocol_decode", response.status);
+    return null;
+  }
+}
+
+function exactWorkload(state) {
+  return Object.values(state.workload).every((value) => value.attempted === value.planned && value.passed === value.planned && value.failed === 0);
+}
+
+function evaluateAttempt(state) {
+  const receiptSet = new Set(state.receiptIds);
+  state.receiptUniqueness = {
+    accepted: state.receiptIds.length,
+    unique: receiptSet.size,
+    duplicates: state.receiptIds.length === receiptSet.size ? [] : [{ category: "duplicate_accepted_effect" }],
+  };
+  const health = state.latencySamples.health.length ? latencySummary(state.latencySamples.health) : null;
+  const snapshot = state.latencySamples.snapshot.length ? latencySummary(state.latencySamples.snapshot) : null;
+  const mutation = state.latencySamples.mutation.length ? latencySummary(state.latencySamples.mutation) : null;
+  const publicPage = state.latencySamples.publicPage.length ? latencySummary(state.latencySamples.publicPage) : null;
+  const thresholdFailures = [
+    [health && health.p95 > RELEASE_THRESHOLDS.healthP95Ms, "health", "latency_threshold"],
+    [snapshot && snapshot.p95 > RELEASE_THRESHOLDS.snapshotP95Ms, "snapshot", "latency_threshold"],
+    [mutation && mutation.p95 > RELEASE_THRESHOLDS.mutationP95Ms, "mutation", "latency_threshold"],
+    [publicPage && publicPage.p95 > RELEASE_THRESHOLDS.publicPageP95Ms, "public_page", "latency_threshold"],
+  ];
+  for (const [failed, operation, category] of thresholdFailures) if (failed) recordFailure(state, operation, category);
+  const passed = exactWorkload(state)
+    && state.totals.attempted === state.totals.planned
+    && state.totals.failed === 0
+    && state.unexpected5xx === RELEASE_THRESHOLDS.unexpected5xx
+    && state.timeouts === RELEASE_THRESHOLDS.timeouts
+    && state.eventContinuity.contiguous
+    && state.receiptUniqueness.duplicates.length === RELEASE_THRESHOLDS.duplicateAcceptedEffects
+    && state.artifactChecksums.mismatches.length === RELEASE_THRESHOLDS.artifactChecksumMismatches
+    && state.artifactChecksums.matched === state.artifactChecksums.expected
+    && state.failures.length === 0;
+  state.status = passed ? "passed" : "failed";
+  return state;
+}
+
+function deterministicArtifact(attempt, index) {
+  const buffer = Buffer.alloc(CLASSROOM_PROFILE.artifactBytes, (attempt * 31 + index * 17) % 251);
+  Buffer.from(`classroom-v1:${attempt}:${index}:`, "utf8").copy(buffer);
+  return buffer;
+}
+
+async function waitForReaders(readers, latestSequence) {
+  const deadline = performance.now() + 15_000;
+  while (performance.now() < deadline) {
+    if (readers.every((reader) => reader.sequences.at(-1) >= latestSequence)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return false;
+}
+
+function inspectContinuity(state, readers, latestSequence) {
+  const gaps = [];
+  readers.forEach((reader, readerIndex) => {
+    const sequences = reader.sequences;
+    if (sequences.length === 0 || sequences[0] !== 1 || sequences.at(-1) !== latestSequence) {
+      gaps.push({ category: "event_boundary", reader: readerIndex + 1 });
+      return;
+    }
+    for (let index = 1; index < sequences.length; index += 1) {
+      if (sequences[index] !== sequences[index - 1] + 1) {
+        gaps.push({ category: "event_gap", reader: readerIndex + 1 });
+        break;
+      }
+    }
+  });
+  state.eventContinuity = { readers: readers.length, contiguous: readers.length === CLASSROOM_PROFILE.sseReaders && gaps.length === 0, gaps };
+  for (const gap of gaps) recordFailure(state, "sse_continuity", gap.category);
+}
+
+async function runAttempt(attempt, target, tag) {
+  assertIsolatedTarget(target);
+  const state = createAttemptState(attempt, target.port);
+  let server;
+  const readers = [];
+  try {
+    mkdirSync(path.dirname(target.databasePath), { recursive: true });
+    mkdirSync(target.artifactRoot, { recursive: true });
+    const relativeDist = path.relative(target.workspaceRoot, target.distRoot).replaceAll(path.sep, "/");
+    server = spawn(process.execPath, [NEXT_CLI, "start", "--hostname", "127.0.0.1", "--port", String(target.port)], {
+      cwd: target.workspaceRoot,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        NEXT_DIST_DIR: relativeDist,
+        OPENCOLLAB_TEST_AUTH: "1",
+        OPENCOLLAB_DB_PATH: target.databasePath,
+        OPENCOLLAB_ARTIFACT_DIR: target.artifactRoot,
+        WEDIG_RELEASE_MANIFEST_PATH: path.join(path.dirname(target.databasePath), "release-manifest.invalid"),
+        WEDIG_READINESS_PATH: path.join(path.dirname(target.databasePath), "readiness.invalid"),
+      },
+    });
+    server.stdout.resume();
+    server.stderr.resume();
+    let childExited = false;
+    server.once("exit", () => { childExited = true; });
+    const readyDeadline = performance.now() + 30_000;
+    let ready = false;
+    while (!ready && !childExited && performance.now() < readyDeadline) {
+      try {
+        const response = await fetch(`${target.origin}/api/health`, { signal: AbortSignal.timeout(1_000) });
+        ready = response.status === 200;
+      } catch {}
+      if (!ready) await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (!ready) throw new Error("DEPENDENCY_SERVER_START");
+
+    const people = [];
+    for (let index = 0; index < CLASSROOM_PROFILE.members; index += 1) {
+      const displayName = `Load Member ${String(index + 1).padStart(2, "0")}`;
+      const login = `phase5-${tag}-a${attempt}-u${String(index + 1).padStart(2, "0")}`.slice(0, 38);
+      const loginResult = await requestJson(state, {
+        operation: "member_login",
+        url: `${target.origin}/api/auth/test-login`,
+        method: "POST",
+        body: { login, displayName },
+        expected: [200],
+        payloadText: displayName,
+      });
+      const loginValue = requireValue(loginResult, "MEMBER_LOGIN");
+      if (!loginValue.user?.id) throw new Error("DEPENDENCY_MEMBER_LOGIN");
+      people.push({ displayName, cookie: cookieFrom(loginResult.headers), secret: null, memberId: null });
+    }
+
+    const roomResult = await requestJson(state, {
+      operation: "room_create",
+      workload: "members",
+      url: `${target.origin}/api/rooms`,
+      method: "POST",
+      headers: { cookie: people[0].cookie },
+      body: { title: `Classroom ${tag}`, hostName: people[0].displayName, commandId: `${tag}-room` },
+      expected: [201],
+      payloadText: `Classroom ${tag}`,
+    });
+    const roomValue = requireValue(roomResult, "ROOM_CREATE");
+    const roomCode = roomValue.room?.code;
+    people[0].secret = roomValue.token;
+    people[0].memberId = roomValue.member?.id;
+    acceptReceipt(state, roomValue);
+    if (!roomCode || !people[0].secret || !people[0].memberId) throw new Error("DEPENDENCY_ROOM_CREATE");
+
+    for (let index = 1; index < people.length; index += 1) {
+      const joinResult = await requestJson(state, {
+        operation: "room_join",
+        workload: "members",
+        url: `${target.origin}/api/rooms/${roomCode}/join`,
+        method: "POST",
+        headers: { cookie: people[index].cookie },
+        body: { displayName: people[index].displayName, agentLabel: "Classroom browser", commandId: `${tag}-join-${index}` },
+        expected: [201],
+        payloadText: people[index].displayName,
+      });
+      const joined = requireValue(joinResult, "ROOM_JOIN");
+      people[index].secret = joined.token;
+      people[index].memberId = joined.member?.id;
+      acceptReceipt(state, joined);
+      if (!people[index].secret || !people[index].memberId) throw new Error("DEPENDENCY_ROOM_JOIN");
+    }
+
+    const opened = await Promise.all(people.map((person) => openSse(state, target.origin, roomCode, person)));
+    readers.push(...opened.filter(Boolean));
+    if (readers.length !== CLASSROOM_PROFILE.sseReaders) throw new Error("DEPENDENCY_SSE_READERS");
+
+    for (let index = 0; index < CLASSROOM_PROFILE.protocolConnectors; index += 1) {
+      const member = people[index + 1];
+      const issuedResult = await requestJson(state, {
+        operation: "protocol_issue",
+        url: `${target.origin}/api/rooms/${roomCode}/agent-token`,
+        method: "POST",
+        headers: authHeaders(member.secret),
+        body: { commandId: `${tag}-protocol-issue-${index}` },
+        expected: [201],
+      });
+      const issued = requireValue(issuedResult, "PROTOCOL_ISSUE");
+      acceptReceipt(state, issued);
+      const initialized = await mcpCall(state, target.origin, issued.token, index * 10 + 1, "initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "phase5-classroom", version: "1.0.0" },
+      });
+      const listed = await mcpCall(state, target.origin, issued.token, index * 10 + 2, "tools/list", {});
+      const reported = await mcpCall(state, target.origin, issued.token, index * 10 + 3, "tools/call", {
+        name: "report_connector_session",
+        arguments: {
+          connectorVersion: "1.0.0",
+          runtimeName: "phase5-classroom",
+          runtimeVersion: process.versions.node,
+          codexAvailable: false,
+          nodeSupported: true,
+          loginPresent: false,
+          commandId: `${tag}-protocol-report-${index}`,
+        },
+      });
+      const protocolPassed = initialized?.serverInfo?.name === "opencollab"
+        && Array.isArray(listed?.tools)
+        && reported?.structuredContent?.session;
+      if (reported?.structuredContent) acceptReceipt(state, reported.structuredContent);
+      state.workload.protocolConnectors.attempted += 1;
+      state.workload.protocolConnectors[protocolPassed ? "passed" : "failed"] += 1;
+      if (!protocolPassed) recordFailure(state, "protocol_session", "protocol_contract");
+    }
+
+    await eachConcurrent(CLASSROOM_PROFILE.healthChecks, 5, async () => {
+      await requestJson(state, {
+        operation: "health",
+        workload: "healthChecks",
+        latencyClass: "health",
+        url: `${target.origin}/api/health`,
+        expected: [200],
+      });
+    });
+    await eachConcurrent(CLASSROOM_PROFILE.publicPages, 2, async () => {
+      await requestText(state, {
+        operation: "public_page",
+        workload: "publicPages",
+        latencyClass: "publicPage",
+        url: `${target.origin}/`,
+        expected: [200],
+      });
+    });
+    await eachConcurrent(CLASSROOM_PROFILE.presenceWrites, 4, async (index) => {
+      const member = people[index % people.length];
+      const result = await requestJson(state, {
+        operation: "presence",
+        workload: "presenceWrites",
+        latencyClass: "mutation",
+        url: `${target.origin}/api/rooms/${roomCode}/heartbeat`,
+        method: "POST",
+        headers: authHeaders(member.secret),
+        body: { state: "researching", detail: "classroom load", position: { x: (index + 1) / 13, y: 0.25 + index / 100 }, commandId: `${tag}-presence-${index}` },
+        expected: [200],
+        payloadText: "classroom load",
+      });
+      if (result.value?.presence) acceptReceipt(state, result.value.presence);
+    });
+
+    await eachConcurrent(CLASSROOM_PROFILE.messages, 8, async (index) => {
+      const member = people[index % people.length];
+      const body = `Classroom message ${index + 1} A\ud83d\ude80e\u0301\ud55c`;
+      const result = await requestJson(state, {
+        operation: "message",
+        workload: "messages",
+        latencyClass: "mutation",
+        url: `${target.origin}/api/rooms/${roomCode}/messages`,
+        method: "POST",
+        headers: authHeaders(member.secret),
+        body: { body, commandId: `${tag}-message-${index}` },
+        expected: [201],
+        payloadText: body,
+      });
+      if (result.value?.message) acceptReceipt(state, result.value.message);
+    });
+
+    await eachConcurrent(CLASSROOM_PROFILE.snapshots, 10, async (index) => {
+      await requestJson(state, {
+        operation: "snapshot",
+        workload: "snapshots",
+        latencyClass: "snapshot",
+        url: `${target.origin}/api/rooms/${roomCode}`,
+        headers: authHeaders(people[index % people.length].secret),
+        expected: [200],
+      });
+    });
+
+    const tasks = Array(CLASSROOM_PROFILE.tasks).fill(null);
+    await eachConcurrent(CLASSROOM_PROFILE.tasks, 6, async (index) => {
+      const owner = people[index % people.length];
+      const acceptanceCriteria = `Keep evidence ${index + 1} UTF-8 \ud55c\uae00`;
+      const result = await requestJson(state, {
+        operation: "task",
+        workload: "tasks",
+        latencyClass: "mutation",
+        url: `${target.origin}/api/rooms/${roomCode}/tasks`,
+        method: "POST",
+        headers: authHeaders(people[0].secret),
+        body: { ownerMemberId: owner.memberId, title: `Classroom task ${index + 1}`, acceptanceCriteria, commandId: `${tag}-task-${index}` },
+        expected: [201],
+        payloadText: acceptanceCriteria,
+      });
+      tasks[index] = result.value?.task || null;
+      if (result.value) acceptReceipt(state, result.value);
+    });
+
+    await eachConcurrent(CLASSROOM_PROFILE.artifacts, 3, async (index) => {
+      const member = people[index];
+      const bytes = deterministicArtifact(attempt, index);
+      const expectedHash = createHash("sha256").update(bytes).digest("hex");
+      state.sizes.artifactBytes += rawArtifactBytes(bytes);
+      const result = await requestJson(state, {
+        operation: "artifact_submit",
+        workload: "artifacts",
+        latencyClass: "mutation",
+        url: `${target.origin}/api/rooms/${roomCode}/artifacts`,
+        method: "POST",
+        headers: authHeaders(member.secret),
+        body: {
+          taskId: tasks[index]?.id,
+          fileName: `classroom-${attempt}-${index + 1}.bin`,
+          mediaType: "application/json",
+          encoding: "base64",
+          content: bytes.toString("base64"),
+          commandId: `${tag}-artifact-${index}`,
+        },
+        expected: [201],
+      });
+      if (result.value) acceptReceipt(state, result.value);
+      const artifact = result.value?.artifact;
+      if (!artifact?.id || artifact.sha256 !== expectedHash || artifact.byteSize !== bytes.length) {
+        state.artifactChecksums.mismatches.push({ category: "artifact_metadata_mismatch" });
+        recordFailure(state, "artifact_checksum", "metadata_mismatch");
+        operationStart(state, null);
+        operationEnd(state, null, false);
+        recordFailure(state, "artifact_download", "dependency_missing");
+        return;
+      }
+      const downloaded = await requestBinary(state, {
+        operation: "artifact_download",
+        url: `${target.origin}/api/rooms/${roomCode}/artifacts/${artifact.id}/download`,
+        headers: authHeaders(member.secret),
+        expected: [200],
+      });
+      const actualHash = createHash("sha256").update(downloaded.bytes).digest("hex");
+      if (!downloaded.passed || downloaded.bytes.length !== bytes.length || actualHash !== expectedHash) {
+        state.artifactChecksums.mismatches.push({ category: "artifact_download_mismatch" });
+        recordFailure(state, "artifact_checksum", "download_mismatch");
+      } else {
+        state.artifactChecksums.matched += 1;
+      }
+    });
+
+    const finalSnapshot = await requestJson(state, {
+      operation: "final_snapshot",
+      url: `${target.origin}/api/rooms/${roomCode}`,
+      headers: authHeaders(people[0].secret),
+      expected: [200],
+    });
+    const latestSequence = Number(finalSnapshot.value?.room?.latestSequence || 0);
+    await waitForReaders(readers, latestSequence);
+    inspectContinuity(state, readers, latestSequence);
+  } catch (error) {
+    recordFailure(state, "attempt_setup", String(error?.message || "ATTEMPT_FAILED").startsWith("DEPENDENCY_") ? "dependency_failed" : "attempt_failed");
+  } finally {
+    for (const reader of readers) reader.controller.abort();
+    await Promise.allSettled(readers.map((reader) => reader.done));
+    state.sizes.responseBytes += readers.reduce((sum, reader) => sum + reader.bytes, 0);
+    if (server && server.exitCode === null) {
+      server.kill();
+      await Promise.race([
+        new Promise((resolve) => server.once("exit", resolve)),
+        new Promise((resolve) => setTimeout(resolve, 5_000)),
+      ]);
+    }
+  }
+  return evaluateAttempt(state);
+}
+
+async function availablePort() {
+  return await new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      server.close(() => port === 3108 || port < 1024 ? availablePort().then(resolve, reject) : resolve(port));
+    });
+  });
+}
+
+async function runChild(command, args, options) {
+  return await new Promise((resolve) => {
+    const child = spawn(command, args, { ...options, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    child.stdout.on("data", (chunk) => { stdoutBytes += chunk.length; });
+    child.stderr.on("data", (chunk) => { stderrBytes += chunk.length; });
+    child.once("error", () => resolve({ code: -1, stdoutBytes, stderrBytes }));
+    child.once("exit", (code) => resolve({ code: code ?? -1, stdoutBytes, stderrBytes }));
+  });
+}
+
+function buildFailureAttempt(attempt, port, category) {
+  const state = createAttemptState(attempt, port);
+  recordFailure(state, "candidate_build", category);
+  return evaluateAttempt(state);
+}
+
+function persistJson(reportRoot, name, value) {
+  mkdirSync(reportRoot, { recursive: true });
+  writeFileSync(path.join(reportRoot, `${name}.json`), `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+}
+
+function safeGeneratedRoot(root) {
+  const testResults = path.join(WORKSPACE_ROOT, "test-results");
+  if (!inside(testResults, root) || !path.basename(root).startsWith("phase5-load-")) throw new Error("UNSAFE_GENERATED_ROOT");
+  return root;
+}
+
+async function executeLoad() {
+  validateClassroomProfile(CLASSROOM_PROFILE);
+  if (process.argv.length !== 2) throw new Error("PROFILE_OVERRIDES_FORBIDDEN");
+  const tag = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+  const runRoot = safeGeneratedRoot(path.join(WORKSPACE_ROOT, "test-results", `phase5-load-${tag}`));
+  const distRoot = path.join(runRoot, "dist");
+  const reportRoot = path.join(runRoot, "reports");
+  mkdirSync(reportRoot, { recursive: true });
+  const buildDatabase = path.join(runRoot, "build", "classroom.db");
+  const buildArtifacts = path.join(runRoot, "build", "artifacts");
+  mkdirSync(path.dirname(buildDatabase), { recursive: true });
+  mkdirSync(buildArtifacts, { recursive: true });
+  const relativeDist = path.relative(WORKSPACE_ROOT, distRoot).replaceAll(path.sep, "/");
+  const build = await runChild(process.execPath, [NEXT_CLI, "build"], {
+    cwd: WORKSPACE_ROOT,
+    env: {
+      ...process.env,
+      NEXT_DIST_DIR: relativeDist,
+      OPENCOLLAB_TEST_AUTH: "1",
+      OPENCOLLAB_DB_PATH: buildDatabase,
+      OPENCOLLAB_ARTIFACT_DIR: buildArtifacts,
+      WEDIG_RELEASE_MANIFEST_PATH: path.join(runRoot, "build", "release-manifest.invalid"),
+      WEDIG_READINESS_PATH: path.join(runRoot, "build", "readiness.invalid"),
+    },
+  });
+  const attempts = [];
+  for (let attempt = 1; attempt <= CLASSROOM_PROFILE.attempts; attempt += 1) {
+    const port = await availablePort();
+    const attemptRoot = path.join(runRoot, `attempt-${attempt}`);
+    const target = {
+      origin: `http://127.0.0.1:${port}`,
+      port,
+      workspaceRoot: WORKSPACE_ROOT,
+      distRoot,
+      databasePath: path.join(attemptRoot, "classroom.db"),
+      artifactRoot: path.join(attemptRoot, "artifacts"),
+      reportRoot,
+    };
+    assertIsolatedTarget(target);
+    const result = build.code === 0 ? await runAttempt(attempt, target, tag) : buildFailureAttempt(attempt, port, "build_failed");
+    attempts.push(result);
+    persistJson(reportRoot, `attempt-${attempt}`, safeAttempt(result));
+    if (path.resolve(attemptRoot) !== path.resolve(reportRoot)) rmSync(attemptRoot, { recursive: true, force: true });
+  }
+  const aggregate = aggregateClassroomAttempts(attempts);
+  persistJson(reportRoot, CLASSROOM_PROFILE.version, aggregate);
+  rmSync(path.join(runRoot, "build"), { recursive: true, force: true });
+  rmSync(distRoot, { recursive: true, force: true });
+  process.stdout.write(JSON.stringify(aggregate));
+  if (!aggregate.claimable) process.exitCode = 1;
+}
+
+async function main() {
+  const generatedMetadata = ["next-env.d.ts", "tsconfig.json"].map((name) => {
+    const filePath = path.join(WORKSPACE_ROOT, name);
+    return { filePath, content: readFileSync(filePath) };
+  });
+  try {
+    await executeLoad();
+  } finally {
+    for (const file of generatedMetadata) writeFileSync(file.filePath, file.content);
+  }
+}
+
+if (path.resolve(process.argv[1] || "") === path.resolve(SCRIPT_PATH)) {
+  main().catch(() => {
+    const attempts = [1, 2].map((attempt) => buildFailureAttempt(attempt, null, "runner_failed"));
+    const aggregate = aggregateClassroomAttempts(attempts);
+    process.stdout.write(JSON.stringify(aggregate));
+    process.exitCode = 1;
+  });
+}
