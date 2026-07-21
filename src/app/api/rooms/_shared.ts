@@ -61,6 +61,8 @@ export function caught(error:unknown){
   if(message==="FORBIDDEN"||message==="FORBIDDEN_TASK")return fail("Forbidden",403);
   if(message==="IDEMPOTENCY_CONFLICT")return fail("Idempotency key reused with different content",409);
   if(message==="STALE_VERSION")return fail("Task version is stale",409,"STALE_VERSION");
+  if(message==="STALE_DECISION_VERSION")return fail("Publication decision version is stale",409,"STALE_DECISION_VERSION");
+  if(message==="REVIEW_REQUIRED")return fail("Independent review is required",409,"REVIEW_REQUIRED");
   if(message==="INVALID_TRANSITION")return fail("Task transition is not legal",409,"INVALID_TRANSITION");
   if(message==="DEPENDENCY_BLOCKED")return fail("Task dependencies are not approved",409,"DEPENDENCY_BLOCKED");
   if(message==="TASK_GATE_BLOCKED")return fail("Task transition gate is not satisfied",409,"TASK_GATE_BLOCKED");

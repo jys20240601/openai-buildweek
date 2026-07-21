@@ -51,6 +51,30 @@ export type ArtifactReviewView = {
   eventSequence: number | null;
   createdAt: string;
 };
+export const PUBLICATION_DECISIONS = ["publish", "reject", "request_revision"] as const;
+export type PublicationDecision = typeof PUBLICATION_DECISIONS[number];
+export type DecideArtifactPublicationInput = {
+  decision: PublicationDecision;
+  note?: string;
+  limitations?: string;
+  expectedArtifactVersion: number;
+  expectedDecisionVersion: number;
+  commandId: string;
+};
+export type ArtifactPublicationView = {
+  id: string;
+  artifactId: string;
+  hostMemberId: string;
+  hostName: string | null;
+  artifactVersion: number;
+  decisionVersion: number;
+  decision: PublicationDecision;
+  note: string | null;
+  limitations: string | null;
+  source: "live" | "legacy";
+  eventSequence: number | null;
+  createdAt: string;
+};
 export type MentionAssignmentInput = { body: string; commandId: string; assignments: Array<{ ownerMemberId: string; title: string; acceptanceCriteria: string }> };
 export type RoleContractTaskInput = { ownerMemberId: string; title: string; acceptanceCriteria: string };
 export const TASK_STATES = ["queued", "in_progress", "submitted", "approved", "rejected", "cancelled"] as const;
@@ -167,12 +191,18 @@ function committedRead<T>(read:()=>T) {
 
 function projectionForRoom(roomId:string,postSlug?:string|null):CollaborationProjection {
   const taskRows=db().prepare("SELECT id,workflow_status,status,required_weight FROM tasks WHERE room_id=? ORDER BY created_at,id").all(roomId) as Row[];
-  const artifactRows=db().prepare("SELECT id,task_id,status FROM artifacts WHERE room_id=? ORDER BY created_at,id").all(roomId) as Row[];
-  const post=postSlug?db().prepare("SELECT status FROM community_posts WHERE slug=?").get(postSlug) as Row|undefined:undefined;
+  const artifactRows=db().prepare(`SELECT a.id,a.task_id,
+    EXISTS(SELECT 1 FROM artifact_reviews r WHERE r.artifact_id=a.id AND r.independent=1 AND r.decision='approved') independent_review_approved,
+    EXISTS(SELECT 1 FROM artifact_publication_decisions p WHERE p.artifact_id=a.id AND p.decision='publish'
+      AND p.decision_version=(SELECT MAX(latest.decision_version) FROM artifact_publication_decisions latest WHERE latest.artifact_id=a.id)) host_published
+    FROM artifacts a WHERE a.room_id=? AND NOT EXISTS(
+      SELECT 1 FROM artifacts newer WHERE newer.room_id=a.room_id AND newer.lineage_id=a.lineage_id AND newer.revision_number>a.revision_number)
+    ORDER BY a.created_at,a.id`).all(roomId) as Row[];
   return deriveCollaborationProjection({
     tasks:taskRows.map((task)=>({id:asString(task.id),status:taskState(task),requiredWeight:Number(task.required_weight||1)})),
-    artifacts:artifactRows.map((artifact)=>({id:asString(artifact.id),taskId:asString(artifact.task_id)||null,status:asString(artifact.status),independentlyReviewed:false})),
-    hostPublished:asString(post?.status)==="solved",
+    artifacts:artifactRows.map((artifact)=>({id:asString(artifact.id),taskId:asString(artifact.task_id)||null,
+      independentReviewApproved:Number(artifact.independent_review_approved)===1,hostPublished:Number(artifact.host_published)===1})),
+    hostPublished:false,
   });
 }
 
@@ -247,7 +277,9 @@ function dependenciesApproved(taskId:string) {
 }
 
 function linkedArtifactExists(taskId:string,approved=false) {
-  return !!db().prepare(`SELECT 1 FROM artifacts WHERE task_id=?${approved?" AND status='approved'":""} LIMIT 1`).get(taskId);
+  if(!approved)return !!db().prepare("SELECT 1 FROM artifacts WHERE task_id=? LIMIT 1").get(taskId);
+  return !!db().prepare(`SELECT 1 FROM artifacts a JOIN artifact_reviews r ON r.artifact_id=a.id
+    WHERE a.task_id=? AND r.independent=1 AND r.decision='approved' LIMIT 1`).get(taskId);
 }
 
 function activeOwner(task:Row) {
@@ -286,17 +318,24 @@ const messageView = (message: Row) => ({
   body: asString(message.body), speechKind: asString(message.speech_kind) || null, runId: asString(message.run_id) || null,
   createdAt: asString(message.created_at),
 });
-const artifactView = (artifact: Row) => ({
-  id: asString(artifact.id), taskId: asString(artifact.task_id) || null, memberId: asString(artifact.member_id),
-  authorName: asString(artifact.author_name), fileName: asString(artifact.original_name), mediaType: asString(artifact.media_type),
-  byteSize: Number(artifact.byte_size), sha256: asString(artifact.sha256), status: asString(artifact.status),
-  lineageId: asString(artifact.lineage_id) || asString(artifact.id), revisionNumber: Number(artifact.revision_number || 1),
-  previousArtifactId: asString(artifact.previous_artifact_id) || null, producingRunId: asString(artifact.producing_run_id) || null,
-  source: asString(artifact.command_receipt_id) ? "live" as const : "legacy" as const,
-  version: Number(artifact.version || 1),
-  approved: artifact.status === "approved", reviewNote: asString(artifact.review_note) || null,
-  createdAt: asString(artifact.created_at), reviewedAt: asString(artifact.reviewed_at) || null,
-});
+const artifactView = (artifact: Row) => {
+  const artifactId=asString(artifact.id);
+  const reviews=(db().prepare(`SELECT r.*,m.display_name reviewer_name FROM artifact_reviews r JOIN members m ON m.id=r.reviewer_member_id
+    WHERE r.artifact_id=? ORDER BY COALESCE(r.event_sequence,9223372036854775807),r.created_at,r.id`).all(artifactId) as Row[]).map(artifactReviewView);
+  const publicationRow=latestArtifactPublication(artifactId),publication=publicationRow?artifactPublicationView(publicationRow):null;
+  const independentReviewApproved=reviews.some((review)=>review.independent&&review.decision==="approved");
+  return {
+    id: artifactId, taskId: asString(artifact.task_id) || null, memberId: asString(artifact.member_id),
+    authorName: asString(artifact.author_name), fileName: asString(artifact.original_name), mediaType: asString(artifact.media_type),
+    byteSize: Number(artifact.byte_size), sha256: asString(artifact.sha256), status: asString(artifact.status),
+    lineageId: asString(artifact.lineage_id) || artifactId, revisionNumber: Number(artifact.revision_number || 1),
+    previousArtifactId: asString(artifact.previous_artifact_id) || null, producingRunId: asString(artifact.producing_run_id) || null,
+    source: asString(artifact.command_receipt_id) ? "live" as const : "legacy" as const,
+    version: Number(artifact.version || 1),reviews,independentReviewApproved,publication,published:publication?.decision==="publish",
+    approved: artifact.status === "approved", reviewNote: asString(artifact.review_note) || null,
+    createdAt: asString(artifact.created_at), reviewedAt: asString(artifact.reviewed_at) || null,
+  };
+};
 
 export function createRoom(title: string, hostName: string,user:{id:string},commandId:string) {
   const normalizedTitle=normalizedText(title,100),normalizedHost=normalizedText(hostName,60),normalizedCommand=normalizedText(commandId,400);
@@ -953,10 +992,8 @@ export function materializeRoleContractTasks(auth:RoomAuth,input:{contractId:str
 }
 
 function artifactRows(auth: RoomAuth) {
-  const where = auth.role === "host" ? "a.room_id=?" : "a.room_id=? AND (a.member_id=? OR a.status='approved')";
-  const args = auth.role === "host" ? [auth.roomId] : [auth.roomId,auth.memberId];
   return db().prepare(`SELECT a.*,m.display_name AS author_name FROM artifacts a JOIN members m ON m.id=a.member_id
-    WHERE ${where} ORDER BY a.created_at`).all(...args) as Row[];
+    WHERE a.room_id=? ORDER BY a.created_at`).all(auth.roomId) as Row[];
 }
 export const listArtifacts = (auth: RoomAuth) => artifactRows(auth).map(artifactView);
 
@@ -968,8 +1005,15 @@ export function getPostCollaborationSummary(postSlug:string){
   const count=(sql:string,...args:Value[])=>Number((db().prepare(sql).get(...args) as Row|undefined)?.count||0),roomId=room.id;
   const participants=count("SELECT COUNT(*) count FROM members WHERE room_id=? AND membership_status='approved' AND removed_at IS NULL",roomId);
   const projection=projectionForRoom(asString(roomId),postSlug),totalTasks=projection.task.requiredCount,approvedTasks=projection.task.approvedCount;
-  const approvedArtifacts=count("SELECT COUNT(*) count FROM artifacts WHERE room_id=? AND status='approved'",roomId),pendingArtifacts=count("SELECT COUNT(*) count FROM artifacts WHERE room_id=? AND status='pending_review'",roomId),rejectedArtifacts=count("SELECT COUNT(*) count FROM artifacts WHERE room_id=? AND status='rejected'",roomId);
-  const latest=(sql:string)=>asString((db().prepare(sql).get(roomId) as Row|undefined)?.latest),dates=[asString(room.created_at),latest("SELECT MAX(last_seen_at) latest FROM members WHERE room_id=?"),latest("SELECT MAX(updated_at) latest FROM tasks WHERE room_id=?"),latest("SELECT MAX(COALESCE(reviewed_at,created_at)) latest FROM artifacts WHERE room_id=?")].filter(Boolean).sort();
+  const approvedArtifacts=count(`SELECT COUNT(*) count FROM artifacts a WHERE a.room_id=? AND EXISTS(
+    SELECT 1 FROM artifact_publication_decisions p WHERE p.artifact_id=a.id AND p.decision='publish'
+      AND p.decision_version=(SELECT MAX(latest.decision_version) FROM artifact_publication_decisions latest WHERE latest.artifact_id=a.id))`,roomId);
+  const pendingArtifacts=count(`SELECT COUNT(*) count FROM artifacts a WHERE a.room_id=? AND NOT EXISTS(
+    SELECT 1 FROM artifact_publication_decisions p WHERE p.artifact_id=a.id)`,roomId);
+  const rejectedArtifacts=count(`SELECT COUNT(*) count FROM artifacts a WHERE a.room_id=? AND EXISTS(
+    SELECT 1 FROM artifact_publication_decisions p WHERE p.artifact_id=a.id AND p.decision IN('reject','request_revision')
+      AND p.decision_version=(SELECT MAX(latest.decision_version) FROM artifact_publication_decisions latest WHERE latest.artifact_id=a.id))`,roomId);
+  const latest=(sql:string)=>asString((db().prepare(sql).get(roomId) as Row|undefined)?.latest),dates=[asString(room.created_at),latest("SELECT MAX(last_seen_at) latest FROM members WHERE room_id=?"),latest("SELECT MAX(updated_at) latest FROM tasks WHERE room_id=?"),latest("SELECT MAX(created_at) latest FROM artifacts WHERE room_id=?"),latest("SELECT MAX(created_at) latest FROM artifact_reviews WHERE room_id=?"),latest("SELECT MAX(created_at) latest FROM artifact_publication_decisions WHERE room_id=?")].filter(Boolean).sort();
   const active=participants>1||totalTasks>0||approvedArtifacts+pendingArtifacts+rejectedArtifacts>0;
   return {participants,totalTasks,approvedTasks,approvedArtifacts,pendingArtifacts,rejectedArtifacts,phase:projection.complete?"협업 완료":active?"협업 진행":"참여 열림",lastActivity:dates.at(-1)||null,projection};
   });
@@ -980,7 +1024,9 @@ export function listPostArtifacts(postSlug:string,auth?:RoomAuth){
   if(!room)return {artifacts:[],scope:"public" as const};
   if(auth&&auth.roomId===asString(room.id))return {artifacts:listArtifacts(auth),scope:"room" as const};
   const rows=db().prepare(`SELECT a.*,m.display_name AS author_name FROM artifacts a JOIN members m ON m.id=a.member_id
-    WHERE a.room_id=? AND a.status='approved' ORDER BY a.created_at`).all(room.id) as Row[];
+    WHERE a.room_id=? AND EXISTS(SELECT 1 FROM artifact_publication_decisions p WHERE p.artifact_id=a.id AND p.decision='publish'
+      AND p.decision_version=(SELECT MAX(latest.decision_version) FROM artifact_publication_decisions latest WHERE latest.artifact_id=a.id))
+    ORDER BY a.created_at`).all(room.id) as Row[];
   return {artifacts:rows.map(artifactView),scope:"public" as const};
 }
 
@@ -1084,7 +1130,7 @@ export function submitArtifact(auth: RoomAuth, input: ArtifactInput) {
 
 export function getArtifactFile(auth: RoomAuth, artifactId: string) {
   const artifact = db().prepare("SELECT * FROM artifacts WHERE id=? AND room_id=?").get(artifactId,auth.roomId) as Row | undefined;
-  if (!artifact || (auth.role !== "host" && artifact.member_id !== auth.memberId && artifact.status !== "approved")) return undefined;
+  if (!artifact) return undefined;
   const path=artifactPath(auth.roomId,asString(artifact.stored_name));
   return { bytes:readFileSync(/*turbopackIgnore: true*/ path),fileName:asString(artifact.original_name),mediaType:asString(artifact.media_type),sha256:asString(artifact.sha256) };
 }
@@ -1093,7 +1139,9 @@ export function getPostArtifactFile(postSlug:string,artifactId:string,auth?:Room
   const room=db().prepare("SELECT id FROM rooms WHERE post_slug=?").get(postSlug) as Row|undefined;
   if(!room)return undefined;
   if(auth&&auth.roomId===asString(room.id))return getArtifactFile(auth,artifactId);
-  const artifact=db().prepare("SELECT * FROM artifacts WHERE id=? AND room_id=? AND status='approved'").get(artifactId,room.id) as Row|undefined;
+  const artifact=db().prepare(`SELECT * FROM artifacts a WHERE a.id=? AND a.room_id=? AND EXISTS(
+    SELECT 1 FROM artifact_publication_decisions p WHERE p.artifact_id=a.id AND p.decision='publish'
+      AND p.decision_version=(SELECT MAX(latest.decision_version) FROM artifact_publication_decisions latest WHERE latest.artifact_id=a.id))`).get(artifactId,room.id) as Row|undefined;
   if(!artifact)return undefined;
   const path=artifactPath(asString(room.id),asString(artifact.stored_name));
   return {bytes:readFileSync(/*turbopackIgnore: true*/ path),fileName:asString(artifact.original_name),mediaType:asString(artifact.media_type),sha256:asString(artifact.sha256)};
@@ -1129,8 +1177,8 @@ function normalizedEvidenceRefs(roomId:string,input:unknown,connection:DatabaseS
 
 export function listArtifactReviews(auth:RoomAuth,artifactId:string) {
   authorizeAction(auth,"room.read");
-  const artifact=db().prepare("SELECT member_id,status FROM artifacts WHERE id=? AND room_id=?").get(artifactId,auth.roomId) as Row|undefined;
-  if(!artifact||(auth.role!=="host"&&asString(artifact.member_id)!==auth.memberId&&asString(artifact.status)!=="approved"))return [];
+  const artifact=db().prepare("SELECT 1 FROM artifacts WHERE id=? AND room_id=?").get(artifactId,auth.roomId);
+  if(!artifact)return [];
   return (db().prepare(`SELECT r.*,m.display_name reviewer_name FROM artifact_reviews r JOIN members m ON m.id=r.reviewer_member_id
     WHERE r.artifact_id=? AND r.room_id=? ORDER BY COALESCE(r.event_sequence,9223372036854775807),r.created_at,r.id`).all(artifactId,auth.roomId) as Row[]).map(artifactReviewView);
 }
@@ -1179,6 +1227,82 @@ export function reviewArtifactRevision(auth:RoomAuth,artifactId:string,input:Rev
     const row=connection.prepare(`SELECT r.*,m.display_name reviewer_name FROM artifact_reviews r JOIN members m ON m.id=r.reviewer_member_id WHERE r.id=?`)
       .get(reviewId) as Row;
     commitRoomEvents(events);return {review:artifactReviewView(row),replayed:false,receipt:receiptView(receipt)};
+  }catch(error){try{connection.exec("ROLLBACK");}catch{}throw error;}
+}
+
+function artifactPublicationView(row:Row):ArtifactPublicationView {
+  return {
+    id:asString(row.id),artifactId:asString(row.artifact_id),hostMemberId:asString(row.host_member_id),hostName:asString(row.host_name)||null,
+    artifactVersion:Number(row.artifact_version),decisionVersion:Number(row.decision_version),decision:asString(row.decision) as PublicationDecision,
+    note:asString(row.note)||null,limitations:asString(row.limitations)||null,source:asString(row.source) as "live"|"legacy",
+    eventSequence:row.event_sequence===null?null:Number(row.event_sequence),createdAt:asString(row.created_at),
+  };
+}
+
+function latestArtifactPublication(artifactId:string,connection:DatabaseSync=db()) {
+  return connection.prepare(`SELECT p.*,m.display_name host_name FROM artifact_publication_decisions p JOIN members m ON m.id=p.host_member_id
+    WHERE p.artifact_id=? ORDER BY p.decision_version DESC,p.id DESC LIMIT 1`).get(artifactId) as Row|undefined;
+}
+
+export function listArtifactPublications(auth:RoomAuth,artifactId:string) {
+  authorizeAction(auth,"room.read");
+  const artifact=db().prepare("SELECT 1 FROM artifacts WHERE id=? AND room_id=?").get(artifactId,auth.roomId);
+  if(!artifact)return [];
+  return (db().prepare(`SELECT p.*,m.display_name host_name FROM artifact_publication_decisions p JOIN members m ON m.id=p.host_member_id
+    WHERE p.artifact_id=? AND p.room_id=? ORDER BY p.decision_version,p.id`).all(artifactId,auth.roomId) as Row[]).map(artifactPublicationView);
+}
+
+export function decideArtifactPublication(auth:RoomAuth,artifactId:string,input:DecideArtifactPublicationInput) {
+  authorizeAction(auth,"artifact.publish");
+  if(!PUBLICATION_DECISIONS.includes(input.decision)||!Number.isSafeInteger(input.expectedArtifactVersion)||input.expectedArtifactVersion<1
+    ||!Number.isSafeInteger(input.expectedDecisionVersion)||input.expectedDecisionVersion<0)throw new Error("INVALID_INPUT");
+  const decision=input.decision,note=optionalNormalizedText(input.note,2000),limitations=optionalNormalizedText(input.limitations,2000),commandId=normalizedText(input.commandId,400);
+  if(!note||decision==="publish"&&!limitations)throw new Error("INVALID_INPUT");
+  const createdAt=isoNow(),connection=db(),key=receiptKey(auth,"artifact.publish",commandId),fingerprint=commandFingerprint({
+    artifactId,decision,note,limitations,expectedArtifactVersion:input.expectedArtifactVersion,expectedDecisionVersion:input.expectedDecisionVersion,
+  });
+  connection.exec("BEGIN IMMEDIATE");
+  try{
+    const artifact=connection.prepare("SELECT * FROM artifacts WHERE id=? AND room_id=?").get(artifactId,auth.roomId) as Row|undefined;
+    if(!artifact){connection.exec("ROLLBACK");return undefined;}
+    const replay=findCommandReceipt(connection,key,fingerprint);
+    if(replay){
+      const row=connection.prepare(`SELECT p.*,m.display_name host_name FROM artifact_publication_decisions p JOIN members m ON m.id=p.host_member_id
+        WHERE p.id=? AND p.room_id=?`).get(String(replay.result.publicationId||""),auth.roomId) as Row|undefined;
+      if(!row)throw new Error("COMMAND_RECEIPT_CORRUPT");
+      connection.exec("COMMIT");return {publication:artifactPublicationView(row),replayed:true,
+        allowedPublicationActions:[...PUBLICATION_DECISIONS],receipt:receiptView(replay)};
+    }
+    const existing=connection.prepare(`SELECT p.*,m.display_name host_name FROM artifact_publication_decisions p JOIN members m ON m.id=p.host_member_id
+      WHERE p.artifact_id=? AND p.host_member_id=? AND p.command_id=?`).get(artifactId,auth.memberId,commandId) as Row|undefined;
+    if(existing){
+      if(asString(existing.command_fingerprint)!==fingerprint)throw new Error("IDEMPOTENCY_CONFLICT");
+      connection.exec("COMMIT");return {publication:artifactPublicationView(existing),replayed:true,allowedPublicationActions:[...PUBLICATION_DECISIONS]};
+    }
+    if(Number(artifact.version||1)!==input.expectedArtifactVersion)throw new Error("STALE_VERSION");
+    const latest=latestArtifactPublication(artifactId,connection),decisionVersion=Number(latest?.decision_version||0);
+    if(decisionVersion!==input.expectedDecisionVersion)throw new Error("STALE_DECISION_VERSION");
+    const eligibleAgents=Number((connection.prepare(`SELECT COUNT(DISTINCT m.id) count FROM members m WHERE m.room_id=?
+      AND m.membership_status='approved' AND m.removed_at IS NULL AND EXISTS(SELECT 1 FROM credentials c WHERE c.room_id=m.room_id AND c.member_id=m.id
+        AND c.credential_class='room-agent' AND c.revoked_at IS NULL AND c.consumed_at IS NULL AND c.expires_at>?)`).get(auth.roomId,createdAt) as Row).count||0);
+    const independentReview=!!connection.prepare(`SELECT 1 FROM artifact_reviews r JOIN members m ON m.id=r.reviewer_member_id
+      WHERE r.artifact_id=? AND r.room_id=? AND r.independent=1 AND m.membership_status='approved' AND m.removed_at IS NULL LIMIT 1`).get(artifactId,auth.roomId);
+    if(eligibleAgents>=2&&!independentReview)throw new Error("REVIEW_REQUIRED");
+    const publicationId=randomUUID(),nextDecisionVersion=decisionVersion+1,requestId=commandRequestId("artifact-publication",commandId,artifactId,auth.memberId);
+    const audit=auditEvent(auth,{capability:"artifact.publish",targetType:"artifact",targetId:artifactId,action:"artifact.publication.decided",
+      before:{artifactVersion:input.expectedArtifactVersion,decisionVersion},after:{decision,decisionVersion:nextDecisionVersion},requestId,createdAt});
+    const event=roomEvent({roomId:auth.roomId,type:"artifact.publication_decided",actorMemberId:auth.memberId,targetType:"artifact",targetId:artifactId,
+      targetMemberId:asString(artifact.member_id),correlationId:`artifact-lineage:${asString(artifact.lineage_id)||artifactId}`,commandId:requestId,auditEventId:audit.id,
+      payload:{lineageId:asString(artifact.lineage_id)||artifactId,revisionNumber:Number(artifact.revision_number||1),artifactVersion:input.expectedArtifactVersion,
+        decisionVersion:nextDecisionVersion,decision},createdAt});
+    const receipt=storeCommandReceipt(connection,key,fingerprint,{publicationId,artifactId,decision,artifactVersion:input.expectedArtifactVersion,decisionVersion:nextDecisionVersion},
+      {start:event.sequence,end:event.sequence},createdAt);
+    connection.prepare(`INSERT INTO artifact_publication_decisions(id,room_id,artifact_id,host_member_id,artifact_version,decision_version,decision,note,limitations,
+      command_id,command_fingerprint,command_receipt_id,source,event_sequence,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(publicationId,auth.roomId,artifactId,auth.memberId,input.expectedArtifactVersion,nextDecisionVersion,decision,note,limitations,commandId,fingerprint,receipt.id,"live",event.sequence,createdAt);
+    const row=connection.prepare(`SELECT p.*,m.display_name host_name FROM artifact_publication_decisions p JOIN members m ON m.id=p.host_member_id WHERE p.id=?`)
+      .get(publicationId) as Row;
+    commitRoomEvents(event);return {publication:artifactPublicationView(row),replayed:false,allowedPublicationActions:[...PUBLICATION_DECISIONS],receipt:receiptView(receipt)};
   }catch(error){try{connection.exec("ROLLBACK");}catch{}throw error;}
 }
 

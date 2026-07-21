@@ -4,7 +4,11 @@ export const COMPLETION_GATES = ["required_tasks", "required_artifact", "indepen
 export type CompletionGate = typeof COMPLETION_GATES[number];
 export type CollaborationProjectionInput = {
   tasks: Array<{ id:string; status:TaskState; requiredWeight:number }>;
-  artifacts: Array<{ id:string; taskId:string|null; status:string; independentlyReviewed:boolean }>;
+  artifacts: Array<{
+    id:string;taskId:string|null;
+    independentReviewApproved?:boolean;hostPublished?:boolean;
+    status?:string;independentlyReviewed?:boolean;
+  }>;
   hostPublished:boolean;
 };
 export type CollaborationProjection = {
@@ -37,9 +41,12 @@ export function deriveCollaborationProjection(input:CollaborationProjectionInput
   // Exact integer floor division: partial work never rounds up to a completed boundary.
   const progress=totalWeight===0?0:Math.min(100,Math.floor(approvedWeight*100/totalWeight));
   const tasksApproved=requiredCount>0&&approvedWeight===totalWeight;
-  const requiredArtifactApproved=artifacts.some((artifact)=>artifact.status==="approved");
-  const independentReviewApproved=artifacts.some((artifact)=>artifact.status==="approved"&&artifact.independentlyReviewed);
-  const gates={tasksApproved,requiredArtifactApproved,independentReviewApproved,hostPublished:input.hostPublished===true};
+  const independentlyApproved=(artifact:(typeof artifacts)[number])=>artifact.independentReviewApproved===true||artifact.status==="approved"&&artifact.independentlyReviewed===true;
+  const requiredArtifactApproved=artifacts.some(independentlyApproved);
+  const independentReviewApproved=requiredArtifactApproved;
+  const hostPublished=input.hostPublished===true||artifacts.some((artifact)=>artifact.hostPublished===true);
+  const exactReviewedPublication=artifacts.some((artifact)=>independentlyApproved(artifact)&&artifact.hostPublished===true)||input.hostPublished===true&&requiredArtifactApproved;
+  const gates={tasksApproved,requiredArtifactApproved,independentReviewApproved,hostPublished};
   const unmetGates=COMPLETION_GATES.filter((gate)=>{
     if(gate==="required_tasks")return !gates.tasksApproved;
     if(gate==="required_artifact")return !gates.requiredArtifactApproved;
@@ -47,7 +54,7 @@ export function deriveCollaborationProjection(input:CollaborationProjectionInput
     return !gates.hostPublished;
   });
   const publicationReady=tasksApproved&&requiredArtifactApproved&&independentReviewApproved;
-  const complete=publicationReady&&gates.hostPublished;
+  const complete=tasksApproved&&exactReviewedPublication;
   return {
     progress,completionState:complete?"complete":publicationReady?"ready_for_publication":"incomplete",
     publicationReady,complete,

@@ -252,6 +252,16 @@ test("PUB4-01 publication is an append-only host-browser boundary with independe
   expect(replay).toMatchObject({ replayed: true, publication: { id: published.publication.id, decisionVersion: 1 } });
   expect(replay.receipt).toEqual(published.receipt);
   expect(() => api.decideArtifactPublication(fx.host, fx.second.id, { ...input, decision: "reject" })).toThrow(/IDEMPOTENCY_CONFLICT/);
+  const requested = await request.post(`/api/rooms/${fx.room.code}/artifacts/${fx.second.id}/publication`, {
+    headers: authorization(fx.hostToken),
+    data: { ...input, decision: "request_revision", expectedDecisionVersion: 1, commandId: `${fx.key}-request-revision` },
+  });
+  expect(requested).toBeOK();
+  expect(await requested.json()).toMatchObject({ publication: { decision: "request_revision", decisionVersion: 2, artifactId: fx.second.id } });
+  const rejected = api.decideArtifactPublication(fx.host, fx.second.id, {
+    ...input, decision: "reject", expectedDecisionVersion: 2, commandId: `${fx.key}-reject`,
+  })!;
+  expect(rejected.publication).toMatchObject({ decision: "reject", decisionVersion: 3 });
   expect(() => api.decideArtifactPublication(fx.browserReviewer, fx.second.id, { ...input, commandId: `${fx.key}-member-publish` })).toThrow(/FORBIDDEN/);
   expect(() => api.decideArtifactPublication({ ...fx.host, credentialClass: "room-agent" }, fx.second.id, { ...input, commandId: `${fx.key}-agent-publish` })).toThrow(/FORBIDDEN/);
 

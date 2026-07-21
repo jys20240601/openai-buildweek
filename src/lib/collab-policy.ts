@@ -7,6 +7,7 @@ export const COLLAB_ACTIONS = [
   "message.create",
   "artifact.submit",
   "artifact.review",
+  "artifact.publish",
   "audit.read",
   "credential.manage",
   "presence.write",
@@ -32,7 +33,7 @@ export type CollabPrincipal = {
 };
 
 const hostActions = new Set<CollabAction>([
-  "membership.review", "membership.remove", "task.create", "audit.read",
+  "membership.review", "membership.remove", "task.create", "artifact.publish", "audit.read",
   "contract.ratify", "authority.revoke",
 ]);
 
@@ -41,7 +42,7 @@ const hostActions = new Set<CollabAction>([
 // holding a host member's room-agent credential must not be able to ratify its own proposal or
 // revoke the authority that governs it.
 const browserActions = new Set<CollabAction>([
-  "credential.manage", "consent.manage", "contract.ratify", "authority.revoke",
+  "credential.manage", "artifact.publish", "consent.manage", "contract.ratify", "authority.revoke",
 ]);
 
 // Actions only a resident connector performs on its own behalf.

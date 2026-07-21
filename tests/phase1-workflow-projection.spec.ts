@@ -224,9 +224,9 @@ test("the exact actor, dependency, artifact, reason, terminal, and version gates
     const approvedRoom=await fixture.host.get(`/api/rooms/${fixture.code}`,{headers:headers(fixture.hostToken)});
     const approvedProjection=(await approvedRoom.json()).room.projection as Projection;
     expect(approvedProjection).toMatchObject({
-      progress:100,completionState:"incomplete",publicationReady:false,complete:false,
-      gates:{tasksApproved:true,requiredArtifactApproved:true,independentReviewApproved:false,hostPublished:false},
-      unmetGates:["independent_review","host_publication"],
+      progress:100,completionState:"ready_for_publication",publicationReady:true,complete:false,
+      gates:{tasksApproved:true,requiredArtifactApproved:true,independentReviewApproved:true,hostPublished:false},
+      unmetGates:["host_publication"],
     });
     const replay = await transition(fixture, fixture.host, fixture.hostToken, task.id, "approved", 3, "approve");
     expect(replay.status()).toBe(200);
@@ -251,7 +251,7 @@ test("dependency approval unlocks start and simultaneous expected-version comman
     const prerequisiteArtifact = await submitArtifact(fixture, prerequisite.id, "prerequisite-artifact");
     expect(await transition(fixture, fixture.owner, fixture.ownerToken, prerequisite.id, "submitted", 2, "prerequisite-submit")).toBeOK();
     expect(await fixture.host.post(`/api/rooms/${fixture.code}/artifacts/${prerequisiteArtifact}/review`, {
-      headers: headers(fixture.hostToken), data: { decision: "approved", expectedVersion: 1, commandId: `approve-${prerequisiteArtifact}` },
+      headers: headers(fixture.hostToken), data: { decision: "approved", evidenceNote: "Host checked the prerequisite evidence.", expectedVersion: 1, commandId: `approve-${prerequisiteArtifact}` },
     })).toBeOK();
     expect(await transition(fixture, fixture.host, fixture.hostToken, prerequisite.id, "approved", 3, "prerequisite-approve")).toBeOK();
     const unlocked = await transition(fixture, fixture.owner, fixture.ownerToken, dependent.id, "in_progress", 1, "unlocked-start");
