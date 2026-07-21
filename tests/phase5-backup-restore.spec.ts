@@ -183,6 +183,11 @@ function lastJson(stdout: string) {
   return JSON.parse(lines.at(-1) || "{}") as Record<string, unknown>;
 }
 
+test("CLI refusal parsing tolerates trailing Node diagnostics", () => {
+  expect(lastJson('{"error":"WORKSPACE_ASSERTION_FAILED"}\n(Use `node --trace-warnings ...` to show where the warning was created)'))
+    .toEqual({ error: "WORKSPACE_ASSERTION_FAILED" });
+});
+
 function startCli(args: string[]) {
   const child = spawn(process.execPath, [cliPath, ...args], {
     cwd: workspaceRoot,
