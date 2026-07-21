@@ -1049,7 +1049,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     </div></div>}
     <CredentialPanel code={room.code} request={request} onAuthorizationEnd={clearProtected}/>
     {isHost&&<AuditPanel code={room.code} request={request} onAuthorizationEnd={clearProtected}/>} 
-    <div className="live-connector-controls">{(!consent?.granted||!workspaceCapability)&&<button ref={consentTrigger} className="button consent-review" onClick={()=>{setConsentChecked(false);setConsentOpen(true);}}>{t("consentReview")}</button>}<button className="button ai-quick-connect" disabled={busy||mutationsDisabled||!consent?.granted||!workspaceCapability} onClick={()=>void downloadConnector()}>{busy?"연결 준비 중…":"AI 자동 연결 파일 받기"}</button></div>
+    <div className="live-connector-controls">{(!consent?.granted||!workspaceCapability)&&<button ref={consentTrigger} className="button consent-review" onClick={()=>{setConsentChecked(false);setConsentOpen(true);}}>{t("consentReview")}</button>}<button className="button ai-quick-connect" disabled={busy||mutationsDisabled||!consent?.granted||!workspaceCapability} onClick={()=>void downloadConnector()}>{t(busy?"connectorPreparing":"connectorDownload")}</button></div>
   </section>;
 }
 

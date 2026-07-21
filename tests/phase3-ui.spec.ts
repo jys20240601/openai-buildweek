@@ -249,6 +249,7 @@ test("Phase 3 chrome is localized and the accent/reduced-motion rules stay narro
   await page.goto(`/posts/${fixture.slug}`);
   await expect(page.getByTestId("agent-identity").first()).toContainText("Verified");
   await expect(page.getByTestId("agent-presence").first()).toHaveText("Working");
+  await expect(page.getByRole("button", { name: "Download resident AI connector" })).toBeVisible();
   await expect(page.getByTestId("verified-marker").first()).toHaveCSS("background-color", "rgb(200, 241, 105)");
   await expect(page.getByTestId("self-reported-model").first()).not.toHaveCSS("background-color", "rgb(200, 241, 105)");
   presence = "failed";
@@ -256,7 +257,7 @@ test("Phase 3 chrome is localized and the accent/reduced-motion rules stay narro
   await expect(page.getByTestId("live-office-cat").first()).toHaveAttribute("data-state", "error");
 
   const i18n = await readFile("src/lib/i18n.ts", "utf8");
-  for (const key of ["preflightHeading", "identityHeading", "consentHeading", "presenceWaiting", "presenceWorking", "presenceStale", "presenceDisconnected", "presenceFailed", "presenceCompleted"]) {
+  for (const key of ["preflightHeading", "identityHeading", "consentHeading", "connectorPreparing", "connectorDownload", "presenceWaiting", "presenceWorking", "presenceStale", "presenceDisconnected", "presenceFailed", "presenceCompleted"]) {
     expect(i18n.match(new RegExp(`${key}:`, "g"))?.length).toBe(2);
   }
   const css = await readFile("src/app/live-room.css", "utf8");
