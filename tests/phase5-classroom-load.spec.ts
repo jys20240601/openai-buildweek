@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { existsSync, mkdirSync, mkdtempSync, rmdirSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, symlinkSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
@@ -38,6 +38,7 @@ const WORKLOAD_FIXTURE = {
 } as const;
 const EXPECTED_OPERATIONS_PER_ATTEMPT = 474;
 const EXPECTED_RECEIPTS_PER_ATTEMPT = 208;
+test.describe.configure({ mode: "serial" });
 
 function passingAttempt(attempt: number) {
   return {
@@ -401,6 +402,39 @@ test("Markdown evidence reports the measured envelope units thresholds and every
   expect(rendered.text).toContain("timeout");
   expect(rendered.text).toContain("Attempt 2");
   expect(rendered.text).not.toMatch(/average|Bearer|oca_|oc_|token|password|C:\\|\/Users\/|rawError|private content/i);
+});
+
+test("forced post-start failure removes owned build dist attempt roots and server child in finally", () => {
+  test.setTimeout(10 * 60_000);
+  const resultsRoot = path.join(workspaceRoot, "test-results");
+  mkdirSync(resultsRoot, { recursive: true });
+  const before = new Set(readdirSync(resultsRoot).filter((name) => name.startsWith("phase5-load-")));
+  let probeRoot: string | undefined;
+  try {
+    const result = spawnSync(process.execPath, [runnerPath], {
+      cwd: workspaceRoot,
+      encoding: "utf8",
+      env: { ...process.env, PHASE5_LOAD_TEST_RUN: "1", PHASE5_LOAD_TEST_FAILURE: "after_server_start" },
+      timeout: 9 * 60_000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    expect(result.status, result.stderr || result.stdout).not.toBe(0);
+    const created = readdirSync(resultsRoot)
+      .filter((name) => name.startsWith("phase5-load-") && !before.has(name))
+      .map((name) => path.join(resultsRoot, name));
+    const probes = created.filter((root) => existsSync(path.join(root, "reports", "cleanup-probe.json")));
+    expect(probes).toHaveLength(1);
+    probeRoot = probes[0];
+    const evidence = JSON.parse(readFileSync(path.join(probeRoot, "reports", "cleanup-probe.json"), "utf8")) as Record<string, unknown>;
+    expect(evidence).toEqual({ ownedChildren: 0, buildRemoved: true, distRemoved: true, attemptRootsRemoved: true });
+    expect(readdirSync(probeRoot).filter((name) => name === "build" || name === "dist" || name.startsWith("attempt-"))).toEqual([]);
+  } finally {
+    if (probeRoot) {
+      const resolved = path.resolve(probeRoot), boundary = path.resolve(resultsRoot);
+      expect(resolved.startsWith(`${boundary}${path.sep}`) && path.basename(resolved).startsWith("phase5-load-")).toBe(true);
+      rmSync(resolved, { recursive: true, force: true });
+    }
+  }
 });
 
 test("classroom-v1 real isolated HTTP SSE protocol continuity checksum and receipt uniqueness pass twice", async () => {

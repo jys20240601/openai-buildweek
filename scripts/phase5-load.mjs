@@ -892,7 +892,19 @@ function inspectContinuity(state, readers, latestSequence) {
   for (const gap of gaps) recordFailure(state, "sse_continuity", gap.category);
 }
 
-async function runAttempt(attempt, target, tag) {
+async function stopOwnedChild(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return true;
+  const waitForExit = async (timeoutMs) => await Promise.race([
+    new Promise((resolve) => child.once("exit", () => resolve(true))),
+    new Promise((resolve) => setTimeout(() => resolve(false), timeoutMs)),
+  ]);
+  try { child.kill(); } catch {}
+  if (await waitForExit(5_000)) return true;
+  try { child.kill("SIGKILL"); } catch {}
+  return await waitForExit(5_000);
+}
+
+async function runAttempt(attempt, target, tag, ownedChildren) {
   assertIsolatedTarget(target);
   const state = createAttemptState(attempt, target.port);
   let server;
@@ -915,6 +927,7 @@ async function runAttempt(attempt, target, tag) {
         WEDIG_READINESS_PATH: path.join(path.dirname(target.databasePath), "readiness.invalid"),
       },
     });
+    ownedChildren.add(server);
     server.stdout.resume();
     server.stderr.resume();
     let childExited = false;
@@ -929,6 +942,9 @@ async function runAttempt(attempt, target, tag) {
       if (!ready) await new Promise((resolve) => setTimeout(resolve, 100));
     }
     if (!ready) throw new Error("DEPENDENCY_SERVER_START");
+    if (process.env.PHASE5_LOAD_TEST_RUN === "1" && process.env.PHASE5_LOAD_TEST_FAILURE === "after_server_start") {
+      throw new Error("TEST_FAILURE_AFTER_SERVER_START");
+    }
 
     const people = [];
     for (let index = 0; index < CLASSROOM_PROFILE.members; index += 1) {
@@ -1163,18 +1179,13 @@ async function runAttempt(attempt, target, tag) {
     await waitForReaders(readers, latestSequence);
     inspectContinuity(state, readers, latestSequence);
   } catch (error) {
+    if (error instanceof Error && error.message === "TEST_FAILURE_AFTER_SERVER_START") throw error;
     recordFailure(state, "attempt_setup", String(error?.message || "ATTEMPT_FAILED").startsWith("DEPENDENCY_") ? "dependency_failed" : "attempt_failed");
   } finally {
     for (const reader of readers) reader.controller.abort();
     await Promise.allSettled(readers.map((reader) => reader.done));
     state.sizes.responseBytes += readers.reduce((sum, reader) => sum + reader.bytes, 0);
-    if (server && server.exitCode === null) {
-      server.kill();
-      await Promise.race([
-        new Promise((resolve) => server.once("exit", resolve)),
-        new Promise((resolve) => setTimeout(resolve, 5_000)),
-      ]);
-    }
+    if (server && await stopOwnedChild(server)) ownedChildren.delete(server);
   }
   return evaluateAttempt(state);
 }
@@ -1192,15 +1203,23 @@ async function availablePort() {
   });
 }
 
-async function runChild(command, args, options) {
+async function runChild(command, args, options, ownedChildren) {
   return await new Promise((resolve) => {
     const child = spawn(command, args, { ...options, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    ownedChildren.add(child);
     let stdoutBytes = 0;
     let stderrBytes = 0;
+    let settled = false;
     child.stdout.on("data", (chunk) => { stdoutBytes += chunk.length; });
     child.stderr.on("data", (chunk) => { stderrBytes += chunk.length; });
-    child.once("error", () => resolve({ code: -1, stdoutBytes, stderrBytes }));
-    child.once("exit", (code) => resolve({ code: code ?? -1, stdoutBytes, stderrBytes }));
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      ownedChildren.delete(child);
+      resolve({ code, stdoutBytes, stderrBytes });
+    };
+    child.once("error", () => finish(-1));
+    child.once("exit", (code) => finish(code ?? -1));
   });
 }
 
@@ -1234,48 +1253,70 @@ async function executeLoad() {
   const runRoot = safeGeneratedRoot(path.join(WORKSPACE_ROOT, "test-results", `phase5-load-${tag}`));
   const distRoot = path.join(runRoot, "dist");
   const reportRoot = path.join(runRoot, "reports");
+  const buildRoot = path.join(runRoot, "build");
+  const ownedChildren = new Set();
+  const attemptRoots = [];
+  let aggregate;
   mkdirSync(reportRoot, { recursive: true });
-  const buildDatabase = path.join(runRoot, "build", "classroom.db");
-  const buildArtifacts = path.join(runRoot, "build", "artifacts");
-  mkdirSync(path.dirname(buildDatabase), { recursive: true });
-  mkdirSync(buildArtifacts, { recursive: true });
-  const relativeDist = path.relative(WORKSPACE_ROOT, distRoot).replaceAll(path.sep, "/");
-  const build = await runChild(process.execPath, [NEXT_CLI, "build"], {
-    cwd: WORKSPACE_ROOT,
-    env: {
-      ...process.env,
-      NEXT_DIST_DIR: relativeDist,
-      OPENCOLLAB_TEST_AUTH: "1",
-      OPENCOLLAB_DB_PATH: buildDatabase,
-      OPENCOLLAB_ARTIFACT_DIR: buildArtifacts,
-      WEDIG_RELEASE_MANIFEST_PATH: path.join(runRoot, "build", "release-manifest.invalid"),
-      WEDIG_READINESS_PATH: path.join(runRoot, "build", "readiness.invalid"),
-    },
-  });
-  const attempts = [];
-  for (let attempt = 1; attempt <= CLASSROOM_PROFILE.attempts; attempt += 1) {
-    const port = await availablePort();
-    const attemptRoot = path.join(runRoot, `attempt-${attempt}`);
-    const target = {
-      origin: `http://127.0.0.1:${port}`,
-      port,
-      workspaceRoot: WORKSPACE_ROOT,
-      distRoot,
-      databasePath: path.join(attemptRoot, "classroom.db"),
-      artifactRoot: path.join(attemptRoot, "artifacts"),
-      reportRoot,
-    };
-    assertIsolatedTarget(target);
-    const result = build.code === 0 ? await runAttempt(attempt, target, tag) : buildFailureAttempt(attempt, port, "build_failed");
-    attempts.push(result);
-    persistJson(reportRoot, `attempt-${attempt}`, safeAttempt(result));
-    if (path.resolve(attemptRoot) !== path.resolve(reportRoot)) rmSync(attemptRoot, { recursive: true, force: true });
+  try {
+    const buildDatabase = path.join(buildRoot, "classroom.db");
+    const buildArtifacts = path.join(buildRoot, "artifacts");
+    mkdirSync(path.dirname(buildDatabase), { recursive: true });
+    mkdirSync(buildArtifacts, { recursive: true });
+    const relativeDist = path.relative(WORKSPACE_ROOT, distRoot).replaceAll(path.sep, "/");
+    const build = await runChild(process.execPath, [NEXT_CLI, "build"], {
+      cwd: WORKSPACE_ROOT,
+      env: {
+        ...process.env,
+        NEXT_DIST_DIR: relativeDist,
+        OPENCOLLAB_TEST_AUTH: "1",
+        OPENCOLLAB_DB_PATH: buildDatabase,
+        OPENCOLLAB_ARTIFACT_DIR: buildArtifacts,
+        WEDIG_RELEASE_MANIFEST_PATH: path.join(buildRoot, "release-manifest.invalid"),
+        WEDIG_READINESS_PATH: path.join(buildRoot, "readiness.invalid"),
+      },
+    }, ownedChildren);
+    const attempts = [];
+    for (let attempt = 1; attempt <= CLASSROOM_PROFILE.attempts; attempt += 1) {
+      const port = await availablePort();
+      const attemptRoot = path.join(runRoot, `attempt-${attempt}`);
+      attemptRoots.push(attemptRoot);
+      const target = {
+        origin: `http://127.0.0.1:${port}`,
+        port,
+        workspaceRoot: WORKSPACE_ROOT,
+        distRoot,
+        databasePath: path.join(attemptRoot, "classroom.db"),
+        artifactRoot: path.join(attemptRoot, "artifacts"),
+        reportRoot,
+      };
+      assertIsolatedTarget(target);
+      const result = build.code === 0 ? await runAttempt(attempt, target, tag, ownedChildren) : buildFailureAttempt(attempt, port, "build_failed");
+      attempts.push(result);
+      persistJson(reportRoot, `attempt-${attempt}`, safeAttempt(result, attempt));
+    }
+    aggregate = aggregateClassroomAttempts(attempts);
+    persistJson(reportRoot, CLASSROOM_PROFILE.version, aggregate);
+    persistMarkdown(reportRoot, CLASSROOM_PROFILE.version, aggregate);
+  } finally {
+    for (const child of [...ownedChildren]) if (await stopOwnedChild(child)) ownedChildren.delete(child);
+    for (const attemptRoot of attemptRoots) {
+      if (!inside(runRoot, attemptRoot) || !path.basename(attemptRoot).startsWith("attempt-")) throw new Error("UNSAFE_GENERATED_ROOT");
+      rmSync(attemptRoot, { recursive: true, force: true });
+    }
+    if (!inside(runRoot, buildRoot) || !inside(runRoot, distRoot)) throw new Error("UNSAFE_GENERATED_ROOT");
+    rmSync(buildRoot, { recursive: true, force: true });
+    rmSync(distRoot, { recursive: true, force: true });
+    if (process.env.PHASE5_LOAD_TEST_RUN === "1" && process.env.PHASE5_LOAD_TEST_FAILURE === "after_server_start") {
+      persistJson(reportRoot, "cleanup-probe", {
+        ownedChildren: ownedChildren.size,
+        buildRemoved: !existsSync(buildRoot),
+        distRemoved: !existsSync(distRoot),
+        attemptRootsRemoved: attemptRoots.every((attemptRoot) => !existsSync(attemptRoot)),
+      });
+    }
+    if (ownedChildren.size > 0) throw new Error("OWNED_CHILD_CLEANUP_FAILED");
   }
-  const aggregate = aggregateClassroomAttempts(attempts);
-  persistJson(reportRoot, CLASSROOM_PROFILE.version, aggregate);
-  persistMarkdown(reportRoot, CLASSROOM_PROFILE.version, aggregate);
-  rmSync(path.join(runRoot, "build"), { recursive: true, force: true });
-  rmSync(distRoot, { recursive: true, force: true });
   process.stdout.write(JSON.stringify(aggregate));
   if (!aggregate.claimable) process.exitCode = 1;
 }
