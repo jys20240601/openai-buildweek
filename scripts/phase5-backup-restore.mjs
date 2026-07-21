@@ -16,6 +16,7 @@ import {
 import { createServer } from "node:http";
 import path from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 
 const MANIFEST_NAME = "manifest.json";
 const MANIFEST_DIGEST_NAME = "manifest.sha256";
@@ -28,6 +29,8 @@ const TOP_LEVEL_KEYS = ["schemaVersion", "createdAt", "database", "artifacts", "
 const DATABASE_KEYS = ["path", "byteSize", "sha256", "schemaVersion", "artifactRows", "integrity"];
 const ARTIFACT_KEYS = ["artifactId", "roomId", "path", "originalName", "mediaType", "byteSize", "sha256"];
 const REPRESENTATIVE_KEYS = ["artifactId", "postSlug", "path", "byteSize", "sha256"];
+const SCRIPT_PATH = fileURLToPath(import.meta.url);
+const SCRIPT_REPOSITORY_ROOT = path.resolve(path.dirname(SCRIPT_PATH), "..");
 
 class CliError extends Error {
   constructor(code) {
@@ -49,6 +52,18 @@ function samePath(left, right) {
   return normalize(left) === normalize(right);
 }
 
+function exactPath(left, right) {
+  return path.resolve(left) === path.resolve(right);
+}
+
+function strictInputPath(value, code) {
+  if (typeof value !== "string" || !path.isAbsolute(value) || path.resolve(value) !== value) fail(code);
+  const root = path.parse(value).root;
+  const segments = value.slice(root.length).split(/[\\/]/u);
+  if (segments.some((segment) => !segment || segment === "." || segment === ".." || /[. ]$/u.test(segment))) fail(code);
+  return value;
+}
+
 function contained(candidate, root, allowRoot = false) {
   const relative = path.relative(path.resolve(root), path.resolve(candidate));
   if (relative === "") return allowRoot;
@@ -63,7 +78,24 @@ function assertExistingCanonical(candidate, kind, code) {
   if (!existsSync(candidate)) fail(code);
   const stats = lstatSync(candidate);
   if (stats.isSymbolicLink() || kind === "file" && !stats.isFile() || kind === "directory" && !stats.isDirectory()) fail(code);
-  if (!samePath(realpathSync(candidate), candidate)) fail(code);
+  const canonical = realpathSync.native ? realpathSync.native(candidate) : realpathSync(candidate);
+  if (!exactPath(canonical, candidate)) fail(code);
+}
+
+function actualRepositoryRoot() {
+  assertExistingCanonical(SCRIPT_REPOSITORY_ROOT, "directory", "REPOSITORY_IDENTITY_FAILED");
+  assertExistingCanonical(SCRIPT_PATH, "file", "REPOSITORY_IDENTITY_FAILED");
+  if (path.basename(path.dirname(SCRIPT_PATH)) !== "scripts" ||
+    path.basename(SCRIPT_PATH) !== "phase5-backup-restore.mjs") fail("REPOSITORY_IDENTITY_FAILED");
+  return SCRIPT_REPOSITORY_ROOT;
+}
+
+function assertedWorkspace(value) {
+  const asserted = strictInputPath(value, "WORKSPACE_ASSERTION_FAILED");
+  const actual = actualRepositoryRoot();
+  assertExistingCanonical(asserted, "directory", "WORKSPACE_ASSERTION_FAILED");
+  if (!exactPath(asserted, actual)) fail("WORKSPACE_ASSERTION_FAILED");
+  return actual;
 }
 
 function assertNewChild(candidate, root, code) {
@@ -355,12 +387,11 @@ function writeManifest(stagingRoot, databasePath, database, rows) {
 }
 
 function validateBackupInputs(values) {
-  const workspace = path.resolve(values.workspace);
-  const databasePath = path.resolve(values.database);
-  const artifactRoot = path.resolve(values.artifacts);
-  const backupRoot = path.resolve(values["backup-root"]);
-  const destination = path.resolve(values.destination);
-  assertExistingCanonical(workspace, "directory", "WORKSPACE_NOT_FOUND");
+  const workspace = assertedWorkspace(values.workspace);
+  const databasePath = strictInputPath(values.database, "DATABASE_PATH_REFUSED");
+  const artifactRoot = strictInputPath(values.artifacts, "ARTIFACT_ROOT_REFUSED");
+  const backupRoot = strictInputPath(values["backup-root"], "BACKUP_ROOT_REFUSED");
+  const destination = strictInputPath(values.destination, "DESTINATION_REFUSED");
   assertExistingCanonical(databasePath, "file", "DATABASE_NOT_FOUND");
   assertExistingCanonical(artifactRoot, "directory", "ARTIFACT_ROOT_NOT_FOUND");
   if (!contained(databasePath, workspace) || !contained(artifactRoot, workspace)) fail("SOURCE_OUTSIDE_WORKSPACE");
@@ -375,25 +406,23 @@ function validateBackupInputs(values) {
 }
 
 function validateVerifyInputs(values) {
-  const workspace = path.resolve(values.workspace);
-  const snapshotRoot = path.resolve(values.snapshot);
-  assertExistingCanonical(workspace, "directory", "WORKSPACE_NOT_FOUND");
+  const workspace = assertedWorkspace(values.workspace);
+  const snapshotRoot = strictInputPath(values.snapshot, "SNAPSHOT_PATH_REFUSED");
   assertExistingCanonical(snapshotRoot, "directory", "SNAPSHOT_NOT_FOUND");
   return { workspace, snapshotRoot };
 }
 
 function validateRestoreInputs(values) {
-  const workspace = path.resolve(values.workspace);
-  const snapshotRoot = path.resolve(values.snapshot);
-  const restoreRoot = path.resolve(values["restore-root"]);
-  const target = path.resolve(values.target);
-  const dist = path.resolve(values.dist);
+  const workspace = assertedWorkspace(values.workspace);
+  const snapshotRoot = strictInputPath(values.snapshot, "SNAPSHOT_PATH_REFUSED");
+  const restoreRoot = strictInputPath(values["restore-root"], "RESTORE_ROOT_REFUSED");
+  const target = strictInputPath(values.target, "RESTORE_TARGET_REFUSED");
+  const dist = strictInputPath(values.dist, "DIST_TARGET_REFUSED");
   const portText = values.port;
   if (!/^\d+$/u.test(portText)) fail("INVALID_PORT");
   const port = Number(portText);
   if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) fail("INVALID_PORT");
   if (port === PRODUCTION_PORT) fail("PRODUCTION_PORT_REFUSED");
-  assertExistingCanonical(workspace, "directory", "WORKSPACE_NOT_FOUND");
   assertExistingCanonical(snapshotRoot, "directory", "SNAPSHOT_NOT_FOUND");
   assertNotProductionTarget(restoreRoot, workspace);
   assertNotProductionTarget(target, workspace);
