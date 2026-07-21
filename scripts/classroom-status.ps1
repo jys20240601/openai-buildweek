@@ -70,6 +70,20 @@ function Test-Identifier {
   return $Value -match '^[A-Za-z0-9][A-Za-z0-9._+:-]{0,199}$'
 }
 
+function Test-IsoUtcTimestamp {
+  param([string]$Value)
+  if ($Value -notmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$') { return $false }
+  $parsed = [DateTimeOffset]::MinValue
+  $formats = [string[]]@("yyyy-MM-ddTHH:mm:ssZ", "yyyy-MM-ddTHH:mm:ss.fffZ")
+  return [DateTimeOffset]::TryParseExact(
+    $Value,
+    $formats,
+    [Globalization.CultureInfo]::InvariantCulture,
+    [Globalization.DateTimeStyles]::AssumeUniversal,
+    [ref]$parsed
+  )
+}
+
 function Read-VerifiedManifest {
   if (-not (Test-Path -LiteralPath $ReleaseManifestPath -PathType Leaf) -or -not (Test-Path -LiteralPath "$ReleaseManifestPath.sha256" -PathType Leaf)) {
     return $null
@@ -81,13 +95,17 @@ function Read-VerifiedManifest {
     $value = Get-Content -Raw -LiteralPath $ReleaseManifestPath | ConvertFrom-Json
     if (-not (Test-ExactKeys $value @("schemaVersion", "releaseId", "frozen", "createdAt", "frozenAt", "sourceCommit", "buildId", "versions", "compatibility")) -or
         [int]$value.schemaVersion -ne 1 -or -not (Test-Identifier ([string]$value.releaseId)) -or -not (Test-Identifier ([string]$value.buildId)) -or
+        [string]$value.sourceCommit -notmatch '^[a-f0-9]{40}$' -or
+        -not (Test-IsoUtcTimestamp ([string]$value.createdAt)) -or
+        ([bool]$value.frozen -and (-not $value.frozenAt -or -not (Test-IsoUtcTimestamp ([string]$value.frozenAt)))) -or
+        (-not [bool]$value.frozen -and $null -ne $value.frozenAt) -or
         -not (Test-ExactKeys $value.versions @("app", "connector", "node", "codex", "modelPolicy", "schema", "rubric")) -or
         -not (Test-ExactKeys $value.compatibility @("node", "codex", "connector")) -or
         [string]$value.compatibility.node -cne ">=22.16.0 <25.0.0" -or
         [string]$value.compatibility.codex -cne ">=0.144.0 <1.0.0" -or
         [string]$value.compatibility.connector -cne ">=1.0.0 <2.0.0") { return $null }
     foreach ($key in @("app", "connector", "node", "codex", "modelPolicy", "schema", "rubric")) {
-      if ([string]::IsNullOrWhiteSpace([string]$value.versions.$key)) { return $null }
+      if (-not (Test-Identifier ([string]$value.versions.$key))) { return $null }
     }
     return $value
   } catch { return $null }

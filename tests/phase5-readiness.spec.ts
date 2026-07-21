@@ -354,6 +354,19 @@ test("readiness always emits five safe rows and atomically retains the last comp
   expect(interrupted.status).not.toBe(0);
   expect(readFileSync(snapshotPath, "utf8")).toBe(previous);
 
+  const unsafeCanary = `${fixtureRoot}-must-not-leak`;
+  const unsafeManifestSource = `${JSON.stringify({ ...manifest, releaseId: unsafeCanary }, null, 2)}\n`;
+  writeFileSync(manifestPath, unsafeManifestSource);
+  writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(unsafeManifestSource).digest("hex")}\n`);
+  const rejected = runPowerShell(readinessPath, ["-SettingsPath", configPath, "-Json"]);
+  expect(rejected.status).not.toBe(0);
+  const rejectedOutput = JSON.parse(rejected.stdout.trim());
+  expect(rejectedOutput).toMatchObject({ releaseId: null, ready: false });
+  expect(JSON.stringify(rejectedOutput)).not.toContain(unsafeCanary);
+  expect(readFileSync(snapshotPath, "utf8")).toBe(previous);
+  writeFileSync(manifestPath, manifestSource);
+  writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(manifestSource).digest("hex")}\n`);
+
   stop(server);
   const failed = runPowerShell(readinessPath, ["-SettingsPath", configPath, "-Json"]);
   expect(failed.status).not.toBe(0);
