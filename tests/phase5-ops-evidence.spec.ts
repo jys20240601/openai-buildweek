@@ -422,9 +422,11 @@ async function seedProductionFixture(caseRoot: string) {
   const databasePath = path.join(caseRoot, "production.sqlite");
   process.env.OPENCOLLAB_DB_PATH = databasePath;
   process.env.OPENCOLLAB_ARTIFACT_DIR = path.join(caseRoot, "artifacts");
-  const collab = await import("../src/lib/collab-store");
-  const runStore = await import("../src/lib/agent-run-store");
-  const dbStore = await import("../src/lib/db");
+  // Playwright's CommonJS hook applies tsconfig path aliases to this production graph.
+  // Native dynamic import bypasses that hook on Linux and cannot resolve `@/lib/*`.
+  const collab = require("../src/lib/collab-store") as typeof import("../src/lib/collab-store");
+  const runStore = require("../src/lib/agent-run-store") as typeof import("../src/lib/agent-run-store");
+  const dbStore = require("../src/lib/db") as typeof import("../src/lib/db");
   const key = randomUUID();
   const created = collab.createRoom(
     `Production trace ${key}`,
@@ -566,6 +568,7 @@ async function runExporter(
     const result = await execFileAsync(
       process.execPath,
       [
+        "--no-warnings",
         exporterPath,
         "--database",
         databasePath,
