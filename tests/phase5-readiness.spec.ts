@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  copyFileSync,
   existsSync,
   closeSync,
   mkdirSync,
@@ -609,10 +610,8 @@ test("readiness always emits five safe rows and atomically retains the last comp
   writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(manifestSource).digest("hex")}\n`);
   const snapshotPath = path.join(fixtureRoot, "readiness.json");
   const configPath = path.join(fixtureRoot, "readiness-config.json");
-  const exactNodeExecutable = path.join(
-    path.dirname(process.execPath),
-    path.basename(process.execPath).toUpperCase(),
-  );
+  const exactNodeExecutable = path.join(fixtureRoot, "NODE.EXE");
+  copyFileSync(process.execPath, exactNodeExecutable);
   expect(path.basename(exactNodeExecutable)).toBe("NODE.EXE");
   const readinessSettings = {
     baseUrl: `http://127.0.0.1:${port}`,
@@ -623,7 +622,7 @@ test("readiness always emits five safe rows and atomically retains the last comp
     readinessPath: snapshotPath,
     tunnelMetricsUrl: `http://127.0.0.1:${metricsPort}/metrics`,
     nodeExecutable: exactNodeExecutable,
-    nodeExecutableSha256: createHash("sha256").update(readFileSync(process.execPath)).digest("hex"),
+    nodeExecutableSha256: createHash("sha256").update(readFileSync(exactNodeExecutable)).digest("hex"),
     observedNodeVersion: process.versions.node,
     observedCodexVersion: "0.144.6",
     observedConnectorVersion: "1.0.0",
