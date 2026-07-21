@@ -22,6 +22,8 @@ export type AgentRunCommandInput={action:"renew"|"transition"|"complete"|"releas
 
 export const RUN_STATES=["queued","claimed","running","blocked","reviewing","done","cancelled","failed","expired","offline"] as const;
 export type RunState=typeof RUN_STATES[number];
+export const RUN_LEASE_HEALTH_VALUES=["active","expired","inactive","unclaimed"] as const;
+export type RunLeaseHealth=typeof RUN_LEASE_HEALTH_VALUES[number];
 export const RUN_TERMINAL_REASONS=["completed","host_cancelled","connector_release","execution_failed","lease_expired","member_removed","credential_revoked",...BUDGET_TERMINAL_REASONS] as const;
 export type RunTerminalReason=typeof RUN_TERMINAL_REASONS[number];
 
@@ -51,12 +53,15 @@ function timestamps(row:Row){
   };
 }
 
-function leaseHealth(row:Row,now:string){
-  const state=stateOf(row),expiresAt=text(row.lease_expires_at);
+export function runLeaseHealth(state:RunState,expiresAt:string,now:string):RunLeaseHealth{
   if(state==="queued")return "unclaimed";
   if(state==="expired")return "expired";
   if(!ACTIVE_STATES.has(state))return "inactive";
   return expiresAt<=now?"expired":"active";
+}
+
+function leaseHealth(row:Row,now:string){
+  return runLeaseHealth(stateOf(row),text(row.lease_expires_at),now);
 }
 
 function privateRunView(row:Row,now=new Date().toISOString()){
@@ -68,12 +73,23 @@ function privateRunView(row:Row,now=new Date().toISOString()){
   };
 }
 
-function allowedActions(auth:AgentRunCommandAuth,row:Row){
+function hasRevocableConnectorAuthority(row:Row,now:string,connection:DatabaseSync){
+  const targetMemberId=text(row.member_id);
+  const target=connection.prepare("SELECT role FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL")
+    .get(targetMemberId,text(row.room_id)) as Row|undefined;
+  if(text(target?.role)==="host")return false;
+  return !!connection.prepare(`SELECT 1 FROM credentials WHERE room_id=? AND member_id=? AND credential_class='room-agent'
+    AND purpose='resident-agent' AND revoked_at IS NULL AND consumed_at IS NULL AND expires_at>? LIMIT 1`)
+    .get(text(row.room_id),targetMemberId,now);
+}
+
+function allowedActions(auth:AgentRunCommandAuth,row:Row,now:string,connection:DatabaseSync){
   const state=stateOf(row);
   if(auth.credentialClass==="browser"&&auth.role==="host"){
-    if(RETRYABLE_STATES.has(state))return ["retry"];
-    if(state!=="done")return ["cancel"];
-    return [];
+    const revoke=hasRevocableConnectorAuthority(row,now,connection)?["revoke"]:[];
+    if(RETRYABLE_STATES.has(state))return ["retry",...revoke];
+    if(state!=="done")return ["cancel",...revoke];
+    return revoke;
   }
   if(auth.credentialClass==="run"&&text(row.active_credential_id)===auth.credentialId&&ACTIVE_STATES.has(state)){
     return state==="claimed"?["renew","transition","release"]:["renew","transition","complete","release"];
@@ -95,7 +111,11 @@ function projectedRunView(row:Row,auth:AgentRunCommandAuth,now:string,connection
     cause:{eventId:text(row.cause_event_id)||text(row.source_event_id),taskId:text(row.task_id)||null},
     lease:{expiresAt,health},
     lastEvent:latest?{type:text(latest.event_type),sequence:Number(latest.sequence),createdAt:text(latest.created_at)}:null,
-    allowedActions:allowedActions(auth,row),...timestamps(row),
+    allowedActions:allowedActions(auth,row,now,connection),...timestamps(row),
+  };
+  if(auth.credentialClass==="browser"&&auth.role!=="host")return {
+    id:safe.id,memberId:safe.memberId,taskId:safe.taskId,state:safe.state,leaseHealth:safe.leaseHealth,
+    terminalReason:safe.terminalReason,allowedActions:safe.allowedActions,...timestamps(row),
   };
   const scoped=auth.credentialClass==="room-agent"&&text(row.member_id)===auth.memberId
     ?{...safe,claimCommandId:text(row.claim_command_id),resumeThreadId:text(row.resume_thread_id)||null,sourceSequence:Number(source?.sequence||0)}
@@ -162,16 +182,16 @@ function expireRow(row:Row,now:string,connection:DatabaseSync){
   return appendRoomEvent(connection,{roomId:text(row.room_id),type:"agent.run.expired",actorMemberId:text(row.member_id),targetType:"agent-run",targetId:text(row.id),targetMemberId:text(row.member_id),causeEventId:text(row.source_event_id),correlationId:`run:${text(row.id)}`,payload:{fromState:state,toState:"expired",version:nextVersion,fenceGeneration:nextFence,terminalReason:"lease_expired"},createdAt:now});
 }
 
-function cancelRunRow(connection:DatabaseSync,row:Row,actorMemberId:string,commandId:string,now:string){
+function cancelRunRow(connection:DatabaseSync,row:Row,actorMemberId:string,commandId:string,now:string,terminalReason:RunTerminalReason="host_cancelled"){
   const runId=text(row.id),fromState=stateOf(row),nextVersion=Number(row.version)+1,nextFence=Number(row.fence_generation)+1,activeId=text(row.active_credential_id);
   const changed=connection.prepare(`UPDATE agent_runs SET state='cancelled',version=?,fence_generation=?,active_credential_id=NULL,
-    terminal_reason='host_cancelled',updated_at=?,cancelled_at=COALESCE(cancelled_at,?)
-    WHERE id=? AND state=? AND version=? AND fence_generation=?`).run(nextVersion,nextFence,now,now,runId,fromState,Number(row.version),Number(row.fence_generation));
+    terminal_reason=?,updated_at=?,cancelled_at=COALESCE(cancelled_at,?)
+    WHERE id=? AND state=? AND version=? AND fence_generation=?`).run(nextVersion,nextFence,terminalReason,now,now,runId,fromState,Number(row.version),Number(row.fence_generation));
   if(Number(changed.changes)!==1)throw new Error("FENCE_MISMATCH");
   if(activeId)revokeCredential(activeId,{roomId:text(row.room_id),memberId:text(row.member_id)},now,connection);
   return appendRoomEvent(connection,{roomId:text(row.room_id),type:"agent.run.cancelled",actorMemberId,targetType:"agent-run",targetId:runId,
     targetMemberId:text(row.member_id),causeEventId:text(row.source_event_id),correlationId:`run:${runId}`,commandId,
-    payload:{fromState,toState:"cancelled",version:nextVersion,fenceGeneration:nextFence,terminalReason:"host_cancelled"},createdAt:now});
+    payload:{fromState,toState:"cancelled",version:nextVersion,fenceGeneration:nextFence,terminalReason},createdAt:now});
 }
 
 /**
@@ -186,8 +206,15 @@ export function cancelMemberActiveRunsForConsent(connection:DatabaseSync,input:{
   return rows.map(row=>cancelRunRow(connection,row,input.actorMemberId,input.commandId,input.now));
 }
 
-function expireDueRuns(roomId:string,connection:DatabaseSync){
-  const now=new Date().toISOString(),events:RoomEvent[]=[];
+export function cancelMemberActiveRunsForAuthority(connection:DatabaseSync,input:{roomId:string;memberId:string;actorMemberId:string;commandId:string;now:string}){
+  if(!connection.isTransaction)throw new Error("RUN_CANCEL_TRANSACTION_REQUIRED");
+  const rows=connection.prepare(`SELECT * FROM agent_runs WHERE room_id=? AND member_id=?
+    AND state IN('queued','claimed','running','blocked','reviewing') ORDER BY created_at,id`).all(input.roomId,input.memberId) as Row[];
+  return rows.map(row=>cancelRunRow(connection,row,input.actorMemberId,input.commandId,input.now,"credential_revoked"));
+}
+
+export function expireDueAgentRuns(roomId:string,connection:DatabaseSync,now=new Date().toISOString()){
+  const events:RoomEvent[]=[];
   for(const row of connection.prepare(`SELECT * FROM agent_runs WHERE room_id=? AND state IN('claimed','running','blocked','reviewing') AND lease_expires_at<=? ORDER BY created_at,id`).all(roomId,now) as Row[]){
     const event=expireRow(row,now,connection);if(event)events.push(event);
   }
@@ -400,7 +427,7 @@ export function listAgentRuns(auth:AgentRunAuth,limit=100,connection:DatabaseSyn
   authorizeAction(auth,"room.read");if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw new Error("INVALID_INPUT");
   connection.exec("BEGIN IMMEDIATE");let events:RoomEvent[]=[];
   try{
-    assertMember(auth,connection);events=expireDueRuns(auth.roomId,connection);
+    assertMember(auth,connection);events=expireDueAgentRuns(auth.roomId,connection);
     const rows=(auth.role==="host"?connection.prepare("SELECT * FROM agent_runs WHERE room_id=? ORDER BY created_at DESC,id DESC LIMIT ?").all(auth.roomId,limit):connection.prepare("SELECT * FROM agent_runs WHERE room_id=? AND member_id=? ORDER BY created_at DESC,id DESC LIMIT ?").all(auth.roomId,auth.memberId,limit)) as Row[],now=new Date().toISOString();
     const runs=rows.map(row=>projectedRunView(row,auth,now,connection));connection.exec("COMMIT");if(events.length)notifyCommittedRoomEvents(events);return runs;
   }catch(error){try{connection.exec("ROLLBACK");}catch{}throw error;}

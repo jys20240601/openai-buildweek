@@ -10,7 +10,7 @@ import { listAuditEvents } from "@/lib/audit-store";
 import { readRoomEventRange } from "@/lib/room-event-store";
 import { RUN_STATES,authenticateAgentRunRequest,claimAgentRun,commandAgentRun,listAgentRuns,rekeyAgentRunAuthority } from "@/lib/agent-run-store";
 import { MAX_TOOL_ACTIONS_PER_COMMAND } from "@/lib/agent-router";
-import { endConnectorSession,listRoomAgents,reportConnectorSession } from "@/lib/connector-session-store";
+import { endConnectorSession,listRoomAgents,reportConnectorSession,revokeConnectorAuthority } from "@/lib/connector-session-store";
 import { proposeRoleContractTurn,readRoleContract } from "@/lib/role-contract-store";
 
 const result=(data:Record<string,unknown>)=>({content:[{type:"text" as const,text:JSON.stringify(data)}],structuredContent:data});
@@ -89,6 +89,9 @@ function createServer(context:McpRequestContext){
     });
     server.registerTool("retry_agent_run",{description:"Host: create a fresh queued retry from a retryable terminal run.",inputSchema:hostRunSchema,annotations:{...WRITE,idempotentHint:true}},({runId,...input})=>{
       try{return result(commandAgentRun(auth,runId,{action:"retry",...input}));}catch(error){return runCommandFailure(error,"Run retry rejected");}
+    });
+    server.registerTool("revoke_connector_authority",{description:"Host: revoke one member connector authority and terminate its active runs.",inputSchema:hostRunSchema,annotations:{...WRITE,destructiveHint:true,idempotentHint:true}},({runId,...input})=>{
+      try{return result(revokeConnectorAuthority(auth,runId,input));}catch(error){return runCommandFailure(error,"Connector authority revocation rejected");}
     });
   }
   if(auth.role==="host")server.registerTool("list_room_audit",{description:"Host: list redacted append-only room audit events newest first.",inputSchema:z.object({limit:z.number().int().min(1).max(100).default(50),cursor:z.string().regex(/^\d+$/).optional()}),annotations:READ},({limit,cursor})=>result(listAuditEvents(auth.roomId,{limit,cursor})));

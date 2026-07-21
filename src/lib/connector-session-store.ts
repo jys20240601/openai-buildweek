@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { authorizeAction, type CollabPrincipal } from "@/lib/collab-policy";
+import { appendAuditEvent } from "@/lib/audit-store";
+import { cancelMemberActiveRunsForAuthority, expireDueAgentRuns, runLeaseHealth, RUN_STATES, type RunLeaseHealth, type RunState } from "@/lib/agent-run-store";
 import { commandFingerprint, findCommandReceipt, storeCommandReceipt, type CommandReceipt } from "@/lib/command-receipt-store";
-import { credentialById } from "@/lib/credential-store";
+import { credentialById, revokeCredentials } from "@/lib/credential-store";
 import { database } from "@/lib/db";
 import { appendRoomEvent, notifyCommittedRoomEvents, type RoomEvent } from "@/lib/room-event-store";
 
@@ -18,7 +20,11 @@ export type ReportConnectorSessionInput = {
   loginPresent: boolean;
   commandId: string;
 };
+export type RevokeConnectorAuthorityInput = { expectedVersion: number; expectedFence: number; commandId: string };
 
+export const CONNECTOR_STALE_MS = 30_000;
+export const AGENT_PRESENCE_VALUES = ["waiting", "working", "stale", "disconnected", "failed", "completed"] as const;
+export type AgentPresence = typeof AGENT_PRESENCE_VALUES[number];
 export const SUPPORTED_RUNTIMES = [
   { name: "codex", minimumVersion: "0.144.0", maximumVersionExclusive: "1.0.0" },
 ] as const;
@@ -34,6 +40,10 @@ const CAPABILITY_SCOPES = [
 const REPORT_KEYS = new Set(["connectorVersion", "runtimeName", "runtimeVersion", "codexAvailable", "nodeSupported", "loginPresent", "commandId"]);
 const text = (value: Value | undefined) => value == null ? "" : String(value);
 const bool = (value: Value | undefined) => Number(value) === 1;
+const integer = (value: number) => {
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error("INVALID_INPUT");
+  return value;
+};
 const command = (value: string) => {
   const normalized = value.normalize("NFC").trim();
   if (!normalized || [...normalized].length > 400 || /[\u0000-\u001f\u007f]/.test(normalized)) throw new Error("INVALID_INPUT");
@@ -98,6 +108,23 @@ function strictReport(input: ReportConnectorSessionInput) {
 
 function runtimeMatch(runtimeName: string, runtimeVersion: string) {
   return SUPPORTED_RUNTIMES.find((runtime) => runtime.name === runtimeName && inRange(runtimeVersion, runtime.minimumVersion, runtime.maximumVersionExclusive));
+}
+
+export function agentPresenceFor(facts: {
+  liveSession: boolean;
+  latestRunState: RunState | null;
+  latestLeaseHealth: RunLeaseHealth | null;
+  lastActivityAt: string | null;
+}, now = Date.now()): AgentPresence {
+  // Order is a product contract: authority loss wins first, real leased work outranks staleness,
+  // then server-observed inactivity outranks the latest terminal result.
+  if (!facts.liveSession) return "disconnected";
+  if ((facts.latestRunState === "running" || facts.latestRunState === "reviewing") && facts.latestLeaseHealth === "active") return "working";
+  const lastActivity = facts.lastActivityAt ? Date.parse(facts.lastActivityAt) : Number.NaN;
+  if (Number.isFinite(lastActivity) && now - lastActivity > CONNECTOR_STALE_MS) return "stale";
+  if (facts.latestRunState && ["failed", "expired", "cancelled"].includes(facts.latestRunState)) return "failed";
+  if (facts.latestRunState === "done") return "completed";
+  return "waiting";
 }
 
 function sessionResult(row: Row) {
@@ -223,31 +250,123 @@ export function endConnectorSession(auth: ConnectorAuth, commandIdInput: string,
 
 export function listRoomAgents(auth: ConnectorAuth, connection: DatabaseSync = database()) {
   authorizeAction(auth, "room.read");
-  const now = new Date().toISOString();
-  const members = connection.prepare(`SELECT id,display_name,role,agent_label FROM members
-    WHERE room_id=? AND membership_status='approved' AND removed_at IS NULL ORDER BY created_at,id`).all(auth.roomId) as Row[];
-  return members.map((member) => {
-    const memberId = text(member.id);
-    const session = connection.prepare(`SELECT * FROM connector_sessions WHERE room_id=? AND member_id=? AND ended_at IS NULL
-      ORDER BY started_at DESC,id DESC LIMIT 1`).get(auth.roomId, memberId) as Row | undefined;
-    const credential = session ? credentialById(text(session.credential_id), connection) : undefined;
-    const connected = !!session && !!credential && !credential.revokedAt && !credential.consumedAt && credential.expiresAt > now;
-    const runtimeVerified = !!session && bool(session.runtime_verified) && !!text(session.runtime_name) && !!text(session.runtime_version);
-    const view: Record<string, unknown> = {
-      memberId,
-      displayName: text(member.display_name),
-      role: text(member.role),
-      claimedLabel: text(member.agent_label) || "AI",
-      connected,
-      runtimeVerified,
-      runtime: runtimeVerified ? { name: text(session!.runtime_name), version: text(session!.runtime_version) } : null,
-      modelPolicyLabel: SERVER_MODEL_POLICY_LABEL,
-      capabilities: CAPABILITY_SCOPES.filter(([scope]) => credential?.scopes.includes(scope)).map(([, capability]) => capability),
-      lastActivityAt: session ? text(session.last_activity_at) : null,
-    };
-    if (session && memberId === auth.memberId) view.preflight = {
-      codexAvailable: bool(session.codex_available), nodeSupported: bool(session.node_supported), loginPresent: bool(session.login_present), connectorSupported: true,
-    };
-    return view;
-  });
+  const now = new Date().toISOString(), nowMs = Date.parse(now);
+  connection.exec("BEGIN IMMEDIATE");
+  let events: RoomEvent[] = [];
+  try {
+    events = expireDueAgentRuns(auth.roomId, connection, now);
+    const members = connection.prepare(`SELECT id,display_name,role,agent_label FROM members
+      WHERE room_id=? AND membership_status='approved' AND removed_at IS NULL ORDER BY created_at,id`).all(auth.roomId) as Row[];
+    const agents = members.map((member) => {
+      const memberId = text(member.id);
+      const session = connection.prepare(`SELECT * FROM connector_sessions WHERE room_id=? AND member_id=? AND ended_at IS NULL
+        ORDER BY started_at DESC,id DESC LIMIT 1`).get(auth.roomId, memberId) as Row | undefined;
+      const credential = session ? credentialById(text(session.credential_id), connection) : undefined;
+      const connected = !!session && !!credential && !credential.revokedAt && !credential.consumedAt && credential.expiresAt > now;
+      const latestRun = connection.prepare("SELECT state,lease_expires_at FROM agent_runs WHERE room_id=? AND member_id=? ORDER BY created_at DESC,id DESC LIMIT 1")
+        .get(auth.roomId, memberId) as Row | undefined;
+      const latestRunState = latestRun && RUN_STATES.includes(text(latestRun.state) as RunState) ? text(latestRun.state) as RunState : null;
+      const latestLeaseHealth = latestRunState && latestRun ? runLeaseHealth(latestRunState, text(latestRun.lease_expires_at), now) : null;
+      const runtimeVerified = !!session && bool(session.runtime_verified) && !!text(session.runtime_name) && !!text(session.runtime_version);
+      const view: Record<string, unknown> = {
+        memberId,
+        displayName: text(member.display_name),
+        role: text(member.role),
+        claimedLabel: text(member.agent_label) || "AI",
+        connected,
+        agentPresence: agentPresenceFor({ liveSession: connected, latestRunState, latestLeaseHealth, lastActivityAt: session ? text(session.last_activity_at) : null }, nowMs),
+        runtimeVerified,
+        runtime: runtimeVerified ? { name: text(session!.runtime_name), version: text(session!.runtime_version) } : null,
+        modelPolicyLabel: SERVER_MODEL_POLICY_LABEL,
+        capabilities: CAPABILITY_SCOPES.filter(([scope]) => credential?.scopes.includes(scope)).map(([, capability]) => capability),
+        lastActivityAt: session ? text(session.last_activity_at) : null,
+      };
+      if (session && memberId === auth.memberId) view.preflight = {
+        codexAvailable: bool(session.codex_available), nodeSupported: bool(session.node_supported), loginPresent: bool(session.login_present), connectorSupported: true,
+      };
+      return view;
+    });
+    connection.exec("COMMIT");
+    if (events.length) notifyCommittedRoomEvents(events);
+    return agents;
+  } catch (error) {
+    try { connection.exec("ROLLBACK"); } catch {}
+    throw error;
+  }
+}
+
+function assertHostBrowser(auth: ConnectorAuth, now: string, connection: DatabaseSync) {
+  authorizeAction(auth, "authority.revoke");
+  if (!auth.credentialId) throw new Error("FORBIDDEN");
+  const credential = credentialById(auth.credentialId, connection);
+  const member = connection.prepare("SELECT user_id FROM members WHERE id=? AND room_id=? AND role='host' AND membership_status='approved' AND removed_at IS NULL")
+    .get(auth.memberId, auth.roomId) as Row | undefined;
+  if (!credential || credential.credentialClass !== "browser" || credential.roomId !== auth.roomId || credential.memberId !== auth.memberId ||
+    credential.revokedAt || credential.consumedAt || credential.expiresAt <= now || !member) throw new Error("FORBIDDEN");
+  return member;
+}
+
+function replayRevocation(receipt: CommandReceipt) {
+  return {
+    memberId: String(receipt.result.memberId),
+    terminatedRuns: Number(receipt.result.terminatedRuns),
+    replayed: true,
+    receipt: receiptView(receipt),
+  };
+}
+
+/** Cancel ends one run; revoke retires a member's connector authority until a fresh download. */
+export function revokeConnectorAuthority(auth: ConnectorAuth, runIdInput: string, rawInput: RevokeConnectorAuthorityInput, connection: DatabaseSync = database()) {
+  const runId = boundedText(runIdInput, 200), expectedVersion = integer(rawInput.expectedVersion), expectedFence = integer(rawInput.expectedFence);
+  const commandId = command(rawInput.commandId), fingerprint = commandFingerprint({ runId, expectedVersion, expectedFence });
+  const key = receiptKey(auth, "authority.revoke", commandId), now = new Date().toISOString(), eventCommandId = `authority-revoke:${fingerprint.slice(0, 48)}`;
+  connection.exec("BEGIN IMMEDIATE");
+  try {
+    const actor = assertHostBrowser(auth, now, connection);
+    const run = connection.prepare("SELECT * FROM agent_runs WHERE id=? AND room_id=?").get(runId, auth.roomId) as Row | undefined;
+    if (!run) throw new Error("RUN_NOT_FOUND");
+    const memberId = text(run.member_id);
+    const target = connection.prepare("SELECT role FROM members WHERE id=? AND room_id=? AND membership_status='approved' AND removed_at IS NULL")
+      .get(memberId, auth.roomId) as Row | undefined;
+    if (!target) throw new Error("MEMBER_NOT_FOUND");
+    if (memberId === auth.memberId || text(target.role) === "host") throw new Error("FORBIDDEN");
+    const replay = findCommandReceipt(connection, key, fingerprint);
+    if (replay) { connection.exec("COMMIT"); return replayRevocation(replay); }
+    if (Number(run.version) !== expectedVersion) throw new Error("STALE_VERSION");
+    if (Number(run.fence_generation) !== expectedFence) throw new Error("FENCE_MISMATCH");
+
+    const revokedCredentials = revokeCredentials({ roomId: auth.roomId, memberId }, { credentialClass: "room-agent", purpose: "resident-agent" }, now, connection);
+    if (!revokedCredentials) throw new Error("INVALID_CREDENTIAL");
+    const sessions = connection.prepare("SELECT id FROM connector_sessions WHERE room_id=? AND member_id=? AND ended_at IS NULL ORDER BY started_at,id")
+      .all(auth.roomId, memberId) as Row[];
+    connection.prepare("UPDATE connector_sessions SET ended_at=?,end_reason='authority_revoked',last_activity_at=?,version=version+1 WHERE room_id=? AND member_id=? AND ended_at IS NULL")
+      .run(now, now, auth.roomId, memberId);
+    const events = sessions.map((session) => appendRoomEvent(connection, {
+      roomId: auth.roomId, type: "connector.session.ended", actorMemberId: auth.memberId, targetType: "connector-session",
+      targetId: text(session.id), targetMemberId: memberId, correlationId: eventCommandId, commandId: eventCommandId,
+      payload: { endReason: "authority_revoked" }, createdAt: now,
+    }));
+    const runEvents = cancelMemberActiveRunsForAuthority(connection, { roomId: auth.roomId, memberId, actorMemberId: auth.memberId, commandId: eventCommandId, now });
+    events.push(...runEvents);
+    const audit = appendAuditEvent(connection, {
+      roomId: auth.roomId, actorMemberId: auth.memberId, actorUserId: text(actor.user_id) || undefined, credentialClass: auth.credentialClass,
+      capability: "authority.revoke", targetType: "member", targetId: memberId, action: "agent.authority.revoked",
+      before: { credentialState: "active" }, after: { credentialState: "revoked", revokedCredentials, terminatedRuns: runEvents.length },
+      outcome: "success", requestId: eventCommandId, createdAt: now,
+    });
+    const authorityEvent = appendRoomEvent(connection, {
+      roomId: auth.roomId, type: "agent.authority.revoked", actorMemberId: auth.memberId, targetType: "member", targetId: memberId,
+      targetMemberId: memberId, correlationId: eventCommandId, commandId: eventCommandId, auditEventId: audit.id,
+      payload: { credentialClass: "room-agent", purpose: "resident-agent", terminatedRuns: runEvents.length }, createdAt: now,
+    });
+    events.push(authorityEvent);
+    const receipt = storeCommandReceipt(connection, key, fingerprint, { memberId, terminatedRuns: runEvents.length },
+      { start: events[0].sequence, end: authorityEvent.sequence }, now);
+    connection.exec("COMMIT");
+    notifyCommittedRoomEvents(events);
+    return { memberId, terminatedRuns: runEvents.length, replayed: false, receipt: receiptView(receipt) };
+  } catch (error) {
+    try { connection.exec("ROLLBACK"); } catch {}
+    throw error;
+  }
 }
