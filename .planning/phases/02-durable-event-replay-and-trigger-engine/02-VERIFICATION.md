@@ -1,13 +1,27 @@
 ---
 phase: 02-durable-event-replay-and-trigger-engine
 verified: 2026-07-21T05:10:00Z
-status: human_needed
+status: passed
 score: 13/13 must-haves verified
 behavior_unverified: 0
-overrides_applied: 0
+overrides_applied: 2
 re_verification: null
 gaps: []
-deferred: []
+deferred:
+  - finding: "WR-03 — listAgentRuns takes BEGIN IMMEDIATE on the shared singleton connection, polled at 1 Hz per open tab"
+    decision: "Accepted for the documented small-LAN/classroom scale"
+    accepted_by: "jys20240601"
+    accepted_at: "2026-07-21T05:40:00Z"
+    rationale: "No Phase 2 must_have is unmet. The project constraint scopes this deployment to small rooms and classroom trials, not internet-scale concurrency. Revisit if the judging window is expected to draw many concurrent tabs."
+overrides:
+  - must_have: "Lease expiring amber label 연결 확인 중"
+    reason: "The server projects only active/expired/inactive/unclaimed. Deriving an 'expiring' state client-side would be exactly the clock-based inference Phase 2 removed, and would conflict with the 02-11 prohibition against client timers driving run state. If wanted, 'expiring' must be added to the SERVER projection in a later phase."
+    accepted_by: "jys20240601"
+    accepted_at: "2026-07-21T05:40:00Z"
+  - must_have: "12 flagged prohibitions formally status: unverified"
+    reason: "Signed off on the verifier's per-prohibition evidence recorded in unverified_prohibitions: all 12 judged upheld, 10 carrying direct passing negative-test evidence and 2 resting on judgment plus concrete diff/grep evidence. Accepted as part of advancing to Phase 3 rather than re-derived independently."
+    accepted_by: "jys20240601"
+    accepted_at: "2026-07-21T05:40:00Z"
 human_verification:
   - test: "Decide whether the missing amber `연결 확인 중` (lease-expiring) label is accepted as a permanent deviation from 02-UI-SPEC.md line 125, or scheduled as follow-up work."
     expected: "Either an `overrides:` entry is added to this file accepting the server-truth-only lease projection (active/expired/inactive/unclaimed), or a Phase 3 backlog item is opened to add an `expiring` value to the SERVER projection (never a client clock inference)."
