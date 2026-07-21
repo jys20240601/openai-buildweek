@@ -4,15 +4,15 @@ milestone: v1.0
 milestone_name: milestone
 current_phase: 04
 current_phase_name: Reviewed Artifacts and Causal Collaboration UX
-status: planning
-stopped_at: Phase 3 complete; ready to plan Phase 4
-last_updated: "2026-07-21T06:42:07.288Z"
+status: executing
+stopped_at: Phase 4 planned; ready to execute 04-01
+last_updated: "2026-07-21T07:27:57.306Z"
 last_activity: 2026-07-21
-last_activity_desc: Phase 3 completed with automated release gates and real Windows Codex verification
+last_activity_desc: Phase 4 planned in six verified sequential waves with migration, UX, real-use, and production gates
 progress:
-  total_phases: 3
+  total_phases: 6
   completed_phases: 3
-  total_plans: 31
+  total_plans: 37
   completed_plans: 31
 ---
 
@@ -27,12 +27,12 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 
 ## Current Position
 
-Phase: 04 (Reviewed Artifacts and Causal Collaboration UX) — PLANNING
-Plan: Not started
-Status: Ready to plan
-Last activity: 2026-07-21 — Phase 3 completed with automated release gates and real Windows Codex verification
+Phase: 04 (Reviewed Artifacts and Causal Collaboration UX) — EXECUTING
+Plan: 0 of 6
+Status: Ready to execute
+Last activity: 2026-07-21 — Phase 4 planning and validation contracts completed
 
-Progress: [██████████] 100%
+Progress: [█████░░░░░] 50%
 
 ## Performance Metrics
 

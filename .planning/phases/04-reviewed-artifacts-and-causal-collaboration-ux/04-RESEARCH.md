@@ -1,6 +1,6 @@
 # Phase 4 Research: Reviewed Artifacts and Causal Collaboration UX
 
-**Researched:** 2026-07-21  
+**Researched:** 2026-07-21
 **Scope:** Repository architecture and backward-compatible implementation strategy
 
 ## Summary
@@ -127,7 +127,7 @@ Parse mentions only after a message is persisted and actor identity is known.
 - Reduced-motion clients snap to this position; other clients animate to it. Reconnect reads the
   stored member position and never rerolls an offset.
 
-## Verification Strategy
+## Validation Architecture
 
 Add a Phase 4 test command covering:
 
@@ -141,6 +141,12 @@ Add a Phase 4 test command covering:
 8. 320/760/1180 responsive layouts, 200% zoom, overflow, locale, and reduced motion,
 9. one real two-identity production-safe scenario before deployment refresh.
 
+Use `scripts/phase4-artifact-fixtures.cjs` as the isolated SQLite/server harness and split
+browser specifications by domain so feedback stays under two minutes: schema/artifact lineage,
+review/publication, timeline/movement, live-room UI, public Results, and held-out backstop. The
+complete `npm run test:phase4` chain runs all six after `npm run typecheck`; CI adds the chain after
+Phase 3 and before the broad `test:e2e` gate.
+
 ## Risks and Mitigations
 
 | Risk | Mitigation |
@@ -152,4 +158,3 @@ Add a Phase 4 test command covering:
 | Timeline leaks message content | Safe payload allowlist and authorized row joins only |
 | Mention parser becomes command surface | Exact display-name lookup derives destination only; no authority or coordinates |
 | UI density obscures judge story | One progressive revision/review/publication card and one causal timeline hierarchy |
-

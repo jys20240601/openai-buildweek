@@ -215,7 +215,40 @@ Cross-cutting constraints:
   3. Participants can replay one ordered timeline linking messages, assignments, runs, artifacts, reviews, approvals, and failures by actor and cause, with identical persisted AI speech bubbles across browsers.
   4. Mention-directed movement brings the speaking mole toward the mentioned participant consistently, and reconnecting clients converge on the same positions, speech, presence, task, artifact, and completion state.
 
-**Plans:** TBD
+**Plans:** 0/6 plans complete
+
+Plans:
+**Wave 1**
+
+- [ ] 04-01-PLAN.md — Immutable artifact lineage, migration 13, and revision race safety
+
+**Wave 2** *(blocked on Wave 1 completion)*
+
+- [ ] 04-02-PLAN.md — Independent append-only review and host-only publication
+
+**Wave 3** *(blocked on Wave 2 completion)*
+
+- [ ] 04-03-PLAN.md — Causal timeline and server-derived mention movement
+
+**Wave 4** *(blocked on Wave 3 completion)*
+
+- [ ] 04-04-PLAN.md — Reviewed-artifact workbench, timeline, and convergent office UX
+
+**Wave 5** *(blocked on Wave 4 completion)*
+
+- [ ] 04-05-PLAN.md — Publication-safe public Results dossier
+
+**Wave 6** *(blocked on Wave 5 completion)*
+
+- [ ] 04-06-PLAN.md — Held-out full loop, regression/CI gate, real use, and production refresh
+
+Cross-cutting constraints:
+
+- Every artifact decision names one immutable revision and checksum; successor revisions inherit no review or publication.
+- Reviewer identity must differ from producer identity, while publication remains a host-browser action absent from MCP.
+- `room_events.sequence` is the sole causal order; messages and notes never become event payloads or public transcript data.
+- Mention text may select one exact approved participant but cannot supply coordinates, authority, ownership, review, or publication.
+- Browser state waits for canonical server projections; responsive and reduced-motion views preserve the same facts.
 **UI hint**: yes
 
 ### Phase 5: Durable Deployment, Onboarding, and Release Freeze
