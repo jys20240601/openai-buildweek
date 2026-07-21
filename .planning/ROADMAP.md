@@ -215,12 +215,12 @@ Cross-cutting constraints:
   3. Participants can replay one ordered timeline linking messages, assignments, runs, artifacts, reviews, approvals, and failures by actor and cause, with identical persisted AI speech bubbles across browsers.
   4. Mention-directed movement brings the speaking mole toward the mentioned participant consistently, and reconnecting clients converge on the same positions, speech, presence, task, artifact, and completion state.
 
-**Plans:** 0/6 plans complete
+**Plans:** 1/6 plans executed
 
 Plans:
 **Wave 1**
 
-- [ ] 04-01-PLAN.md — Immutable artifact lineage, migration 13, and revision race safety
+- [x] 04-01-PLAN.md — Immutable artifact lineage, migration 13, and revision race safety
 
 **Wave 2** *(blocked on Wave 1 completion)*
 
@@ -249,6 +249,7 @@ Cross-cutting constraints:
 - `room_events.sequence` is the sole causal order; messages and notes never become event payloads or public transcript data.
 - Mention text may select one exact approved participant but cannot supply coordinates, authority, ownership, review, or publication.
 - Browser state waits for canonical server projections; responsive and reduced-motion views preserve the same facts.
+
 **UI hint**: yes
 
 ### Phase 5: Durable Deployment, Onboarding, and Release Freeze
@@ -294,6 +295,6 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6
 | 1. Collaboration Contracts and Security Foundation | 6/6 | Complete    | 2026-07-20 |
 | 2. Durable Event, Replay, and Trigger Engine | 12/12 | Complete    | 2026-07-21 |
 | 3. Resident Connector and Observable Two-Agent Loop | 13/13 | Complete | 2026-07-21 |
-| 4. Reviewed Artifacts and Causal Collaboration UX | 0/TBD | Not started | - |
+| 4. Reviewed Artifacts and Causal Collaboration UX | 1/6 | In Progress|  |
 | 5. Durable Deployment, Onboarding, and Release Freeze | 0/TBD | Not started | - |
 | 6. Repeatable Evaluation and Build Week Evidence | 0/TBD | Not started | - |

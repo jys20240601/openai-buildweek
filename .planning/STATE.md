@@ -5,15 +5,15 @@ milestone_name: milestone
 current_phase: 04
 current_phase_name: Reviewed Artifacts and Causal Collaboration UX
 status: executing
-stopped_at: Phase 4 planned; ready to execute 04-01
-last_updated: "2026-07-21T07:27:57.306Z"
+stopped_at: Completed 04-01-PLAN.md
+last_updated: "2026-07-21T07:56:31.371Z"
 last_activity: 2026-07-21
-last_activity_desc: Phase 4 planned in six verified sequential waves with migration, UX, real-use, and production gates
+last_activity_desc: Phase 4 planning and validation contracts completed
 progress:
-  total_phases: 6
+  total_phases: 4
   completed_phases: 3
   total_plans: 37
-  completed_plans: 31
+  completed_plans: 32
 ---
 
 # Project State
@@ -28,11 +28,11 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 ## Current Position
 
 Phase: 04 (Reviewed Artifacts and Causal Collaboration UX) — EXECUTING
-Plan: 0 of 6
+Plan: 1 of 6
 Status: Ready to execute
 Last activity: 2026-07-21 — Phase 4 planning and validation contracts completed
 
-Progress: [█████░░░░░] 50%
+Progress: [█████████░] 86%
 
 ## Performance Metrics
 
@@ -88,6 +88,7 @@ Progress: [█████░░░░░] 50%
 | Phase 03 P11 | 25min | 3 tasks | 5 files |
 | Phase 03 P12 | 19min | 3 tasks | 7 files |
 | Phase 03 P13 | 102min | 3 tasks | 11 files |
+| Phase 04 P01 | 25min | 3 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -139,6 +140,9 @@ Recent decisions affecting current work:
 - [Phase 03]: Link lifecycle speech to the owning active run — Readers get causal attribution while retired or cross-member authority cannot speak for another execution.
 - [Phase 03]: Presence uses a fixed order: disconnected, actively leased working, server-stale, failed terminal, completed terminal, then waiting. — This keeps client clocks and transient presence claims outside the participant-visible state while preserving real leased work as the only source of working.
 - [Phase 03]: Strip Codex `x-codex-turn-metadata` locally before MCP privacy inspection and forwarding. — Codex 0.144.6 embeds the absolute workspace as a metadata key; removing only this client telemetry prevents leakage without blocking safe room tools.
+- [Phase 04]: A lineage has one current head in v1; concurrent successors from the same predecessor do not branch. — Deterministic exact-revision review and publication require a unique current head.
+- [Phase 04]: Browser submissions record null run provenance, while resident-agent submissions require an active same-room/member/task run. — The server must not invent browser provenance or accept spoofed agent execution identity.
+- [Phase 04]: The compatibility artifact.submitted event remains alongside artifact.revision_submitted during Phase 4 reader migration. — Existing reviewer wakeup routing stays valid while exact-revision consumers move to the new canonical event.
 
 ### Pending Todos
 
@@ -161,6 +165,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-21T04:15:49.726Z
-Stopped at: Phase 3 complete; ready to plan Phase 4
+Last session: 2026-07-21T07:56:31.362Z
+Stopped at: Completed 04-01-PLAN.md
 Resume file: None
