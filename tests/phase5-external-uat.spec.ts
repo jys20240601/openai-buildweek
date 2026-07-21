@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
@@ -8,10 +8,12 @@ import {
   type APIResponse,
   type Browser,
   type BrowserContext,
+  type Page,
   type TestInfo,
 } from "@playwright/test";
 
 test.setTimeout(180_000);
+test.describe.configure({ mode: "serial" });
 
 const validatorPath = path.resolve("scripts", "phase5-external-uat.mjs");
 const templatePath = path.resolve("01. docs", "phase5-external-uat-template.md");
@@ -39,6 +41,7 @@ type RunView = {
   id: string;
   version: number;
   fenceGeneration: number;
+  state: string;
 };
 
 type ArtifactView = {
@@ -46,7 +49,6 @@ type ArtifactView = {
   version: number;
   revisionNumber: number;
   sha256: string;
-  releaseId: string | null;
 };
 
 type RoomFixture = {
@@ -86,6 +88,24 @@ async function addRoomSession(context: BrowserContext, slug: string, actor: Omit
       agentLabel: "Codex",
     },
   });
+}
+
+async function dismissConsent(page: Page) {
+  const dialog = page.locator(".workspace-consent-dialog");
+  await dialog.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
+  if (await dialog.isVisible()) {
+    await dialog.getByRole("button", { name: "연결하지 않고 돌아가기" }).first().click();
+    await expect(dialog).toBeHidden();
+  }
+}
+
+async function grantConsent(page: Page) {
+  const dialog = page.locator(".workspace-consent-dialog");
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel("작업 공간 이름").fill("rehearsal-workspace");
+  await dialog.getByRole("checkbox").check();
+  await dialog.getByRole("button", { name: "작업 공간 연결 허용" }).click();
+  await expect(dialog).toBeHidden();
 }
 
 async function join(
@@ -246,6 +266,85 @@ async function claimRun(room: RoomFixture, actor: Actor, resident: Resident, tas
   });
   expect(started).toBeOK();
   return { token: claim.token, run: (await json<{ run: RunView }>(started)).run };
+}
+
+async function finishRun(room: RoomFixture, actor: Actor, claim: { token: string; run: RunView }) {
+  const response = await actor.context.request.patch(`/api/rooms/${room.code}/runs/${claim.run.id}`, {
+    headers: bearer(claim.token),
+    data: {
+      action: "transition",
+      toState: "done",
+      expectedVersion: claim.run.version,
+      expectedFence: claim.run.fenceGeneration,
+      toolActions: 0,
+      commandId: `finish-${randomUUID()}`,
+    },
+  });
+  expect(response).toBeOK();
+  return (await json<{ run: RunView }>(response)).run;
+}
+
+function candidateManifest() {
+  const manifestPath = path.resolve(process.env.WEDIG_RELEASE_MANIFEST_PATH || "release/wedig-release.json");
+  const readinessPath = path.resolve(process.env.WEDIG_READINESS_PATH || ".data/wedig-readiness.json");
+  expect([manifestPath, `${manifestPath}.sha256`, readinessPath].every((entry) => !existsSync(entry)),
+    "isolated rehearsal release files must start absent").toBe(true);
+  const releaseId = "release-rehearsal-isolated";
+  const observedAt = new Date().toISOString();
+  const source = `${JSON.stringify({
+    schemaVersion: 1,
+    releaseId,
+    frozen: true,
+    createdAt: observedAt,
+    frozenAt: observedAt,
+    sourceCommit: "1111111111111111111111111111111111111111",
+    buildId: "build-rehearsal-isolated",
+    versions: {
+      app: "1.0.0-rehearsal",
+      connector: "1.0.0",
+      node: "22.23.1",
+      codex: "0.144.6",
+      modelPolicy: "codex-room-policy-v1",
+      schema: "14",
+      rubric: "buildweek-evidence-v1",
+    },
+    compatibility: {
+      node: ">=22.16.0 <25.0.0",
+      codex: ">=0.144.0 <1.0.0",
+      connector: ">=1.0.0 <2.0.0",
+    },
+  }, null, 2)}\n`;
+  const readiness = `${JSON.stringify({
+    schemaVersion: 1,
+    releaseId,
+    observedAt,
+    checks: Object.fromEntries([
+      "application",
+      "database",
+      "artifactStorage",
+      "connectorCompatibility",
+      "publicOrigin",
+    ].map((key) => [key, { state: "ready" }])),
+  }, null, 2)}\n`;
+  const manifestDirectory = path.dirname(manifestPath);
+  const readinessDirectory = path.dirname(readinessPath);
+  const manifestDirectoryExisted = existsSync(manifestDirectory);
+  const readinessDirectoryExisted = existsSync(readinessDirectory);
+  mkdirSync(manifestDirectory, { recursive: true });
+  mkdirSync(readinessDirectory, { recursive: true });
+  writeFileSync(manifestPath, source, "utf8");
+  writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(source).digest("hex")}\n`, "utf8");
+  writeFileSync(readinessPath, readiness, "utf8");
+  return {
+    releaseId,
+    cleanup: () => {
+      rmSync(manifestPath, { force: true });
+      rmSync(`${manifestPath}.sha256`, { force: true });
+      rmSync(readinessPath, { force: true });
+      if (!manifestDirectoryExisted) try { rmdirSync(manifestDirectory); } catch {}
+      if (!readinessDirectoryExisted && readinessDirectory !== manifestDirectory) try { rmdirSync(readinessDirectory); } catch {}
+    },
+  };
 }
 
 function externalEvidence() {
@@ -412,8 +511,13 @@ function validator(
 
 test("RED phase5 UAT requires missing validator implementation", async ({ browser }, testInfo) => {
   const started = Date.now();
+  testInfo.annotations.push({
+    type: "limitation",
+    description: "Automated rehearsal only: physical-machine and real GitHub OAuth freshness remain pending for Plan 05-07.",
+  });
   const room = await fixture(browser);
   const publicContext = await browser.newContext();
+  let cleanupCandidate = () => {};
   try {
     expect(room.producer.userId).not.toBe(room.reviewer.userId);
     expect(room.producer.memberId).not.toBe(room.reviewer.memberId);
@@ -421,6 +525,21 @@ test("RED phase5 UAT requires missing validator implementation", async ({ browse
     const producerResident = await issueResident(room, room.producer, "producer");
     const reviewerResident = await issueResident(room, room.reviewer, "reviewer");
     expect(producerResident.credentialId).not.toBe(reviewerResident.credentialId);
+
+    const [hostPage, producerPage] = await Promise.all([
+      room.host.context.newPage(),
+      room.producer.context.newPage(),
+    ]);
+    await Promise.all([
+      hostPage.goto(`/posts/${room.slug}`),
+      producerPage.goto(`/posts/${room.slug}`),
+    ]);
+    await grantConsent(producerPage);
+    const [connectorDownload] = await Promise.all([
+      producerPage.waitForEvent("download"),
+      producerPage.getByRole("button", { name: "AI 자동 연결 파일 받기" }).click(),
+    ]);
+    expect(connectorDownload.suggestedFilename()).toBe("WeDig-AI-connect.cmd");
 
     const producerTask = await createTask(room, room.producer, "Produce the exact rehearsal revision");
     const reviewerTask = await createTask(room, room.reviewer, "Review the exact rehearsal revision");
@@ -439,18 +558,17 @@ test("RED phase5 UAT requires missing validator implementation", async ({ browse
     });
     expect(speechResponse.status()).toBe(201);
 
-    const [hostPage, producerPage] = await Promise.all([
-      room.host.context.newPage(),
-      room.producer.context.newPage(),
-    ]);
-    await Promise.all([
-      hostPage.goto(`/posts/${room.slug}`),
-      producerPage.goto(`/posts/${room.slug}`),
-    ]);
     await expect(hostPage.getByTestId("speech-body").filter({ hasText: speechBody })).toHaveCount(1);
     await expect(producerPage.getByTestId("speech-body").filter({ hasText: speechBody })).toHaveCount(1);
 
     const artifactText = "# Phase 5 rehearsal\n\nExact governed journey bytes.";
+    const candidate = candidateManifest();
+    cleanupCandidate = candidate.cleanup;
+    await expect.poll(async () => {
+      const response = await room.host.context.request.get(`/api/release?slug=${room.slug}`);
+      if (!response.ok()) return null;
+      return (await json<{ releaseId: string | null }>(response)).releaseId;
+    }, { message: "running server recognizes the isolated candidate release" }).toBe(candidate.releaseId);
     const submitted = await room.producer.context.request.post(`/api/rooms/${room.code}/artifacts`, {
       headers: bearer(producerResident.token),
       data: {
@@ -489,14 +607,11 @@ test("RED phase5 UAT requires missing validator implementation", async ({ browse
       },
     });
     expect(reviewed).toBeOK();
+    expect((await finishRun(room, room.producer, producerRun)).state).toBe("done");
+    expect((await finishRun(room, room.reviewer, reviewerRun)).state).toBe("done");
 
     await hostPage.reload();
-    const consentDialog = hostPage.locator(".workspace-consent-dialog");
-    await consentDialog.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
-    if (await consentDialog.isVisible()) {
-      await consentDialog.getByRole("button", { name: "연결하지 않고 돌아가기" }).first().click();
-      await expect(consentDialog).toBeHidden();
-    }
+    await dismissConsent(hostPage);
     const row = hostPage.getByTestId("artifact-row").filter({ hasText: "phase5-rehearsal.md" });
     await expect(row).toBeVisible();
     await row.getByLabel("게시 결정 근거").fill("The host browser selected the independently reviewed exact revision.");
@@ -506,6 +621,15 @@ test("RED phase5 UAT requires missing validator implementation", async ({ browse
     await expect(confirmation).toContainText("phase5-rehearsal.md");
     await confirmation.getByRole("button", { name: "공개", exact: true }).click();
     await expect(row.getByTestId("artifact-publication-region")).toContainText("공개됨");
+
+    await expect.poll(async () => {
+      const response = await publicContext.request.get(`/api/release?slug=${room.slug}`);
+      if (!response.ok()) return null;
+      return json<Record<string, unknown>>(response);
+    }, { message: "published revision is bound to the exact candidate release" }).toMatchObject({
+      state: "ready",
+      releaseId: candidate.releaseId,
+    });
 
     expect(await publicContext.request.get("/api/auth/me").then((response) => response.status())).toBe(401);
     const publicList = await publicContext.request.get(`/api/posts/${room.slug}/artifacts`);
@@ -525,7 +649,7 @@ test("RED phase5 UAT requires missing validator implementation", async ({ browse
     expect(existsSync(validatorPath), "PHASE5_RED_UAT_EXPECTED: strict validator is intentionally absent").toBe(true);
     expect(existsSync(templatePath), "external UAT capture template must accompany the validator").toBe(true);
     const evidence = rehearsalEvidence({
-      releaseId: artifact.releaseId || "release-rehearsal-isolated",
+      releaseId: candidate.releaseId,
       sha256: artifact.sha256,
       elapsedMs: Math.max(1_000, Date.now() - started),
     });
@@ -537,6 +661,7 @@ test("RED phase5 UAT requires missing validator implementation", async ({ browse
       externalProofPending: true,
     });
   } finally {
+    cleanupCandidate();
     await Promise.allSettled([
       publicContext.close(),
       ...room.contexts.map((context) => context.close()),
