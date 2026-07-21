@@ -105,9 +105,9 @@ function inspectMcpRequest(value, local) {
   projectOutbound(value, local, new Set());
   if (value?.method !== "tools/call" || value?.params?.name !== "submit_room_artifact") return;
   const args = value.params.arguments;
-  if (!args || typeof args !== "object" || typeof args.contentBase64 !== "string" ||
+  if (!args || typeof args !== "object" || args.encoding !== "base64" || typeof args.content !== "string" ||
     !/^(?:text\/|application\/json$)/i.test(String(args.mediaType || ""))) return;
-  const decoded = Buffer.from(args.contentBase64, "base64").toString("utf8");
+  const decoded = Buffer.from(args.content.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
   assertOutboundString(decoded, local);
 }
 

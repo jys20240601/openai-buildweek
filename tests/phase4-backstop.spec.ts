@@ -354,11 +354,16 @@ function event(rows: EventRow[], type: string, targetId: string) {
   return row!;
 }
 
-test("WORK-03 WORK-04 resident MCP submission binds the run and queues one independent reviewer", async () => {
+test("WORK-03 WORK-04 resident MCP revision skips an older offline credential and queues one verified online reviewer", async () => {
   const room = await fixture("mcp-review-routing");
   try {
     const producerResident = await issueResident(room, room.producer, "mcp-producer");
-    const reviewerResident = await issueResident(room, room.reviewer, "mcp-reviewer");
+    const offlineResident = await room.reviewer.api.post(`/api/rooms/${room.code}/agent-token`, {
+      headers: bearer(room.reviewer.token), data: { commandId: `offline-reviewer-${randomUUID()}` },
+    });
+    expect(offlineResident.status()).toBe(201);
+    const onlineReviewer = await joinMember(room, "online-reviewer", "Online Reviewer");
+    const reviewerResident = await issueResident(room, onlineReviewer, "mcp-reviewer");
     const producerTask = await createTask(room, room.producer, "MCP run-bound artifact");
     const producerRun = await claimRun(room, room.producer, producerResident, producerTask.id, "mcp-producer");
     const input = {
@@ -377,6 +382,13 @@ test("WORK-03 WORK-04 resident MCP submission binds the run and queues one indep
     const artifact = first.structuredContent?.artifact as ArtifactView;
     expect(artifact).toMatchObject({ taskId: producerTask.id, producingRunId: producerRun.run.id });
 
+    const revisionInput = { ...input, previousArtifactId: artifact.id, fileName: "mcp-run-bound-r2.md", content: "# MCP revision two", idempotencyKey: `mcp-revision-${randomUUID()}` };
+    const revised = await mcp(room.producer.api, producerResident.token, "submit_room_artifact", revisionInput);
+    expect(revised).toBeOK();
+    expect((await mcpResult(revised)).structuredContent).toMatchObject({ artifact: {
+      lineageId: artifact.id, previousArtifactId: artifact.id, revisionNumber: 2, producingRunId: producerRun.run.id,
+    } });
+
     const replay = await mcp(room.producer.api, producerResident.token, "submit_room_artifact", input);
     expect(replay).toBeOK();
     expect((await mcpResult(replay)).structuredContent).toMatchObject({ replayed: true, artifact: { id: artifact.id } });
@@ -386,12 +398,12 @@ test("WORK-03 WORK-04 resident MCP submission binds the run and queues one indep
       expect(database.prepare(`SELECT w.target_member_id targetMemberId,w.wakeup_kind wakeupKind,w.task_id taskId
         FROM agent_wakeups w JOIN room_events e ON e.id=w.source_event_id
         WHERE e.event_type='artifact.submitted' AND e.target_id=?`).all(artifact.id)).toEqual([{
-        targetMemberId: room.reviewer.memberId,
+        targetMemberId: onlineReviewer.memberId,
         wakeupKind: "artifact.review_requested",
         taskId: producerTask.id,
       }]);
     } finally { database.close(); }
-    const reviewerWork = await room.reviewer.api.get(`/api/rooms/${room.code}/runs`, { headers: bearer(reviewerResident.token) });
+    const reviewerWork = await onlineReviewer.api.get(`/api/rooms/${room.code}/runs`, { headers: bearer(reviewerResident.token) });
     expect(reviewerWork).toBeOK();
     expect((await json<{ wakeups: Array<{ wakeupKind: string; taskId: string }> }>(reviewerWork)).wakeups).toEqual(expect.arrayContaining([
       expect.objectContaining({ wakeupKind: "artifact.review_requested", taskId: producerTask.id }),

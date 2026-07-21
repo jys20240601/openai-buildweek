@@ -55,6 +55,7 @@ type ConnectorModule = {
   validateWorkspace(value: string): string;
   redactOutbound(value: unknown, local?: { workspace?: string; codexHome?: string; userName?: string }): unknown;
   sanitizeMcpRequest(value: unknown): unknown;
+  startMcpPrivacyProxy(remoteUrl: string, local?: { workspace?: string; codexHome?: string; userName?: string }): Promise<{ url: string; close(): Promise<void> }>;
   pruneRollouts(input: {
     codexHome: string;
     protectedThreadIds: ReadonlySet<string> | null;
@@ -716,6 +717,30 @@ test("the local MCP proxy strips Codex workspace metadata before privacy inspect
   expect(sanitized.params._meta).toEqual({ progressToken: "safe-progress" });
   expect(JSON.stringify(sanitized)).not.toContain(workspace);
   expect(redactOutbound(sanitized, { workspace, userName: "J" })).toEqual(sanitized);
+});
+
+test("the local MCP proxy decodes actual base64 artifact content before forwarding", async () => {
+  const { startMcpPrivacyProxy } = await loadConnector(), upstream = await captureProxy();
+  const workspace = "C:\\Users\\J\\private-workspace";
+  const proxy = await startMcpPrivacyProxy(`${upstream.origin}/api/mcp`, { workspace, userName: "J" });
+  try {
+    for (const mediaType of ["text/markdown", "application/json"]) {
+      const content = Buffer.from(mediaType === "application/json" ? JSON.stringify({ path: `${workspace}\\secret.txt` }) : `${workspace}\\secret.txt`, "utf8").toString("base64");
+      const response = await fetch(proxy.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+          name: "submit_room_artifact", arguments: { mediaType, encoding: "base64", content },
+        } }),
+      });
+      expect(response.status).toBe(400);
+      expect(await response.text()).toContain("Local privacy gate refused");
+    }
+    expect(upstream.requests).toHaveLength(0);
+  } finally {
+    await proxy.close();
+    await upstream.close();
+  }
 });
 
 test("consent gates execution, confines the workspace, and keeps local facts out of captured bodies", async () => {

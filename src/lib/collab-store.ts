@@ -204,8 +204,10 @@ function routeWakeups(auth:RoomAuth,input:RouteWakeupsInput){
 
 function eligibleResidentReviewerIds(roomId:string,producerMemberId:string,at:string){
   return (db().prepare(`SELECT DISTINCT m.id FROM members m JOIN credentials c ON c.room_id=m.room_id AND c.member_id=m.id
+    JOIN connector_sessions s ON s.room_id=m.room_id AND s.member_id=m.id AND s.credential_id=c.id
     WHERE m.room_id=? AND m.id<>? AND m.membership_status='approved' AND m.removed_at IS NULL
       AND c.credential_class='room-agent' AND c.purpose='resident-agent' AND c.revoked_at IS NULL AND c.consumed_at IS NULL AND c.expires_at>?
+      AND s.ended_at IS NULL AND s.runtime_verified=1 AND s.codex_available=1 AND s.node_supported=1 AND s.login_present=1
     ORDER BY m.created_at,m.id LIMIT 1`).all(roomId,producerMemberId,at) as Row[]).map((row)=>asString(row.id));
 }
 const receiptKey=(auth:Pick<MessageAuth,"roomId"|"memberId"|"credentialId"|"credentialClass">,capability:string,commandId:string)=>({scopeType:"room" as const,scopeId:auth.roomId,actorScope:`member:${auth.memberId}:credential:${auth.credentialId||auth.credentialClass}`,capability,commandId});
