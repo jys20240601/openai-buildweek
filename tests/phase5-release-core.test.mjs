@@ -278,6 +278,7 @@ test("package graph and candidate-only Windows CI contain every release blocker"
   assert.equal(workflow.match(/node-version: 22\.23\.1/g)?.length, 2);
   assert.equal(workflow.match(/Verify exact Node runtime/g)?.length, 2);
   assert.match(workflow, /WEDIG_EXACT_NODE_VERSION: v22\.23\.1/);
+  assert.match(workflow, /^\s{2}CI: "1"$/m, "PHASE5_RED_CI_MODE_NOT_EXPLICIT");
   assert.doesNotMatch(
     workflow,
     /\$LASTEXITCODE\s+-ne\s+0\s+-or\s+\$proof\.status/,
