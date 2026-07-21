@@ -33,7 +33,10 @@ function write(name: string, value: unknown) {
 }
 
 function run(args: string[]): Result {
-  const resolved = args[0] === "dossier" && !args.includes("--issued") ? [...args, "--issued", fixture.issuedPath] : args;
+  let resolved = args[0] === "dossier" && !args.includes("--issued") ? [...args, "--issued", fixture.issuedPath] : args;
+  if (["issued", "dossier"].includes(args[0]) && !args.includes("--release-manifest")) {
+    resolved = [...resolved, "--release-manifest", fixture.releasePath, "--release-digest", fixture.releaseDigestPath];
+  }
   return spawnSync(process.execPath, [validator, ...resolved], {
     cwd: root,
     encoding: "utf8",
@@ -69,23 +72,7 @@ function expectRejected(result: Result, code: string) {
 test.afterAll(() => rmSync(outputRoot, { recursive: true, force: true }));
 
 test("issued contract mode binds an exact frozen release and draft digest", () => {
-  const issued = structuredClone(json(scenariosFile));
-  issued.schemaVersion = "wedig.phase6.scenarios-issued.v1";
-  issued.status = "issued";
-  issued.draftSha256 = hash(scenariosFile);
-  issued.binding = {
-    state: "issued",
-    issuedAt: "2026-07-22T01:00:00.000Z",
-    releaseId: "release-phase5-001",
-    sourceCommit: "1".repeat(40),
-    evidenceCommit: "2".repeat(40),
-    manifestSha256: "c".repeat(64),
-    frozenAt: "2026-07-22T00:00:00.000Z",
-    versions: {
-      app: "1.0.0", connector: "1.0.0", node: "22.16.0", codex: "0.144.6",
-      modelPolicy: "codex-room-policy-v1", schema: "14", rubric: "buildweek-evidence-v1",
-    },
-  };
+  const issued = structuredClone(fixture.issued);
   const result = run(["issued", "--input", write("issued", issued)]);
   expect(result.status, result.stderr).toBe(0);
 });

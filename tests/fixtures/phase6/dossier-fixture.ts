@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -35,15 +36,38 @@ export function createPhase6Fixture({
   const evidenceRoot = path.join(outputRoot, "evidence");
   mkdirSync(evidenceRoot, { recursive: true });
 
+  const evidenceCommit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+  const sourceCommit = execFileSync("git", ["rev-parse", "HEAD^"], { cwd: root, encoding: "utf8" }).trim();
+  const versions = {
+    app: "1.0.0",
+    connector: "1.0.0",
+    node: "22.16.0",
+    codex: "0.144.6",
+    modelPolicy: "codex-room-policy-v1",
+    schema: "14",
+    rubric: "buildweek-evidence-v1",
+  };
+
   const releaseBytes = Buffer.from(`${JSON.stringify({
-    schemaVersion: "wedig.release-manifest.v1",
+    schemaVersion: 1,
     releaseId: "release-phase5-001",
-    sourceCommit: "1".repeat(40),
-    evidenceCommit: "2".repeat(40),
+    frozen: true,
+    createdAt: "2026-07-21T23:00:00.000Z",
+    frozenAt: "2026-07-22T00:00:00.000Z",
+    sourceCommit,
+    buildId: "phase5-build-fixture",
+    versions,
+    compatibility: {
+      node: ">=22.16.0 <25.0.0",
+      codex: ">=0.144.0 <1.0.0",
+      connector: ">=1.0.0 <2.0.0",
+    },
   }, null, 2)}\n`);
-  const releasePath = path.join(evidenceRoot, "release.json");
+  const releasePath = path.join(outputRoot, "wedig-release.json");
   writeFileSync(releasePath, releaseBytes);
   const releaseSha256 = digest(releaseBytes);
+  const releaseDigestPath = path.join(outputRoot, "wedig-release.sha256");
+  writeFileSync(releaseDigestPath, `${releaseSha256}\n`);
 
   const draftBytes = readFileSync(scenariosPath);
   const rubricBytes = readFileSync(rubricPath);
@@ -52,25 +76,21 @@ export function createPhase6Fixture({
     state: "issued",
     issuedAt: "2026-07-22T01:00:00.000Z",
     releaseId: "release-phase5-001",
-    sourceCommit: "1".repeat(40),
-    evidenceCommit: "2".repeat(40),
+    sourceCommit,
+    evidenceCommit,
     manifestSha256: releaseSha256,
     frozenAt: "2026-07-22T00:00:00.000Z",
-    versions: {
-      app: "1.0.0",
-      connector: "1.0.0",
-      node: "22.16.0",
-      codex: "0.144.6",
-      modelPolicy: "codex-room-policy-v1",
-      schema: "14",
-      rubric: "buildweek-evidence-v1",
-    },
+    versions,
   };
   const issued = structuredClone(draft);
   issued.schemaVersion = "wedig.phase6.scenarios-issued.v1";
   issued.status = "issued";
   issued.draftSha256 = digest(draftBytes);
   issued.binding = binding;
+  issued.attemptRegistry = (draft.scenarios as Json[]).map((scenario) => ({
+    scenarioId: scenario.id,
+    expectedAttemptIds: [scenario.id === "TYP-SW-WEDIG" ? "attempt-001" : `attempt-${scenario.id}-001`],
+  }));
   const issuedPath = path.join(outputRoot, "fixture-issued.json");
   const issuedBytes = Buffer.from(`${JSON.stringify(issued, null, 2)}\n`);
   writeFileSync(issuedPath, issuedBytes);
@@ -145,23 +165,6 @@ export function createPhase6Fixture({
     })}\n`);
     attempts.ledgerSha256 = digest(ledgerBytes);
 
-    const baselineMetric = Buffer.from(`${JSON.stringify({
-      matchedPairId: "PAIR-SOFTWARE-01",
-      armId: "BASE-SW-MANUAL",
-      metric: "manualElapsedMedianMs",
-      unit: "milliseconds",
-      value: 1200,
-      attemptDenominator: 1,
-    })}\n`);
-    const wedigMetric = Buffer.from(`${JSON.stringify({
-      matchedPairId: "PAIR-SOFTWARE-01",
-      scenarioId: "TYP-SW-WEDIG",
-      metric: "wedigElapsedMedianMs",
-      unit: "milliseconds",
-      value: 600,
-      attemptDenominator: 1,
-    })}\n`);
-
     value.evidenceIndex = [
       fileEvidence("scenario:TYP-SW-WEDIG", "scenario", 1, scenariosPath),
       fileEvidence("rubric:buildweek-evidence-v1", "rubric", 1, rubricPath),
@@ -178,8 +181,6 @@ export function createPhase6Fixture({
       })}\n`),
       bytesEvidence("publication:publication-001", "publication", 1, "publication.json", publicationBytes),
       bytesEvidence("ledger:TYP-SW-WEDIG", "attempt-ledger", 1, "attempt-ledger.json", ledgerBytes),
-      bytesEvidence("metric:baseline-sw", "baseline-metric", 1, "baseline-metric.json", baselineMetric),
-      bytesEvidence("metric:wedig-sw", "wedig-metric", 1, "wedig-metric.json", wedigMetric),
     ];
     return value;
   }
@@ -232,5 +233,17 @@ export function createPhase6Fixture({
     evidence.byteSize = bytes.byteLength;
   }
 
-  return { dossier, syncAttemptLedger, syncTerminalEvidence, issued, issuedPath, issuedSha256, releaseSha256 };
+  return {
+    dossier,
+    syncAttemptLedger,
+    syncTerminalEvidence,
+    issued,
+    issuedPath,
+    issuedSha256,
+    releasePath,
+    releaseDigestPath,
+    releaseSha256,
+    sourceCommit,
+    evidenceCommit,
+  };
 }
