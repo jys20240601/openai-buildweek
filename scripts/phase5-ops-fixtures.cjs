@@ -1,4 +1,4 @@
-const { randomBytes } = require("node:crypto");
+const { createHmac, randomBytes } = require("node:crypto");
 const { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
@@ -36,6 +36,7 @@ function pathsFor(suite) {
     distPath: path.join(testRoot, `${runId}-next`),
     outputPath: path.join(testRoot, `${runId}-playwright`),
     reportPath: path.join(testRoot, `${runId}-report.json`),
+    configPath: path.join(testRoot, `${runId}-playwright.config.ts`),
   };
   Object.values(paths).filter((value) => typeof value === "string" && path.isAbsolute(value)).forEach(assertInsideTestRoot);
   return paths;
@@ -48,8 +49,89 @@ function containsAnnotation(value, type) {
   return Object.values(value).some((entry) => containsAnnotation(entry, type));
 }
 
-function validateReport(suite, reportPath) {
+function portable(target) {
+  return target.replaceAll("\\", "/");
+}
+
+function samePath(left, right) {
+  if (typeof left !== "string" || typeof right !== "string") return false;
+  const resolvedLeft = path.resolve(left);
+  const resolvedRight = path.resolve(right);
+  return process.platform === "win32" ? resolvedLeft.toLowerCase() === resolvedRight.toLowerCase() : resolvedLeft === resolvedRight;
+}
+
+function publicProvenance(provenance) {
+  const { configPath, rootDir, outputPath, secret, ...publicFacts } = provenance;
+  void configPath;
+  void rootDir;
+  void outputPath;
+  void secret;
+  return publicFacts;
+}
+
+function signedMetadata(provenance) {
+  const publicFacts = publicProvenance(provenance);
+  return {
+    ...publicFacts,
+    proof: createHmac("sha256", provenance.secret).update(JSON.stringify(publicFacts)).digest("hex"),
+  };
+}
+
+function exactMetadata(value, expected, requireWorkers) {
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      (requireWorkers && value.actualWorkers !== 1) || (!requireWorkers && value.actualWorkers !== undefined && value.actualWorkers !== 1)) return false;
+  const { actualWorkers, ...facts } = value;
+  void actualWorkers;
+  return JSON.stringify(facts) === JSON.stringify(expected);
+}
+
+function validateProvenance(suite, provenance) {
+  const definition = SUITES[suite];
+  if (!provenance || typeof provenance !== "object" || provenance.schemaVersion !== 1 || provenance.suite !== suite ||
+      provenance.spec !== definition.spec || provenance.nodeVersion !== process.version ||
+      typeof provenance.runId !== "string" || !provenance.runId.startsWith(`phase5-${suite}-`) ||
+      typeof provenance.secret !== "string" || provenance.secret.length < 32 ||
+      typeof provenance.playwrightVersion !== "string" || !/^\d+\.\d+\.\d+$/.test(provenance.playwrightVersion) ||
+      provenance.browser?.name !== "chromium" || typeof provenance.browser?.version !== "string" || !/^\d+(?:\.\d+){2,3}$/.test(provenance.browser.version) ||
+      provenance.server?.service !== "wedig" || !Number.isInteger(provenance.server?.schemaVersion) || provenance.server.schemaVersion < 1 ||
+      typeof provenance.server?.buildId !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(provenance.server.buildId) ||
+      !samePath(provenance.rootDir, path.join(root, "tests"))) fail("invalid-report-provenance");
+  for (const target of [provenance.configPath, provenance.outputPath]) {
+    if (typeof target !== "string" || !path.isAbsolute(target)) fail("invalid-report-provenance");
+    assertInsideTestRoot(target);
+  }
+  let origin;
+  try { origin = new URL(provenance.origin); } catch { fail("invalid-report-provenance"); }
+  if (origin.protocol !== "http:" || origin.hostname !== "127.0.0.1" || !origin.port || origin.pathname !== "/") fail("invalid-report-provenance");
+}
+
+function collectReportTests(suites, expectedFile, output = []) {
+  if (!Array.isArray(suites)) fail("invalid-report-suites");
+  for (const suite of suites) {
+    if (!suite || typeof suite !== "object" || Array.isArray(suite)) fail("invalid-report-suite");
+    if (suite.file !== undefined && suite.file !== expectedFile) fail("report-spec-mismatch");
+    if (suite.specs !== undefined) {
+      if (!Array.isArray(suite.specs)) fail("invalid-report-specs");
+      for (const spec of suite.specs) {
+        if (!spec || typeof spec !== "object" || spec.file !== expectedFile) fail("report-spec-mismatch");
+        if (spec.ok !== true || !Array.isArray(spec.tests) || spec.tests.length !== 1) fail("report-test-failed");
+        const test = spec.tests[0];
+        if (!test || test.projectId !== "chromium" || test.projectName !== "chromium" || test.expectedStatus !== "passed" ||
+            test.status !== "expected" || !Array.isArray(test.results) || test.results.length !== 1) fail("report-test-provenance-mismatch");
+        const result = test.results[0];
+        if (!result || result.status !== "passed" || result.retry !== 0 || result.error ||
+            (Array.isArray(result.errors) && result.errors.length > 0)) fail("report-test-failed");
+        output.push(test);
+      }
+    }
+    if (suite.suites !== undefined) collectReportTests(suite.suites, expectedFile, output);
+  }
+  return output;
+}
+
+function validateReport(suite, reportPath, provenance) {
   if (!SUITES[suite]) fail("unknown-phase5-suite");
+  validateProvenance(suite, provenance);
   if (!existsSync(reportPath)) fail("missing-json-report");
   let report;
   try {
@@ -57,17 +139,39 @@ function validateReport(suite, reportPath) {
   } catch {
     fail("invalid-json-report");
   }
+  if (!report || typeof report !== "object" || Array.isArray(report) ||
+      JSON.stringify(Object.keys(report).sort()) !== JSON.stringify(["config", "errors", "stats", "suites"])) fail("invalid-json-report");
   const names = ["expected", "skipped", "unexpected", "flaky"];
-  const counts = Object.fromEntries(names.map((name) => [name, report?.stats?.[name]]));
-  if (names.some((name) => !Number.isInteger(counts[name]) || counts[name] < 0)) fail("invalid-test-counts");
-  const total = names.reduce((sum, name) => sum + counts[name], 0);
-  const executed = counts.expected + counts.unexpected + counts.flaky;
-  if (total === 0) fail("zero-tests");
-  if (executed === 0) fail("all-tests-skipped");
+  const counts = Object.fromEntries(names.map((name) => [name, report.stats?.[name]]));
+  if (!Number.isInteger(counts.expected) || counts.expected < 1 || counts.skipped !== 0 || counts.unexpected !== 0 || counts.flaky !== 0) {
+    fail("non-passing-test-counts");
+  }
+  if (!Array.isArray(report.errors) || report.errors.length !== 0) fail("report-errors");
+
+  const config = report.config;
+  const expectedMetadata = signedMetadata(provenance);
+  if (!config || typeof config !== "object" || !samePath(config.configFile, provenance.configPath) ||
+      !samePath(config.rootDir, provenance.rootDir) || config.version !== provenance.playwrightVersion || config.webServer !== null ||
+      !exactMetadata(config.metadata, expectedMetadata, true) ||
+      !Array.isArray(config.argv) || !config.argv.includes(provenance.spec) || !config.argv.includes("--project=chromium") ||
+      !config.argv.includes("--workers=1") || !config.argv.includes("--reporter=line,json") ||
+      config.argv.filter((entry) => typeof entry === "string" && /(?:^|[\\/])[^\\/]+\.spec\.ts$/.test(entry)).some((entry) => portable(entry) !== provenance.spec)) {
+    fail("report-provenance-mismatch");
+  }
+  if (!Array.isArray(config.projects) || config.projects.length !== 1) fail("report-project-mismatch");
+  const project = config.projects[0];
+  if (project?.id !== "chromium" || project?.name !== "chromium") fail("report-project-mismatch");
+  if (!samePath(project.testDir, provenance.rootDir) || !samePath(project.outputDir, provenance.outputPath)) fail("report-project-path-mismatch");
+  if (!exactMetadata(project.metadata, expectedMetadata, false)) fail("report-project-provenance-mismatch");
+
+  const expectedFile = portable(path.relative(provenance.rootDir, path.join(root, SUITES[suite].spec)));
+  const tests = collectReportTests(report.suites, expectedFile);
+  if (tests.length === 0) fail("missing-report-spec");
+  if (tests.length !== counts.expected) fail("report-test-count-mismatch");
   if (process.env.WEDIG_REQUIRE_SCHEDULER_PROOF === "1" && containsAnnotation(report, "scheduler-roundtrip-skipped")) {
     fail("scheduler-proof-skipped");
   }
-  return { suite, total, executed, skipped: counts.skipped, failed: counts.unexpected };
+  return { suite, ...counts };
 }
 
 function freePort() {
@@ -89,11 +193,58 @@ async function waitForServer(origin, child) {
     if (child.exitCode !== null) fail("fixture-server-exited");
     try {
       const response = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(2_000) });
-      if (response.ok) return;
+      const value = response.ok ? await response.json() : null;
+      if (value?.service === "wedig" && Number.isInteger(value.schemaVersion) && value.schemaVersion > 0 &&
+          typeof value.buildId === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(value.buildId)) return value;
     } catch {}
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   fail("fixture-server-timeout");
+}
+
+async function proveChromium() {
+  let browser;
+  try {
+    const { chromium } = require("playwright");
+    browser = await chromium.launch({ headless: true });
+    const version = browser.version();
+    if (!/^\d+(?:\.\d+){2,3}$/.test(version)) fail("chromium-provenance-invalid");
+    return { name: "chromium", version };
+  } catch {
+    fail("chromium-provenance-unavailable");
+  } finally {
+    if (browser) await browser.close();
+  }
+}
+
+function writePlaywrightConfig(paths, definition, metadata, origin) {
+  const grep = definition.grep ? `new RegExp(${JSON.stringify(definition.grep)})` : "undefined";
+  const source = `import { defineConfig, devices } from "@playwright/test";
+
+const phase5 = ${JSON.stringify(metadata)};
+
+export default defineConfig({
+  testDir: ${JSON.stringify(path.join(root, "tests"))},
+  fullyParallel: true,
+  workers: 1,
+  forbidOnly: true,
+  retries: 0,
+  grep: ${grep},
+  metadata: { ...phase5 },
+  use: {
+    baseURL: ${JSON.stringify(origin)},
+    trace: "on-first-retry",
+    screenshot: "only-on-failure",
+    permissions: ["clipboard-read", "clipboard-write"],
+  },
+  projects: [{
+    name: "chromium",
+    metadata: { ...phase5 },
+    use: { ...devices["Desktop Chrome"], browserName: "chromium" },
+  }],
+});
+`;
+  writeFileSync(paths.configPath, source, "utf8");
 }
 
 function stopTree(child) {
@@ -134,6 +285,7 @@ function restoreMetadata(snapshots) {
 async function runSuite(suite, extraArgs = []) {
   const definition = SUITES[suite];
   if (!definition) fail("unknown-phase5-suite");
+  if (extraArgs.length) fail("unexpected-suite-arguments");
   const specPath = path.join(root, definition.spec);
   if (!existsSync(specPath)) fail("missing-phase5-spec");
   mkdirSync(testRoot, { recursive: true });
@@ -165,19 +317,40 @@ async function runSuite(suite, extraArgs = []) {
       stdio: ["ignore", "inherit", "inherit"],
       detached: process.platform !== "win32",
     });
-    await waitForServer(origin, server);
+    const serverHealth = await waitForServer(origin, server);
+    const buildId = readFileSync(path.join(paths.distPath, "BUILD_ID"), "utf8").trim();
+    if (serverHealth.buildId !== buildId) fail("fixture-server-build-mismatch");
+    const provenance = {
+      schemaVersion: 1,
+      runId: paths.runId,
+      suite,
+      spec: definition.spec,
+      origin,
+      nodeVersion: process.version,
+      playwrightVersion: require("@playwright/test/package.json").version,
+      browser: await proveChromium(),
+      server: serverHealth,
+      configPath: paths.configPath,
+      rootDir: path.join(root, "tests"),
+      outputPath: paths.outputPath,
+      secret: randomBytes(32).toString("hex"),
+    };
+    writePlaywrightConfig(paths, definition, signedMetadata(provenance), origin);
     const cli = path.join(root, "node_modules", "@playwright", "test", "cli.js");
-    const args = [cli, "test", definition.spec, "--workers=1", `--output=${path.relative(root, paths.outputPath).split(path.sep).join("/")}`];
-    if (definition.grep) args.push("--grep", definition.grep);
-    args.push(...extraArgs, "--reporter=line,json");
+    const args = [cli, "test", definition.spec, "--config", paths.configPath, "--project=chromium", "--workers=1",
+      `--output=${path.relative(root, paths.outputPath).split(path.sep).join("/")}`, "--reporter=line,json"];
     const result = spawnSync(process.execPath, args, { cwd: root, env, stdio: "inherit", timeout: 600_000 });
-    const summary = validateReport(suite, paths.reportPath);
-    if (result.status !== 0 || summary.failed !== 0) fail("phase5-suite-failed");
+    const finalHealth = await waitForServer(origin, server);
+    if (JSON.stringify(finalHealth) !== JSON.stringify(serverHealth)) fail("fixture-server-provenance-drift");
+    const summary = validateReport(suite, paths.reportPath, provenance);
+    if (result.status !== 0) fail("phase5-suite-failed");
     process.stdout.write(`${JSON.stringify(summary)}\n`);
   } finally {
     await stopChild(server);
     restoreMetadata(metadata);
-    for (const target of [paths.databasePath, `${paths.databasePath}-wal`, `${paths.databasePath}-shm`, paths.artifactPath, paths.distPath]) {
+    const cleanupTargets = [paths.databasePath, `${paths.databasePath}-wal`, `${paths.databasePath}-shm`, paths.artifactPath, paths.distPath];
+    if (process.env.WEDIG_KEEP_PHASE5_REPORT !== "1") cleanupTargets.push(paths.outputPath, paths.reportPath, paths.configPath);
+    for (const target of cleanupTargets) {
       assertInsideTestRoot(target);
       rmSync(target, { recursive: true, force: true });
     }
@@ -187,8 +360,7 @@ async function runSuite(suite, extraArgs = []) {
 async function main() {
   const [command, suite, ...args] = process.argv.slice(2);
   if (command === "validate-report") {
-    process.stdout.write(`${JSON.stringify(validateReport(suite, path.resolve(args[0] || "")))}\n`);
-    return;
+    fail("standalone-report-rejected");
   }
   if (command === "prepare") {
     process.stdout.write(`${JSON.stringify(pathsFor(suite), null, 2)}\n`);

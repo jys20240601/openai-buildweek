@@ -28,15 +28,16 @@ function dispatcherProvenance() {
     configPath: path.join(fixtureRoot, "phase5-playwright.config.ts"),
     rootDir: path.join(root, "tests"),
     outputPath: path.join(fixtureRoot, "playwright-output"),
-    secret: "dispatcher-private-proof-secret",
+    secret: "dispatcher-private-proof-secret-x",
   };
 }
 
 function reportMetadata(provenance) {
-  const { configPath, rootDir, outputPath, secret, ...publicFacts } = provenance;
+  const { configPath, rootDir, outputPath, secret, ...sourceFacts } = provenance;
   void configPath;
   void rootDir;
   void outputPath;
+  const publicFacts = JSON.parse(JSON.stringify(sourceFacts));
   return {
     ...publicFacts,
     proof: createHmac("sha256", secret).update(JSON.stringify(publicFacts)).digest("hex"),
@@ -196,7 +197,7 @@ test("dispatcher rejects forged or partial Playwright provenance", () => {
   assert.throws(() => validate(wrongProject), /report-project-mismatch/);
 
   const forged = completeReport(provenance);
-  forged.config.metadata.phase5.server.buildId = "forged-build";
+  forged.config.metadata.server.buildId = "forged-build";
   assert.throws(() => validate(forged), /report-provenance-mismatch/);
 });
 
@@ -278,6 +279,11 @@ test("package graph and candidate-only Windows CI contain every release blocker"
   const workflow = readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
   for (const value of ["windows-latest", "22.23.1", "phase5-candidate/", "npm ci", "npm ls --all", "playwright install chromium", "npm run test:release", "wedig-scheduler-roundtrip.ps1", "WEDIG_REQUIRE_SCHEDULER_PROOF", "phase5-node22-evidence"])
     assert.ok(workflow.includes(value), `missing CI contract: ${value}`);
+  assert.equal(workflow.match(/node-version: 22\.23\.1/g)?.length, 2);
+  assert.equal(workflow.match(/Verify exact Node runtime/g)?.length, 2);
+  assert.match(workflow, /WEDIG_EXACT_NODE_VERSION: v22\.23\.1/);
+  for (const metadata of ["workflowPath", "eventName", "branch", "headSha", "runId", "runAttempt", "artifactExpiresAt", "completedAt"])
+    assert.ok(workflow.includes(metadata), `missing API-verifiable run metadata: ${metadata}`);
   const source = readFileSync(controllerPath, "utf8");
   for (const value of ["prepare", "ingest-ci-evidence", "verify-ci-evidence", "verify-candidate", "record-evidence-commit", "freeze", "verify-frozen", "public-smoke", "validate-candidate", "frozenManifestSha256", "SettingsPath"])
     assert.ok(source.includes(value), `missing controller contract: ${value}`);
