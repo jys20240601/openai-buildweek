@@ -86,7 +86,9 @@ test("resident cycle binds artifact submissions to the server-assigned active ru
   expect(source).toContain("active run id for this cycle is ${runId}");
   expect(source).toContain("as producingRunId in every submit_room_artifact call");
   expect(source).toContain("with the exact taskId assigned to this run");
-  expect(source).toContain("explicit human-host decision in the browser");
+  expect(source).toContain("call review_room_artifact exactly once");
+  expect(source).toContain("never review my own artifact");
+  expect(source).toContain("only a human host may publish or reject in the browser");
 });
 const fixtureEvents = (name: string) => readFileSync(fixture(name), "utf8")
   .split("\n")
