@@ -11,7 +11,7 @@ import {
 import net from "node:net";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { expect, test } from "@playwright/test";
 
 const root = process.cwd();
@@ -21,11 +21,16 @@ const readinessPath = path.join(root, "scripts", "classroom-status.ps1");
 const isWindows = process.platform === "win32";
 const powershell = "powershell.exe";
 const fixtureRoot = path.join(root, "test-results", `phase5-readiness-${process.pid}`);
-const processes = new Set<ChildProcess>();
-const ownedPids = new Set<number>();
+const ownedProcesses = new Map<number, ProcessIdentity>();
 test.describe.configure({ mode: "serial" });
 
 type CommandResult = { status: number | null; stdout: string; stderr: string };
+type ProcessIdentity = {
+  pid: number;
+  name: string;
+  commandLine: string;
+  startedAt: string;
+};
 
 function quote(value: string) {
   return `'${value.replaceAll("'", "''")}'`;
@@ -78,9 +83,41 @@ function waitForFile(file: string, timeout = 8_000) {
   throw new Error(`Timed out waiting for ${file}`);
 }
 
-function stop(child: ChildProcess | undefined) {
-  if (!child || child.exitCode !== null) return;
-  try { child.kill(); } catch {}
+function readProcessIdentity(pid: number): ProcessIdentity | null {
+  if (!isWindows) return null;
+  const script = `$process=Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue;if($null -eq $process){exit 3};[ordered]@{pid=[int]$process.ProcessId;name=[string]$process.Name;commandLine=[string]$process.CommandLine;startedAt=$process.CreationDate.ToUniversalTime().ToString("o")}|ConvertTo-Json -Compress`;
+  const result = spawnSync(
+    powershell,
+    ["-NoProfile", "-NonInteractive", "-Command", script],
+    { cwd: root, encoding: "utf8", windowsHide: true },
+  );
+  if (result.status !== 0 || !result.stdout.trim()) return null;
+  return JSON.parse(result.stdout.trim()) as ProcessIdentity;
+}
+
+function rememberOwnedProcess(pid: number, requiredCommandFragments: string[]) {
+  const identity = readProcessIdentity(pid);
+  if (!identity) throw new Error(`Owned fixture process ${pid} disappeared before identity capture`);
+  for (const fragment of requiredCommandFragments) {
+    if (!identity.commandLine.includes(fragment)) throw new Error(`Fixture process identity mismatch for ${pid}`);
+  }
+  ownedProcesses.set(pid, identity);
+  return identity;
+}
+
+function isSameOwnedProcess(expected: ProcessIdentity, actual: ProcessIdentity | null) {
+  return Boolean(actual &&
+    actual.pid === expected.pid &&
+    actual.name === expected.name &&
+    actual.commandLine === expected.commandLine &&
+    actual.startedAt === expected.startedAt);
+}
+
+function stopOwnedProcess(expected: ProcessIdentity) {
+  const actual = readProcessIdentity(expected.pid);
+  if (!actual) return true;
+  if (!isSameOwnedProcess(expected, actual)) return false;
+  try { process.kill(expected.pid); return true; } catch { return false; }
 }
 
 test.beforeAll(() => {
@@ -89,21 +126,17 @@ test.beforeAll(() => {
 });
 
 test.afterAll(() => {
-  for (const child of processes) {
-    stop(child);
-    if (child.pid) ownedPids.add(child.pid);
-  }
-  for (const pid of ownedPids) {
-    try { process.kill(pid); } catch {}
+  const refused: number[] = [];
+  for (const identity of ownedProcesses.values()) {
+    if (!stopOwnedProcess(identity)) refused.push(identity.pid);
   }
   const deadline = Date.now() + 3_000;
   while (Date.now() < deadline) {
-    const alive = [...ownedPids].some((pid) => {
-      try { process.kill(pid, 0); return true; } catch { return false; }
-    });
+    const alive = [...ownedProcesses.values()].some((identity) => isSameOwnedProcess(identity, readProcessIdentity(identity.pid)));
     if (!alive) break;
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   }
+  if (refused.length) throw new Error(`Refused cleanup for reused or changed PID identity: ${refused.join(",")}`);
 });
 
 test("task install status remove is exact idempotent and preserves unrelated fixture state", () => {
@@ -157,18 +190,33 @@ test("task install status remove is exact idempotent and preserves unrelated fix
       restartInterval: "PT1M",
     },
   });
-  expect((fixtureTask.action as { arguments: string }).arguments).toContain("-ExpectedPort 43128");
+  expect(fixtureTask.actions).toHaveLength(1);
+  expect((fixtureTask.actions as Array<{ arguments: string }>)[0].arguments).toContain("-ExpectedPort 43128");
   expect((fixtureTask.triggers as Array<{ type: string }>).map((trigger) => trigger.type)).toEqual([
     "Startup",
     "Logon",
     "Repetition",
   ]);
 
-  (fixtureTask.settings as Record<string, unknown>).restartCount = 9;
-  writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
-  const drifted = runPowerShell(lifecyclePath, ["-Mode", "Status", ...common]);
-  expect(drifted.status).not.toBe(0);
-  expect(drifted.stdout).not.toContain(fixtureRoot);
+  const extraActionState = JSON.parse(readFileSync(statePath, "utf8")) as { tasks: Record<string, Record<string, unknown>> };
+  const actions = extraActionState.tasks[taskName].actions as Array<Record<string, unknown>>;
+  actions.push({ ...actions[0] });
+  writeFileSync(statePath, `${JSON.stringify(extraActionState, null, 2)}\n`);
+  expect(runPowerShell(lifecyclePath, ["-Mode", "Status", ...common]).status).not.toBe(0);
+  parseJson(runPowerShell(lifecyclePath, ["-Mode", "Install", ...common]));
+
+  const extraTriggerState = JSON.parse(readFileSync(statePath, "utf8")) as { tasks: Record<string, Record<string, unknown>> };
+  (extraTriggerState.tasks[taskName].triggers as Array<Record<string, unknown>>).push({ type: "Unknown", class: "InjectedTrigger" });
+  writeFileSync(statePath, `${JSON.stringify(extraTriggerState, null, 2)}\n`);
+  expect(runPowerShell(lifecyclePath, ["-Mode", "Status", ...common]).status).not.toBe(0);
+  parseJson(runPowerShell(lifecyclePath, ["-Mode", "Install", ...common]));
+
+  const settingState = JSON.parse(readFileSync(statePath, "utf8")) as { tasks: Record<string, Record<string, unknown>> };
+  (settingState.tasks[taskName].settings as Record<string, unknown>).restartCount = 9;
+  writeFileSync(statePath, `${JSON.stringify(settingState, null, 2)}\n`);
+  const driftedSetting = runPowerShell(lifecyclePath, ["-Mode", "Status", ...common]);
+  expect(driftedSetting.status).not.toBe(0);
+  expect(driftedSetting.stdout).not.toContain(fixtureRoot);
   parseJson(runPowerShell(lifecyclePath, ["-Mode", "Install", ...common]));
   const removed = parseJson(runPowerShell(lifecyclePath, ["-Mode", "Remove", ...common]));
   expect(removed).toMatchObject({ mode: "remove", taskName, changed: true });
@@ -235,26 +283,29 @@ test("listener refusal and exact server tunnel recovery preserve unrelated child
   const first = runPowerShell(ensurePath, ["-SettingsPath", configPath, "-Json"]);
   expect(first.status, first.stderr || first.stdout).toBe(0);
   const firstServerPid = waitForFile(serverPid), firstTunnelPid = waitForFile(tunnelPid);
-  ownedPids.add(firstServerPid); ownedPids.add(firstTunnelPid);
+  const firstServerIdentity = rememberOwnedProcess(firstServerPid, [serverFile, fixtureRoot, String(port)]);
+  const firstTunnelIdentity = rememberOwnedProcess(firstTunnelPid, [tunnelFile, tunnelConfig, String(metricsPort)]);
 
-  const sentinel = spawn(process.execPath, [serverFile, "--pid", unrelatedPid, "--port", String(unrelatedPort), "--schema", "1", "--build", "other"], { stdio: "ignore" });
-  processes.add(sentinel);
+  spawn(process.execPath, [serverFile, "--pid", unrelatedPid, "--port", String(unrelatedPort), "--schema", "1", "--build", "other"], { stdio: "ignore" });
   const sentinelPid = waitForFile(unrelatedPid);
-  process.kill(firstServerPid);
+  const sentinelIdentity = rememberOwnedProcess(sentinelPid, [serverFile, String(unrelatedPort), "other"]);
+  expect(stopOwnedProcess({ ...sentinelIdentity, startedAt: "1970-01-01T00:00:00.0000000Z" })).toBe(false);
+  expect(() => process.kill(sentinelPid, 0)).not.toThrow();
+  expect(stopOwnedProcess(firstServerIdentity)).toBe(true);
   rmSync(serverPid, { force: true });
   const repairedServer = runPowerShell(ensurePath, ["-SettingsPath", configPath, "-Json"]);
   expect(repairedServer.status, repairedServer.stderr || repairedServer.stdout).toBe(0);
   const secondServerPid = waitForFile(serverPid);
-  ownedPids.add(secondServerPid);
+  rememberOwnedProcess(secondServerPid, [serverFile, fixtureRoot, String(port)]);
   expect(secondServerPid).not.toBe(firstServerPid);
   expect(() => process.kill(sentinelPid, 0)).not.toThrow();
 
-  process.kill(firstTunnelPid);
+  expect(stopOwnedProcess(firstTunnelIdentity)).toBe(true);
   rmSync(tunnelPid, { force: true });
   const repairedTunnel = runPowerShell(ensurePath, ["-SettingsPath", configPath, "-Json"]);
   expect(repairedTunnel.status, repairedTunnel.stderr || repairedTunnel.stdout).toBe(0);
   const secondTunnelPid = waitForFile(tunnelPid);
-  ownedPids.add(secondTunnelPid);
+  rememberOwnedProcess(secondTunnelPid, [tunnelFile, tunnelConfig, String(metricsPort)]);
   expect(secondTunnelPid).not.toBe(firstTunnelPid);
   expect(() => process.kill(sentinelPid, 0)).not.toThrow();
 
@@ -329,10 +380,10 @@ test("readiness always emits five safe rows and atomically retains the last comp
   const serverFile = path.join(fixtureRoot, "fake-server.cjs"), tunnelFile = path.join(fixtureRoot, "fake-tunnel.cjs");
   writeFileSync(serverFile, `const http=require("node:http"),fs=require("node:fs");const a=Object.fromEntries(process.argv.slice(2).map((v,i,x)=>v.startsWith("--")?[v.slice(2),x[i+1]]:null).filter(Boolean));fs.writeFileSync(a.pid,String(process.pid));http.createServer((q,r)=>{r.setHeader("content-type","application/json");r.end(JSON.stringify(q.url==="/api/health"?{service:"wedig",schemaVersion:Number(a.schema),buildId:a.build}:{ok:true}))}).listen(Number(a.port),"127.0.0.1");`);
   writeFileSync(tunnelFile, `const http=require("node:http"),fs=require("node:fs");const a=Object.fromEntries(process.argv.slice(2).map((v,i,x)=>v.startsWith("--")?[v.slice(2),x[i+1]]:null).filter(Boolean));fs.writeFileSync(a.pid,String(process.pid));http.createServer((q,r)=>{r.end("cloudflared_tunnel_ha_connections 4\\n")}).listen(Number(a.metrics),"127.0.0.1");`);
-  const server = spawn(process.execPath, [serverFile, "--pid", serverPid, "--port", String(port), "--schema", "14", "--build", "phase5-build"], { stdio: "ignore" });
-  const tunnel = spawn(process.execPath, [tunnelFile, "--pid", tunnelPid, "--metrics", String(metricsPort)], { stdio: "ignore" });
-  processes.add(server); processes.add(tunnel);
-  waitForFile(serverPid); waitForFile(tunnelPid);
+  spawn(process.execPath, [serverFile, "--pid", serverPid, "--port", String(port), "--schema", "14", "--build", "phase5-build"], { stdio: "ignore" });
+  spawn(process.execPath, [tunnelFile, "--pid", tunnelPid, "--metrics", String(metricsPort)], { stdio: "ignore" });
+  const readinessServerIdentity = rememberOwnedProcess(waitForFile(serverPid), [serverFile, String(port), "phase5-build"]);
+  rememberOwnedProcess(waitForFile(tunnelPid), [tunnelFile, String(metricsPort)]);
 
   const ready = parseJson(runPowerShell(readinessPath, ["-SettingsPath", configPath, "-Json"]));
   expect(ready).toMatchObject({ releaseId, ready: true });
@@ -354,6 +405,14 @@ test("readiness always emits five safe rows and atomically retains the last comp
   expect(interrupted.status).not.toBe(0);
   expect(readFileSync(snapshotPath, "utf8")).toBe(previous);
 
+  const unfrozenManifestSource = `${JSON.stringify({ ...manifest, frozen: false, frozenAt: null }, null, 2)}\n`;
+  writeFileSync(manifestPath, unfrozenManifestSource);
+  writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(unfrozenManifestSource).digest("hex")}\n`);
+  const unfrozen = runPowerShell(readinessPath, ["-SettingsPath", configPath, "-Json"]);
+  expect(unfrozen.status).not.toBe(0);
+  expect(JSON.parse(unfrozen.stdout.trim())).toMatchObject({ releaseId: null, ready: false });
+  expect(readFileSync(snapshotPath, "utf8")).toBe(previous);
+
   const unsafeCanary = `${fixtureRoot}-must-not-leak`;
   const unsafeManifestSource = `${JSON.stringify({ ...manifest, releaseId: unsafeCanary }, null, 2)}\n`;
   writeFileSync(manifestPath, unsafeManifestSource);
@@ -367,7 +426,7 @@ test("readiness always emits five safe rows and atomically retains the last comp
   writeFileSync(manifestPath, manifestSource);
   writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(manifestSource).digest("hex")}\n`);
 
-  stop(server);
+  expect(stopOwnedProcess(readinessServerIdentity)).toBe(true);
   const failed = runPowerShell(readinessPath, ["-SettingsPath", configPath, "-Json"]);
   expect(failed.status).not.toBe(0);
   const failedSnapshot = JSON.parse(readFileSync(snapshotPath, "utf8"));
