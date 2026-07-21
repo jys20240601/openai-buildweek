@@ -209,6 +209,7 @@ export async function runCodex({
   let spawnError = "";
   let settled = false;
   let settle;
+  let timer;
   const result = new Promise((resolve) => { settle = resolve; });
   const child = spawn(invocation.command, invocation.args, {
     cwd,
@@ -259,7 +260,7 @@ export async function runCodex({
   child.once("close", (code) => finish(code ?? 1));
   child.stdin.once("error", () => {});
   child.stdin.end(Buffer.from(prompt, "utf8"));
-  const timer = setTimeout(() => { void stopCodex(handle, "wall-clock-timeout"); }, timeoutMs);
+  timer = setTimeout(() => { void stopCodex(handle, "wall-clock-timeout"); }, timeoutMs);
   return result;
 }
 

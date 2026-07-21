@@ -303,7 +303,8 @@ test("connector stop resolves once, is a no-op after close, and escalates only a
   fakeChild.pid = 424242;
   fakeChild.exitCode = null;
   fakeChild.killed = false;
-  fakeChild.kill = () => { fakeChild.killed = true; return true; };
+  let killCalls = 0;
+  fakeChild.kill = () => { killCalls += 1; fakeChild.killed = true; return true; };
   let escalations = 0;
   const escalationHandle: Record<string, unknown> = {
     child: fakeChild,
@@ -312,7 +313,12 @@ test("connector stop resolves once, is a no-op after close, and escalates only a
     forceTreeKill: async () => { escalations += 1; fakeChild.emit("close", 1); },
   };
   const startedAt = Date.now();
-  await stopCodex(escalationHandle, "timeout");
+  await Promise.all([
+    stopCodex(escalationHandle, "timeout"),
+    stopCodex(escalationHandle, "late-timeout"),
+  ]);
   expect(Date.now() - startedAt).toBeGreaterThanOrEqual(20);
+  expect(killCalls).toBe(1);
   expect(escalations).toBe(1);
+  expect(escalationHandle.stopReason).toBe("timeout");
 });
