@@ -1,6 +1,6 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { createPhase6Fixture } from "./fixtures/phase6/dossier-fixture";
@@ -279,6 +279,108 @@ function reducedJudgeAttempt() {
   return writeDetached(path.join(outputRoot, "reduced-judge.json"), value);
 }
 
+function observedFactsFromDossier(file: string, name: string) {
+  const value = JSON.parse(readFileSync(file, "utf8")) as Json;
+  const attempts = value.attempts as Json;
+  const artifact = value.artifact as Json;
+  const metrics = value.metrics as Json;
+  const terminal = value.terminalOutcome as Json;
+  const review = value.review as Json;
+  const latest = (attempts.records as Json[]).at(-1) as Json;
+  const generatedRefs = new Set([
+    attempts.ledgerEvidenceRef,
+    terminal.eventRef,
+    `task:${latest.taskAlias}`,
+    review.evidenceRef,
+    terminal.humanDecisionRef,
+  ]);
+  const evidence = (value.evidenceIndex as Json[])
+    .filter((entry) => !["scenario", "rubric", "issued-contract", "release"].includes(entry.kind as string))
+    .filter((entry) => !generatedRefs.has(entry.ref))
+    .map((entry) => ({ ref: entry.ref, kind: entry.kind, revision: entry.revision, path: (entry.source as Json).path }));
+  return write(name, {
+    schemaVersion: "wedig.phase6.dossier-observations.v1",
+    kind: "dossier",
+    scenarioId: value.scenarioId,
+    claimStatus: value.claimStatus,
+    identities: value.identities,
+    terminalOutcome: value.terminalOutcome,
+    attempts: {
+      records: (attempts.records as Json[]).map((record) => ({
+        attemptId: record.attemptId,
+        status: record.status,
+        startedAt: record.startedAt,
+        endedAt: record.endedAt,
+        terminalEventType: record.terminalEventType,
+        stopCondition: record.stopCondition,
+        allowedHumanInterventions: record.allowedHumanInterventions,
+        failureClass: record.failureClass,
+        taskAlias: record.taskAlias,
+        runAlias: record.runAlias,
+      })),
+    },
+    artifact: {
+      artifactAlias: artifact.artifactAlias,
+      revision: artifact.revision,
+      producingAttemptId: artifact.producingAttemptId,
+      evidenceRef: artifact.evidenceRef,
+    },
+    review: value.review,
+    evaluation: value.evaluation,
+    metrics: {
+      manualHandoffs: metrics.manualHandoffs,
+      independentlyReviewedOutputs: metrics.independentlyReviewedOutputs,
+      escapedDefects: metrics.escapedDefects,
+      recovery: metrics.recovery,
+      adversarial: metrics.adversarial,
+    },
+    injections: value.injections,
+    claims: value.claims,
+    evidence,
+  });
+}
+
+function assembleReducedDossiers(suffix: string, offset: number) {
+  return reducedScenarioIds.map((scenarioId, index) => {
+    const source = reducedDossier(scenarioId, offset + index);
+    const facts = observedFactsFromDossier(source, `assembled-facts-${suffix}-${index}`);
+    const output = path.join(outputRoot, `assembled-${suffix}-${scenarioId}.json`);
+    const result = run(["assemble", "--packet", packetPath, "--proof", proofPath, "--facts", facts, "--output", output]);
+    expect(result.status, result.stderr).toBe(0);
+    return output;
+  });
+}
+
+function assembleReducedJudge(suffix: string) {
+  const source = JSON.parse(readFileSync(reducedJudgeAttempt(), "utf8")) as Json;
+  const facts = write(`assembled-judge-facts-${suffix}`, {
+    schemaVersion: "wedig.phase6.judge-observations.v1",
+    kind: "judge-attempt",
+    attemptId: source.attemptId,
+    startedAt: source.startedAt,
+    completedAt: source.completedAt,
+    status: source.status,
+    identity: source.identity,
+    steps: (source.steps as Json[]).map((step) => ({ action: step.action, status: step.status, evidenceRef: step.evidenceRef })),
+    evidence: (source.evidenceIndex as Json[]).map((entry) => ({ ref: entry.ref, path: entry.path })),
+    limitations: source.limitations,
+  });
+  const output = path.join(outputRoot, `assembled-judge-${suffix}.json`);
+  const result = run(["assemble", "--packet", packetPath, "--proof", proofPath, "--facts", facts, "--output", output]);
+  expect(result.status, result.stderr).toBe(0);
+  return output;
+}
+
+function packIndex(name: string, dossierFiles: string[], judgePath: string) {
+  return write(name, {
+    schemaVersion: "wedig.phase6.reduced-pack-input.v1",
+    scope: "reduced-score-pack-not-final-10-plus-3",
+    packetSha256: readFileSync(`${packetPath}.sha256`, "utf8").trim(),
+    dossiers: reducedScenarioIds.map((scenarioId, index) => ({ scenarioId, path: relative(dossierFiles[index]) })),
+    judgeAttempt: { attemptId: "judge-attempt-reduced-pack-001", path: relative(judgePath) },
+  });
+}
+
 test.beforeAll(() => {
   const result = run(["prepare", "--proof", proofPath, "--output", packetRoot]);
   expect(result.status, result.stderr).toBe(0);
@@ -491,15 +593,13 @@ test("seals a standalone judge attempt and derives elapsed time and descriptors"
 });
 
 test("finalize recursively seals exactly five unique dossiers and one judge attempt", () => {
-  const dossiers = reducedScenarioIds.map((scenarioId, index) => ({ scenarioId, path: relative(reducedDossier(scenarioId, index)) }));
-  const judgePath = reducedJudgeAttempt();
-  const indexPath = write("reduced-pack-index", {
-    schemaVersion: "wedig.phase6.reduced-pack-input.v1",
-    scope: "reduced-score-pack-not-final-10-plus-3",
-    packetSha256: readFileSync(`${packetPath}.sha256`, "utf8").trim(),
-    dossiers,
-    judgeAttempt: { attemptId: "judge-attempt-reduced-pack-001", path: relative(judgePath) },
-  });
+  const dossiers = assembleReducedDossiers("positive", 0);
+  const judgePath = assembleReducedJudge("positive");
+  for (const file of [...dossiers, judgePath]) {
+    expect(existsSync(`${file}.receipt.json`)).toBe(true);
+    expect(existsSync(`${file}.receipt.json.sha256`)).toBe(true);
+  }
+  const indexPath = packIndex("reduced-pack-index", dossiers, judgePath);
   const output = path.join(outputRoot, "reduced-pack.json");
   const result = run([
     "finalize", "--packet", packetPath, "--proof", proofPath, "--index", indexPath, "--output", output,
@@ -513,33 +613,135 @@ test("finalize recursively seals exactly five unique dossiers and one judge atte
 });
 
 test("finalize rejects missing, duplicate, and full-completion claim inputs", () => {
-  const dossierFiles = reducedScenarioIds.map((scenarioId, index) => reducedDossier(scenarioId, index + 10));
-  const judgePath = reducedJudgeAttempt();
-  const base = {
-    schemaVersion: "wedig.phase6.reduced-pack-input.v1",
-    scope: "reduced-score-pack-not-final-10-plus-3",
-    packetSha256: readFileSync(`${packetPath}.sha256`, "utf8").trim(),
-    dossiers: reducedScenarioIds.map((scenarioId, index) => ({ scenarioId, path: relative(dossierFiles[index]) })),
-    judgeAttempt: { attemptId: "judge-attempt-reduced-pack-001", path: relative(judgePath) },
-  };
+  const dossierFiles = assembleReducedDossiers("set", 10);
+  const judgePath = assembleReducedJudge("set");
+  const base = JSON.parse(readFileSync(packIndex("base-pack-index", dossierFiles, judgePath), "utf8")) as Json;
   expectRejected(run([
-    "finalize", "--packet", packetPath, "--proof", proofPath, "--index", write("missing-pack-index", { ...base, dossiers: base.dossiers.slice(0, 4) }),
+    "finalize", "--packet", packetPath, "--proof", proofPath, "--index", write("missing-pack-index", { ...base, dossiers: (base.dossiers as Json[]).slice(0, 4) }),
     "--output", path.join(outputRoot, "missing-pack.json"),
   ]), "PACK_SET");
   expectRejected(run([
-    "finalize", "--packet", packetPath, "--proof", proofPath, "--index", write("duplicate-pack-index", { ...base, dossiers: [...base.dossiers.slice(0, 4), base.dossiers[0]] }),
+    "finalize", "--packet", packetPath, "--proof", proofPath, "--index", write("duplicate-pack-index", { ...base, dossiers: [...(base.dossiers as Json[]).slice(0, 4), (base.dossiers as Json[])[0]] }),
     "--output", path.join(outputRoot, "duplicate-pack.json"),
   ]), "PACK_SET");
+});
 
-  const claimDossier = JSON.parse(readFileSync(dossierFiles[0], "utf8")) as Json;
-  ((claimDossier.claims as Json[])[0]).statement = "The full final Phase 6 10+3 aggregate is complete.";
-  const claimFile = writeDetached(path.join(outputRoot, "forbidden-completion-dossier.json"), claimDossier);
-  const claimIndex = {
-    ...base,
-    dossiers: [{ scenarioId: reducedScenarioIds[0], path: relative(claimFile) }, ...base.dossiers.slice(1)],
-  };
-  expectRejected(run([
-    "finalize", "--packet", packetPath, "--proof", proofPath, "--index", write("claim-pack-index", claimIndex),
-    "--output", path.join(outputRoot, "claim-pack.json"),
-  ]), "COMPLETION_CLAIM");
+const forbiddenCompletionStatements = [
+  ["final phase", "Final Phase 6."],
+  ["full phase", "Full Phase 6."],
+  ["completion done", "Phase 6 completion is done."],
+  ["phase complete", "Phase 6 complete."],
+  ["ten plus three", "10+3 complete."],
+  ["punctuation and case", "FINAL, PHASE 6!"],
+] as const;
+
+for (const [label, statement] of forbiddenCompletionStatements) {
+  test(`assemble independently rejects ${label} completion wording`, () => {
+    const source = reducedDossier("TYP-SW-WEDIG", 30 + forbiddenCompletionStatements.findIndex((entry) => entry[0] === label));
+    const factsPath = observedFactsFromDossier(source, `completion-claim-${label.replaceAll(" ", "-")}`);
+    const facts = JSON.parse(readFileSync(factsPath, "utf8")) as Json;
+    ((facts.claims as Json[])[0]).statement = statement;
+    writeFileSync(factsPath, canonical(facts));
+    expectRejected(run([
+      "assemble", "--packet", packetPath, "--proof", proofPath, "--facts", factsPath,
+      "--output", path.join(outputRoot, `completion-${label.replaceAll(" ", "-")}.json`),
+    ]), "COMPLETION_CLAIM");
+  });
+}
+
+test("assemble permits an explicit truthful not-final reduced limitation", () => {
+  const source = reducedDossier("TYP-SW-WEDIG", 40);
+  const factsPath = observedFactsFromDossier(source, "truthful-not-final");
+  const facts = JSON.parse(readFileSync(factsPath, "utf8")) as Json;
+  ((facts.claims as Json[])[0]).statement = "This reduced observation is not the final Phase 6 aggregate.";
+  writeFileSync(factsPath, canonical(facts));
+  const result = run([
+    "assemble", "--packet", packetPath, "--proof", proofPath, "--facts", factsPath,
+    "--output", path.join(outputRoot, "truthful-not-final.json"),
+  ]);
+  expect(result.status, result.stderr).toBe(0);
+});
+
+test.describe.serial("finalize receipt binding", () => {
+  let dossierFiles: string[];
+  let judgePath: string;
+  let indexPath: string;
+
+  test.beforeAll(() => {
+    dossierFiles = assembleReducedDossiers("receipt", 50);
+    judgePath = assembleReducedJudge("receipt");
+    indexPath = packIndex("receipt-pack-index", dossierFiles, judgePath);
+    expect(existsSync(`${dossierFiles[0]}.receipt.json`)).toBe(true);
+  });
+
+  test("rejects a missing receipt", () => {
+    const receipt = `${dossierFiles[0]}.receipt.json`;
+    const sidecar = `${receipt}.sha256`;
+    const receiptBytes = readFileSync(receipt);
+    const sidecarBytes = readFileSync(sidecar);
+    try {
+      rmSync(receipt);
+      rmSync(sidecar);
+      expectRejected(run([
+        "finalize", "--packet", packetPath, "--proof", proofPath, "--index", indexPath,
+        "--output", path.join(outputRoot, "missing-receipt-pack.json"),
+      ]), "RECEIPT_MISSING");
+    } finally {
+      writeFileSync(receipt, receiptBytes);
+      writeFileSync(sidecar, sidecarBytes);
+    }
+  });
+
+  test("rejects a tampered receipt sidecar binding", () => {
+    const receipt = `${dossierFiles[0]}.receipt.json`;
+    const original = readFileSync(receipt);
+    try {
+      writeFileSync(receipt, Buffer.concat([original, Buffer.from("tampered\n")]));
+      expectRejected(run([
+        "finalize", "--packet", packetPath, "--proof", proofPath, "--index", indexPath,
+        "--output", path.join(outputRoot, "tampered-receipt-pack.json"),
+      ]), "RECEIPT_DIGEST");
+    } finally {
+      writeFileSync(receipt, original);
+    }
+  });
+
+  test("rejects a substituted valid receipt", () => {
+    const target = `${dossierFiles[1]}.receipt.json`;
+    const targetSidecar = `${target}.sha256`;
+    const original = readFileSync(target);
+    const originalSidecar = readFileSync(targetSidecar);
+    try {
+      writeFileSync(target, readFileSync(`${dossierFiles[0]}.receipt.json`));
+      writeFileSync(targetSidecar, readFileSync(`${dossierFiles[0]}.receipt.json.sha256`));
+      expectRejected(run([
+        "finalize", "--packet", packetPath, "--proof", proofPath, "--index", indexPath,
+        "--output", path.join(outputRoot, "substituted-receipt-pack.json"),
+      ]), "RECEIPT_BINDING");
+    } finally {
+      writeFileSync(target, original);
+      writeFileSync(targetSidecar, originalSidecar);
+    }
+  });
+
+  test("rejects a rehashed receipt with another packet digest", () => {
+    const receipt = `${judgePath}.receipt.json`;
+    const sidecar = `${receipt}.sha256`;
+    const original = readFileSync(receipt);
+    const originalSidecar = readFileSync(sidecar);
+    try {
+      const value = JSON.parse(original.toString("utf8")) as Json;
+      value.operatorPacketSha256 = "0".repeat(64);
+      const bytes = Buffer.from(canonical(value));
+      writeFileSync(receipt, bytes);
+      writeFileSync(sidecar, `${digest(bytes)}\n`);
+      expectRejected(run([
+        "finalize", "--packet", packetPath, "--proof", proofPath, "--index", indexPath,
+        "--output", path.join(outputRoot, "packet-mismatch-receipt-pack.json"),
+      ]), "RECEIPT_BINDING");
+    } finally {
+      writeFileSync(receipt, original);
+      writeFileSync(sidecar, originalSidecar);
+    }
+  });
 });
