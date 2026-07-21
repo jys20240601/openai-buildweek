@@ -1,7 +1,8 @@
 import path from "node:path";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -33,6 +34,7 @@ type ReducerState = {
   outcome: string;
 };
 type ConnectorModule = {
+  ROLLOUT_RETENTION: Readonly<{ maxAgeMs: number; maxFiles: number }>;
   buildExecArgs(input: { cwd: string; mcpUrl: string; reasoning: string }): string[];
   buildResumeArgs(input: { threadId: string; mcpUrl: string; reasoning: string }): string[];
   reduceCodexEvent(state: ReducerState, event: Record<string, unknown>): ReducerState;
@@ -50,6 +52,14 @@ type ConnectorModule = {
   }): Promise<Record<string, unknown>>;
   stopCodex(handle: Record<string, unknown>, reason: string): Promise<void>;
   classifyAuthFailure(status: number, context: { credential: "room-agent" | "run"; mutation?: boolean; replay?: boolean }): string;
+  validateWorkspace(value: string): string;
+  redactOutbound(value: unknown, local?: { workspace?: string; codexHome?: string; userName?: string }): unknown;
+  pruneRollouts(input: {
+    codexHome: string;
+    protectedThreadIds: ReadonlySet<string> | null;
+    currentThreadId?: string | null;
+    now?: number;
+  }): Promise<{ deleted: number; skipped: boolean }>;
 };
 
 const connectorUrl = `${pathToFileURL(path.resolve("public", "wedig-agent.mjs")).href}?phase3-connector-test`;
@@ -57,6 +67,7 @@ const loadConnector = () => import(connectorUrl) as Promise<ConnectorModule>;
 const baseURL = "http://127.0.0.1:3107";
 const databasePath = path.resolve("test-results", "classroom-e2e-phase3-connector.db");
 const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
+const consentByLaunch = new Map<string, string>();
 const emptyState = (): ReducerState => ({
   threadId: null,
   turn: "idle",
@@ -112,9 +123,18 @@ async function loopMember(room: Awaited<ReturnType<typeof roomFixture>>, label: 
   return { api, token: String(payload.token), memberId: String(payload.member.id) };
 }
 async function launch(member: Awaited<ReturnType<typeof loopMember>>, code: string, commandId: string) {
+  const consent = await member.api.post(`/api/rooms/${code}/workspace-consent`, {
+    headers: bearer(member.token),
+    data: { workspaceLabel: "테스트 프로젝트", commandId: `${commandId}-consent` },
+  });
+  expect([200, 201]).toContain(consent.status());
+  const consentSecret = String((await consent.json()).capabilitySecret ?? "");
+  expect(consentSecret).toMatch(/^ocw_[A-Za-z0-9_-]{43}$/);
   const response = await member.api.post(`/api/rooms/${code}/agent-launch`, { headers: bearer(member.token), data: { commandId } });
   expect(response.status()).toBe(201);
-  return String((await response.json()).launchCode);
+  const launchCode = String((await response.json()).launchCode);
+  consentByLaunch.set(launchCode, consentSecret);
+  return launchCode;
 }
 async function assign(room: Awaited<ReturnType<typeof roomFixture>>, memberId: string, commandId: string) {
   const response = await room.api.post(`/api/rooms/${room.code}/tasks`, { headers: bearer(room.token), data: { ownerMemberId: memberId, title: `Task ${commandId}`, acceptanceCriteria: "Connector completes one cycle", commandId } });
@@ -125,14 +145,26 @@ function argvEntries() {
   try { return readFileSync(argvLog, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as { argv: string[]; subcommand: string; cwd: string }); }
   catch { return []; }
 }
-async function runConnectorProcess(input: { launchCode: string; code: string; fixture?: string; maxMs?: number; extraEnv?: Record<string, string> }) {
+async function runConnectorProcess(input: {
+  launchCode: string;
+  code: string;
+  fixture?: string;
+  maxMs?: number;
+  workspace?: string;
+  consentCapability?: string | null;
+  origin?: string;
+  extraEnv?: Record<string, string>;
+}) {
+  const consentCapability = input.consentCapability === undefined ? consentByLaunch.get(input.launchCode) : input.consentCapability;
   const child = spawn(process.execPath, [path.resolve("public", "wedig-agent.mjs")], {
     cwd: process.cwd(),
     env: {
       ...process.env,
       WEDIG_AGENT_LAUNCH: input.launchCode,
       WEDIG_ROOM_CODE: input.code,
-      WEDIG_ORIGIN: baseURL,
+      WEDIG_ORIGIN: input.origin ?? baseURL,
+      WEDIG_WORKSPACE: input.workspace ?? process.cwd(),
+      ...(consentCapability ? { WEDIG_WORKSPACE_CONSENT: consentCapability } : {}),
       WEDIG_AGENT_MAX_MS: String(input.maxMs ?? 900),
       WEDIG_AGENT_POLL_MS: "100",
       WEDIG_CODEX_EXECUTABLE: fakeCodex,
@@ -147,6 +179,38 @@ async function runConnectorProcess(input: { launchCode: string; code: string; fi
   child.stderr.on("data", chunk => { stderr += chunk.toString("utf8"); });
   const closed = new Promise<{ code: number | null; stdout: string; stderr: string }>(resolve => child.once("close", code => resolve({ code, stdout, stderr })));
   return { child, closed };
+}
+
+async function captureProxy() {
+  const requests: Array<{ method: string; pathname: string; body: string }> = [];
+  const server = createServer(async (incoming, outgoing) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+    const body = Buffer.concat(chunks);
+    requests.push({ method: incoming.method ?? "GET", pathname: incoming.url ?? "/", body: body.toString("utf8") });
+    const headers = new Headers();
+    for (const [key, value] of Object.entries(incoming.headers)) {
+      if (value !== undefined && !["host", "content-length", "connection"].includes(key)) headers.set(key, Array.isArray(value) ? value.join(",") : value);
+    }
+    const response = await fetch(new URL(incoming.url ?? "/", baseURL), {
+      method: incoming.method,
+      headers,
+      body: body.length ? body : undefined,
+    });
+    outgoing.statusCode = response.status;
+    response.headers.forEach((value, key) => {
+      if (!["content-encoding", "transfer-encoding", "content-length", "connection"].includes(key)) outgoing.setHeader(key, value);
+    });
+    outgoing.end(Buffer.from(await response.arrayBuffer()));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("capture proxy did not bind");
+  return {
+    origin: `http://127.0.0.1:${address.port}`,
+    requests,
+    close: () => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
+  };
 }
 
 test("harness environment points every Codex lookup at the fake CLI", async () => {
@@ -580,4 +644,161 @@ test("two connectors sharing one host claim only their own wakeups and conversat
       expect(rows.every(row => row.state === "done")).toBe(true);
     } finally { database.close(); }
   } finally { await Promise.all([room.api.dispose(), first.api.dispose(), second.api.dispose()]); }
+});
+
+test("workspace validation and fresh/resume argv keep one absolute read-only scope", async () => {
+  const { buildExecArgs, buildResumeArgs, validateWorkspace } = await loadConnector();
+  const root = mkdtempSync(path.resolve("test-results", "phase3-workspace-"));
+  const file = path.join(root, "not-a-directory.txt");
+  writeFileSync(file, "file", "utf8");
+  try {
+    expect(validateWorkspace(root)).toBe(path.resolve(root));
+    for (const invalid of ["", ".", file, `${root}&whoami`, `${root}\nchild`]) {
+      expect(() => validateWorkspace(invalid), invalid).toThrow(/workspace/i);
+    }
+    const fresh = buildExecArgs({ cwd: root, mcpUrl: "https://wedig.dev/api/mcp", reasoning: "medium" });
+    expect(fresh).toEqual(expect.arrayContaining(["-C", path.resolve(root), "--sandbox", "read-only"]));
+    expect(fresh.join(" ")).not.toMatch(/--add-dir|dangerously-bypass/i);
+    const resumed = buildResumeArgs({ threadId: "11111111-1111-4111-8111-111111111111", mcpUrl: "https://wedig.dev/api/mcp", reasoning: "medium" });
+    expect(resumed).toEqual(expect.arrayContaining(["-c", "sandbox_mode='read-only'"]));
+    expect(resumed).not.toContain("-C");
+    expect(resumed.join(" ")).not.toMatch(/--add-dir|dangerously-bypass/i);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the local outbound gate refuses the recorded skills leak before body construction", async () => {
+  const { redactOutbound } = await loadConnector();
+  const leak = fixtureEvents("skills-leak.jsonl").find((event) => {
+    const item = event.item as Record<string, unknown> | undefined;
+    return item?.type === "agent_message" && String(item.text).includes("C:/Users/J/.agents/skills");
+  });
+  const leakText = String((leak?.item as Record<string, unknown> | undefined)?.text ?? "");
+  expect(leakText).toContain("\\\\wedig-probe\\share\\skills");
+  expect(() => redactOutbound({ body: leakText }, {
+    workspace: "C:\\Users\\J\\AppData\\Local\\Temp\\claude\\wedig-probe",
+    codexHome: "C:\\Users\\J\\.codex",
+    userName: "J",
+  })).toThrow(/outbound/i);
+  expect(redactOutbound({ body: "[AI·Codex] 경로 없이 결과만 공유할게." })).toEqual({ body: "[AI·Codex] 경로 없이 결과만 공유할게." });
+});
+
+test("consent gates execution, confines the workspace, and keeps local facts out of captured bodies", async () => {
+  const room = await roomFixture("workspace-boundary"), member = await loopMember(room, "workspace-owner");
+  const workspace = mkdtempSync(path.resolve("test-results", "phase3-consented-workspace-"));
+  writeFileSync(path.join(workspace, "AGENTS.md"), "LOCAL_GUIDANCE_ONLY\n", "utf8");
+  try {
+    await assign(room, member.memberId, "workspace-task-no-consent");
+    const launchWithoutConsent = await launch(member, room.code, "workspace-launch-no-consent");
+    const beforeWaiting = argvEntries().length;
+    const waiting = await runConnectorProcess({
+      launchCode: launchWithoutConsent,
+      code: room.code,
+      workspace,
+      consentCapability: null,
+      maxMs: 450,
+    });
+    expect((await waiting.closed).code).toBe(0);
+    expect(argvEntries().slice(beforeWaiting).filter((entry) => entry.subcommand.startsWith("exec"))).toHaveLength(0);
+
+    const proxy = await captureProxy();
+    try {
+      const launchWithConsent = await launch(member, room.code, "workspace-launch-active");
+      const beforeActive = argvEntries().length;
+      const activeRun = await runConnectorProcess({
+        launchCode: launchWithConsent,
+        code: room.code,
+        workspace,
+        origin: proxy.origin,
+        extraEnv: { WEDIG_FAKE_CODEX_REQUIRE_AGENTS_MARKER: "LOCAL_GUIDANCE_ONLY" },
+      });
+      expect((await activeRun.closed).code).toBe(0);
+      const execs = argvEntries().slice(beforeActive).filter((entry) => entry.subcommand.startsWith("exec"));
+      expect(execs).toHaveLength(1);
+      expect(execs[0].cwd).toBe(path.resolve(workspace));
+      expect(execs[0].argv).toEqual(expect.arrayContaining(["-C", path.resolve(workspace), "--sandbox", "read-only"]));
+      expect(execs[0].argv.join(" ")).not.toMatch(/--add-dir|dangerously-bypass/i);
+
+      const wire = proxy.requests.map((entry) => entry.body).join("\n");
+      expect(wire).not.toContain(path.resolve(workspace));
+      expect(wire).not.toMatch(/\b[A-Za-z]:[\\/](?:Users|home)[\\/]/i);
+      expect(wire).not.toMatch(/\\\\[^\\\s]+\\/);
+      expect(wire).not.toContain("C:/Users/J");
+      expect(wire).not.toMatch(/rollout|doctor|stderr|reasoning_summary|LOCAL_GUIDANCE_ONLY/i);
+      const allowed = [
+        /^\/api\/agent-launch\/exchange$/,
+        new RegExp(`^/api/rooms/${room.code}/(?:workspace-consent|connector|event-range|runs|agent-token)`),
+      ];
+      expect(proxy.requests.every((entry) => allowed.some((pattern) => pattern.test(entry.pathname)))).toBe(true);
+    } finally {
+      await proxy.close();
+    }
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+    await Promise.all([room.api.dispose(), member.api.dispose()]);
+  }
+});
+
+test("revoked workspace consent stops an in-flight local process on the next check", async () => {
+  const room = await roomFixture("workspace-revoke"), member = await loopMember(room, "workspace-revoke-owner");
+  const workspace = mkdtempSync(path.resolve("test-results", "phase3-revoked-workspace-"));
+  try {
+    await assign(room, member.memberId, "workspace-revoke-task");
+    const launchCode = await launch(member, room.code, "workspace-revoke-launch");
+    const before = argvEntries().length;
+    const running = await runConnectorProcess({
+      launchCode,
+      code: room.code,
+      workspace,
+      maxMs: 3_000,
+      extraEnv: { WEDIG_FAKE_CODEX_STREAM_DELAY_MS: "2000" },
+    });
+    await expect.poll(() => argvEntries().slice(before).some((entry) => entry.subcommand.startsWith("exec"))).toBe(true);
+    expect(await member.api.delete(`/api/rooms/${room.code}/workspace-consent`, {
+      headers: bearer(member.token),
+      data: { commandId: "workspace-revoke-now" },
+    })).toBeOK();
+    const closed = await running.closed;
+    expect(closed.code).toBe(0);
+    expect(closed.stdout).toContain("Workspace consent revoked; local Codex stopped.");
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+    await Promise.all([room.api.dispose(), member.api.dispose()]);
+  }
+});
+
+test("rollout retention is immutable, protects resumable threads, and fails closed", async () => {
+  const { ROLLOUT_RETENTION, pruneRollouts } = await loadConnector();
+  expect(Object.isFrozen(ROLLOUT_RETENTION)).toBe(true);
+  expect(ROLLOUT_RETENTION.maxAgeMs).toBeGreaterThan(0);
+  expect(ROLLOUT_RETENTION.maxFiles).toBeGreaterThan(1);
+  const home = mkdtempSync(path.resolve("test-results", "phase3-codex-home-"));
+  const day = path.join(home, "sessions", "2026", "07", "21");
+  mkdirSync(day, { recursive: true });
+  const protectedThread = "11111111-1111-4111-8111-111111111111";
+  const terminalThread = "22222222-2222-4222-8222-222222222222";
+  const protectedFile = path.join(day, `rollout-old-${protectedThread}.jsonl`);
+  const terminalFile = path.join(day, `rollout-old-${terminalThread}.jsonl`);
+  writeFileSync(protectedFile, "protected", "utf8");
+  writeFileSync(terminalFile, "terminal", "utf8");
+  const old = new Date(Date.now() - ROLLOUT_RETENTION.maxAgeMs - 60_000);
+  utimesSync(protectedFile, old, old);
+  utimesSync(terminalFile, old, old);
+  try {
+    const skipped = await pruneRollouts({ codexHome: home, protectedThreadIds: null });
+    expect(skipped).toMatchObject({ deleted: 0, skipped: true });
+    expect(existsSync(terminalFile)).toBe(true);
+
+    const swept = await pruneRollouts({
+      codexHome: home,
+      protectedThreadIds: new Set([protectedThread]),
+      currentThreadId: protectedThread,
+    });
+    expect(swept.skipped).toBe(false);
+    expect(existsSync(protectedFile)).toBe(true);
+    expect(existsSync(terminalFile)).toBe(false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
