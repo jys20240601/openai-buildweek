@@ -38,6 +38,7 @@ const PHASE5_PROOF_KEYS = [
   "traceSha256", "footage",
 ];
 const PHASE5_CHECK_KEYS = ["application", "database", "artifactStorage", "connectorCompatibility", "publicOrigin"];
+const JUDGE_ACTIONS = ["open-site", "join-room", "connect-codex", "execute-task", "review-result", "inspect-evidence"];
 const OUTPUT_ROLES = {
   "typical-edge": ["typical-edge-report"],
   adversarial: ["typical-edge-report", "adversarial-report"],
@@ -1318,6 +1319,49 @@ function validateJudgeOutputPayload(payload) {
   }
 }
 
+function validateJudgeAttempt(value, context) {
+  const attempt = exactKeys(value, [
+    "schemaVersion", "attemptId", "issuedContractSha256", "releaseManifestSha256", "rubricSha256",
+    "startedAt", "completedAt", "status", "elapsedMs", "identity", "steps", "evidenceIndex", "limitations",
+  ], "JUDGE_ATTEMPT_KEYS");
+  if (attempt.schemaVersion !== "wedig.phase6.judge-attempt.v1" ||
+    attempt.issuedContractSha256 !== context.issuedSha256 || attempt.releaseManifestSha256 !== context.releaseProof.sha256 ||
+    attempt.rubricSha256 !== context.rubricSha256 || !ATTEMPT_STATES.includes(attempt.status)) reject("JUDGE_ATTEMPT_BINDING");
+  string(attempt.attemptId, "JUDGE_ATTEMPT_ID");
+  const startedAt = Date.parse(iso(attempt.startedAt, "JUDGE_ATTEMPT_TIME"));
+  const completedAt = Date.parse(iso(attempt.completedAt, "JUDGE_ATTEMPT_TIME"));
+  if (startedAt < Date.parse(context.issuedContract.manifest.binding.issuedAt) || completedAt < startedAt ||
+    integer(attempt.elapsedMs, "JUDGE_ATTEMPT_TIME", 1) !== completedAt - startedAt) reject("JUDGE_ATTEMPT_TIME");
+  identity(attempt.identity, "JUDGE_ATTEMPT_IDENTITY");
+  stringArray(attempt.limitations, "JUDGE_ATTEMPT_LIMITATIONS", { nonempty: true });
+
+  if (!Array.isArray(attempt.evidenceIndex) || attempt.evidenceIndex.length < 1) reject("JUDGE_ATTEMPT_EVIDENCE");
+  const evidence = new Map();
+  for (const value of attempt.evidenceIndex) {
+    const item = exactKeys(value, ["ref", "path", "sha256", "byteSize"], "JUDGE_ATTEMPT_EVIDENCE");
+    string(item.ref, "JUDGE_ATTEMPT_EVIDENCE");
+    if (evidence.has(item.ref)) reject("JUDGE_ATTEMPT_EVIDENCE");
+    const source = outputFileDescriptor({ path: item.path, sha256: item.sha256, byteSize: item.byteSize }, "JUDGE_ATTEMPT_EVIDENCE");
+    evidence.set(item.ref, { ...item, bytes: source.bytes, used: false });
+  }
+  if (!Array.isArray(attempt.steps) || attempt.steps.length < 1 || attempt.steps.length > JUDGE_ACTIONS.length) reject("JUDGE_ATTEMPT_STEPS");
+  for (const [index, value] of attempt.steps.entries()) {
+    const step = exactKeys(value, ["sequence", "action", "status", "evidenceRef"], "JUDGE_ATTEMPT_STEPS");
+    if (step.sequence !== index + 1 || step.action !== JUDGE_ACTIONS[index] || !["passed", "failed", "blocked", "interrupted", "rejected"].includes(step.status)) reject("JUDGE_ATTEMPT_STEPS");
+    const proof = evidence.get(step.evidenceRef);
+    if (!proof) reject("JUDGE_ATTEMPT_EVIDENCE");
+    proof.used = true;
+  }
+  if (attempt.status === "succeeded") {
+    if (attempt.steps.length !== JUDGE_ACTIONS.length || attempt.steps.some((step) => step.status !== "passed")) reject("JUDGE_ATTEMPT_OUTCOME");
+  } else {
+    const expectedTerminal = attempt.status;
+    if (attempt.steps.slice(0, -1).some((step) => step.status !== "passed") || attempt.steps.at(-1).status !== expectedTerminal) reject("JUDGE_ATTEMPT_OUTCOME");
+  }
+  if ([...evidence.values()].some((entry) => !entry.used)) reject("JUDGE_ATTEMPT_EVIDENCE");
+  return attempt;
+}
+
 function validateOutputPayload(role, payload, context) {
   if (role === "typical-edge-report") return validateDossierReportPayload(payload, role, 7, context);
   if (role === "adversarial-report") return validateDossierReportPayload(payload, role, 3, context);
@@ -1361,13 +1405,14 @@ function validateOutputIndex(value, { stage, issuedSha256, releaseProof, dossier
 
 function parseArguments(argv) {
   const [mode, ...rest] = argv;
-  if (!["contract", "issued", "dossier", "outputs"].includes(mode)) reject("USAGE");
+  if (!["contract", "issued", "dossier", "outputs", "judge-attempt"].includes(mode)) reject("USAGE");
   const options = {
     scenarios: DEFAULT_SCENARIOS, rubric: DEFAULT_RUBRIC, input: null, issued: null,
     releaseManifest: null, releaseDigest: null, freezeTransaction: null, externalUat: null, stagedUat: null,
     stagedCandidate: null, stagedCandidateDigest: null, stagedFrozen: null, stagedFrozenDigest: null,
     settings: null, ciEvidence: null, taskProofBefore: null, taskProofAfter: null, candidateReadiness: null,
-    trace: null, footage: [], frozenReadiness: null, candidateGitPath: null, issuedCommit: null, index: null, stage: null,
+    trace: null, footage: [], frozenReadiness: null, candidateGitPath: null, issuedCommit: null,
+    attemptDigest: null, index: null, stage: null,
   };
   for (let index = 0; index < rest.length; index += 2) {
     const flag = rest[index];
@@ -1377,24 +1422,25 @@ function parseArguments(argv) {
       "--external-uat", "--staged-uat", "--staged-candidate", "--staged-candidate-digest", "--staged-frozen",
       "--staged-frozen-digest", "--settings", "--ci-evidence", "--task-proof-before", "--task-proof-after",
       "--candidate-readiness", "--trace", "--footage", "--frozen-readiness", "--candidate-git-path", "--issued-commit",
-      "--index", "--stage",
+      "--attempt-digest", "--index", "--stage",
     ].includes(flag)) reject("USAGE");
     const key = flag.slice(2).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
     if (flag === "--footage") options.footage.push(value);
     else if (["--stage", "--candidate-git-path", "--issued-commit"].includes(flag)) options[key] = value;
     else options[key] = path.resolve(value);
   }
-  const needsRelease = ["issued", "dossier", "outputs"].includes(mode);
+  const needsRelease = ["issued", "dossier", "outputs", "judge-attempt"].includes(mode);
   const releaseKeys = [
     "releaseManifest", "releaseDigest", "freezeTransaction", "externalUat", "stagedUat", "stagedCandidate",
     "stagedCandidateDigest", "stagedFrozen", "stagedFrozenDigest", "settings", "ciEvidence", "taskProofBefore",
     "taskProofAfter", "candidateReadiness", "trace", "frozenReadiness", "candidateGitPath", "issuedCommit",
   ];
   if (needsRelease && (releaseKeys.some((key) => !options[key]) || options.footage.length < 1)) reject("USAGE");
-  if (mode === "dossier" && (!options.input || !options.issued || options.index || options.stage)) reject("USAGE");
-  if (mode === "issued" && (!options.input || options.issued || options.index || options.stage)) reject("USAGE");
-  if (mode === "outputs" && (!options.index || !options.issued || !OUTPUT_ROLES[options.stage] || options.input)) reject("USAGE");
-  if (mode === "contract" && (options.input || options.issued || options.releaseManifest || options.releaseDigest || options.freezeTransaction || options.index || options.stage || options.issuedCommit || options.footage.length)) reject("USAGE");
+  if (mode === "dossier" && (!options.input || !options.issued || options.attemptDigest || options.index || options.stage)) reject("USAGE");
+  if (mode === "judge-attempt" && (!options.input || !options.attemptDigest || !options.issued || options.index || options.stage)) reject("USAGE");
+  if (mode === "issued" && (!options.input || options.issued || options.attemptDigest || options.index || options.stage)) reject("USAGE");
+  if (mode === "outputs" && (!options.index || !options.issued || !OUTPUT_ROLES[options.stage] || options.input || options.attemptDigest)) reject("USAGE");
+  if (mode === "contract" && (options.input || options.issued || options.releaseManifest || options.releaseDigest || options.freezeTransaction || options.attemptDigest || options.index || options.stage || options.issuedCommit || options.footage.length)) reject("USAGE");
   return { mode, options };
 }
 
@@ -1426,6 +1472,20 @@ export function validateFiles({ mode, options }) {
       scenarioContract, rubricContract, scenarioSha256, rubricSha256, issuedContract, issuedSha256, issuedBytes: issuedFile.bytes, releaseProof,
     });
     return { status: "ok", mode, scenarioId: validated.scenario.id, claimStatus: validated.dossier.claimStatus, scenarioSha256, issuedSha256, rubricSha256 };
+  }
+  if (mode === "judge-attempt") {
+    const issuedFile = validateIssuedAnchor(options.issued, options.issuedCommit);
+    const issuedContract = validateIssuedContract(issuedFile.value, {
+      draftContract: scenarioContract, draftSha256: scenarioSha256, rubricId: rubricContract.rubric.rubricId, releaseProof,
+    });
+    validateIssuedCommitTime(issuedFile, issuedContract);
+    if (path.resolve(options.attemptDigest) !== `${path.resolve(options.input)}.sha256`) reject("JUDGE_ATTEMPT_DIGEST_PATH");
+    const attemptFile = readJson(options.input, "JUDGE_ATTEMPT_FILE");
+    const detached = readStableFile(options.attemptDigest, "JUDGE_ATTEMPT_DIGEST").toString("utf8");
+    if (!/^[a-f0-9]{64}\r?\n?$/.test(detached) || detached.trim() !== digestBytes(attemptFile.bytes)) reject("JUDGE_ATTEMPT_DIGEST");
+    const issuedSha256 = digestBytes(issuedFile.bytes);
+    const attempt = validateJudgeAttempt(attemptFile.value, { issuedContract, issuedSha256, releaseProof, rubricSha256 });
+    return { status: "ok", mode, attemptId: attempt.attemptId, attemptStatus: attempt.status, elapsedMs: attempt.elapsedMs, issuedSha256, releaseSha256: releaseProof.sha256 };
   }
   if (mode === "outputs") {
     const issuedFile = validateIssuedAnchor(options.issued, options.issuedCommit);

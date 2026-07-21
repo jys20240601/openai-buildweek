@@ -327,4 +327,8 @@ test("standalone fresh judge attempt is release-bound and fail-closed", () => {
 
   writeFileSync(attemptDigest, `${"f".repeat(64)}\n`);
   expectRejected(run(args), "JUDGE_ATTEMPT_DIGEST");
+
+  writeFileSync(attemptDigest, `${digest(readFileSync(attemptFile))}\n`);
+  writeFileSync(evidenceFile, "tampered judge evidence\n");
+  expectRejected(run(args), "JUDGE_ATTEMPT_EVIDENCE");
 });
