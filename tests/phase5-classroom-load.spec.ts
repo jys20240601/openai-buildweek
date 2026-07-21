@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmdirSync, rmSync, symlinkSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 const workspaceRoot = path.resolve(__dirname, "..");
@@ -227,6 +228,48 @@ test("classroom-v1 refuses production origin port paths and release-profile CLI 
   ];
   const outcomes = valueOf<Array<{ name: string; accepted: boolean }>>(moduleAction("validateIsolation", cases));
   expect(outcomes).toEqual(cases.map((item, index) => ({ name: item.name, accepted: index === 0 })));
+});
+
+test("isolation canonicalizes a junction ancestor and rejects its alias to protected .data without mutation", () => {
+  const listed = spawnSync("git", ["worktree", "list", "--porcelain"], { cwd: workspaceRoot, encoding: "utf8" });
+  const primaryRoot = listed.stdout.split(/\r?\n/).find((line) => line.startsWith("worktree "))?.slice(9);
+  let protectedData = primaryRoot ? path.join(primaryRoot, ".data") : "";
+  let fallbackRoot: string | undefined;
+  if (!protectedData || !existsSync(protectedData)) {
+    fallbackRoot = mkdtempSync(path.join(tmpdir(), "phase5-protected-"));
+    protectedData = path.join(fallbackRoot, ".data");
+    mkdirSync(path.join(protectedData, "artifacts"), { recursive: true });
+  }
+  const aliasContainer = path.join(workspaceRoot, "test-results", `phase5-isolation-alias-${process.pid}-${Date.now()}`);
+  const alias = path.join(aliasContainer, "data-alias");
+  const mutationCanary = path.join(protectedData, `phase5-must-not-create-${process.pid}`);
+  mkdirSync(aliasContainer, { recursive: true });
+  try {
+    symlinkSync(protectedData, alias, "junction");
+    expect(existsSync(mutationCanary)).toBe(false);
+    const target = {
+      origin: "http://127.0.0.1:43119",
+      port: 43119,
+      workspaceRoot,
+      distRoot: path.join(aliasContainer, "dist"),
+      databasePath: path.join(alias, "opencollab.sqlite"),
+      artifactRoot: path.join(alias, "artifacts"),
+      reportRoot: path.join(aliasContainer, "reports"),
+    };
+    const outcomes = valueOf<Array<{ name: string; accepted: boolean }>>(moduleAction("validateIsolation", [
+      { name: "junction alias to protected data", target },
+    ]));
+    expect(outcomes).toEqual([{ name: "junction alias to protected data", accepted: false }]);
+    expect(existsSync(mutationCanary)).toBe(false);
+  } finally {
+    if (existsSync(alias)) rmdirSync(alias);
+    if (existsSync(aliasContainer)) rmdirSync(aliasContainer);
+    if (fallbackRoot) {
+      const resolvedFallback = path.resolve(fallbackRoot), resolvedTemp = path.resolve(tmpdir());
+      expect(resolvedFallback.startsWith(`${resolvedTemp}${path.sep}`)).toBe(true);
+      rmSync(resolvedFallback, { recursive: true, force: true });
+    }
+  }
 });
 
 test("metric definitions distinguish UTF-8 bytes Unicode code points raw artifact bytes operation counts and monotonic milliseconds", () => {

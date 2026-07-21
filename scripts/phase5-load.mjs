@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -172,6 +172,41 @@ function inside(parent, child) {
   return relative !== "" && !relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative);
 }
 
+function samePath(left, right) {
+  return path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase();
+}
+
+function sameOrInside(parent, child) {
+  return samePath(parent, child) || inside(parent, child);
+}
+
+function canonicalExistingAncestors(candidate) {
+  const suffix = [];
+  let cursor = path.resolve(candidate);
+  while (!existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) throw new Error("UNSAFE_LOAD_TARGET");
+    suffix.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+  return path.resolve(realpathSync.native(cursor), ...suffix);
+}
+
+function hasReparseAncestor(boundary, candidate) {
+  const root = path.resolve(boundary), target = path.resolve(candidate);
+  if (!sameOrInside(root, target)) return true;
+  let cursor = target;
+  while (true) {
+    try {
+      if (lstatSync(cursor).isSymbolicLink()) return true;
+    } catch {}
+    if (samePath(cursor, root)) return false;
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return true;
+    cursor = parent;
+  }
+}
+
 export function assertIsolatedTarget(target) {
   if (!target || typeof target !== "object" || Array.isArray(target)) throw new Error("UNSAFE_LOAD_TARGET");
   if (Object.keys(target).length !== TARGET_KEYS.length || TARGET_KEYS.some((key) => !Object.hasOwn(target, key))) throw new Error("UNSAFE_LOAD_TARGET");
@@ -186,15 +221,25 @@ export function assertIsolatedTarget(target) {
     || parsed.pathname !== "/" || parsed.username || parsed.password || parsed.search || parsed.hash) throw new Error("UNSAFE_LOAD_TARGET");
   const workspaceRoot = path.resolve(target.workspaceRoot);
   const testResultsRoot = path.join(workspaceRoot, "test-results");
-  if (workspaceRoot !== path.resolve(WORKSPACE_ROOT) || !TARGET_KEYS.slice(3).every((key) => typeof target[key] === "string" && path.isAbsolute(target[key]))) {
+  if (!samePath(workspaceRoot, WORKSPACE_ROOT) || !TARGET_KEYS.slice(3).every((key) => typeof target[key] === "string" && path.isAbsolute(target[key]))) {
     throw new Error("UNSAFE_LOAD_TARGET");
   }
-  if (![target.distRoot, target.databasePath, target.artifactRoot, target.reportRoot].every((value) => inside(testResultsRoot, value))) {
+  const canonicalWorkspace = canonicalExistingAncestors(workspaceRoot);
+  const canonicalExpectedWorkspace = canonicalExistingAncestors(WORKSPACE_ROOT);
+  if (!samePath(canonicalWorkspace, canonicalExpectedWorkspace)) throw new Error("UNSAFE_LOAD_TARGET");
+  const candidatePaths = [target.distRoot, target.databasePath, target.artifactRoot, target.reportRoot];
+  if (!candidatePaths.every((value) => inside(testResultsRoot, value))
+    || candidatePaths.some((value) => hasReparseAncestor(testResultsRoot, value))) {
     throw new Error("UNSAFE_LOAD_TARGET");
   }
+  const canonicalTestResults = canonicalExistingAncestors(testResultsRoot);
+  const canonicalPaths = candidatePaths.map(canonicalExistingAncestors);
+  if (!canonicalPaths.every((value) => inside(canonicalTestResults, value))) throw new Error("UNSAFE_LOAD_TARGET");
   const liveDatabase = path.join(workspaceRoot, ".data", "opencollab.sqlite");
   const liveArtifacts = path.join(workspaceRoot, ".data", "artifacts");
-  if (path.resolve(target.databasePath) === path.resolve(liveDatabase) || path.resolve(target.artifactRoot) === path.resolve(liveArtifacts)) {
+  const canonicalLiveDatabase = canonicalExistingAncestors(liveDatabase);
+  const canonicalLiveArtifacts = canonicalExistingAncestors(liveArtifacts);
+  if (samePath(canonicalPaths[1], canonicalLiveDatabase) || sameOrInside(canonicalLiveArtifacts, canonicalPaths[2])) {
     throw new Error("UNSAFE_LOAD_TARGET");
   }
   return true;
