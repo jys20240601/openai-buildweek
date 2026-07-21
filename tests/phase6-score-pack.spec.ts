@@ -193,7 +193,9 @@ test("seals explicit dossier facts and validates them with the existing contract
   const result = run(["assemble", "--packet", packetPath, "--proof", proofPath, "--facts", facts, "--output", output]);
   expect(result.status, result.stderr).toBe(0);
   const sealed = JSON.parse(readFileSync(output, "utf8")) as Json;
-  expect((sealed.metrics as Json).elapsedMs).toBe(600000);
+  expect((sealed.metrics as Json).elapsedMs).toBe(
+    Date.parse(latest.endedAt as string) - Date.parse(latest.startedAt as string),
+  );
   expect((sealed.attempts as Json).ledgerSha256).toMatch(/^[a-f0-9]{64}$/);
   expect(readFileSync(`${output}.sha256`, "utf8").trim()).toBe(digest(readFileSync(output)));
 });
