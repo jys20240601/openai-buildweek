@@ -503,11 +503,11 @@ function taskProof(target, settings, manifest, code) {
   return value;
 }
 
-function validateReadiness(target, releaseId, mode) {
+function validateReadiness(target, releaseId, mode, requireFresh = true) {
   const value = readJson(target, "candidate-readiness-invalid");
   if (value.mode !== mode || value.schemaVersion !== 1 || value.releaseId !== releaseId || value.ready !== true || !Array.isArray(value.rows) || value.rows.length !== CHECK_KEYS.length ||
     CHECK_KEYS.some((key) => !value.rows.some((row) => exactKeys(row, ["key", "state"]) && row.key === key && row.state === "ready"))) reject("candidate-readiness-invalid");
-  if (!iso(value.observedAt) || Math.abs(Date.now() - Date.parse(value.observedAt)) > 5 * 60_000) reject("candidate-readiness-stale");
+  if (!iso(value.observedAt) || (requireFresh && Math.abs(Date.now() - Date.parse(value.observedAt)) > 5 * 60_000)) reject("candidate-readiness-stale");
   return value;
 }
 
@@ -588,6 +588,7 @@ function freeze(args) {
     ["--input", "--manifest-sha256", "--candidate-readiness", "--SettingsPath", "--task-proof-before", "--task-proof-after", "--frozen-at"],
     ["--input", "--manifest-sha256", "--candidate-readiness", "--SettingsPath", "--task-proof-before", "--task-proof-after", "--frozen-at"]);
   const parsed = proof.parsed, uatPath = path.resolve(parsed["--input"]), paths = freezePaths();
+  const resumed = existsSync(paths.transaction);
   if (!samePath(uatPath, absolute(EXTERNAL_UAT)) || !samePath(parsed["--manifest-sha256"], absolute(DIGEST))) reject("freeze-fixed-path");
   assertDirtyAllowlist(FREEZE_DIRTY_ALLOWLIST);
   const state = reportState(), candidate = archivedCandidate(state);
@@ -597,10 +598,9 @@ function freeze(args) {
   const afterTask = taskProof(parsed["--task-proof-after"], settings, candidate.manifest, "task-proof-after");
   if (beforeTask.taskIdentitySha256 !== afterTask.taskIdentitySha256) reject("task-identity-drift");
   if (!path.resolve(parsed["--candidate-readiness"]).toLowerCase().endsWith(".candidate")) reject("candidate-readiness-invalid");
-  validateReadiness(path.resolve(parsed["--candidate-readiness"]), candidate.manifest.releaseId, "candidate");
+  validateReadiness(path.resolve(parsed["--candidate-readiness"]), candidate.manifest.releaseId, "candidate", !resumed);
 
   let transaction;
-  const resumed = existsSync(paths.transaction);
   if (resumed) {
     transaction = validateTransaction(readJson(paths.transaction, "freeze-transaction-invalid"));
     if (transaction.sourceCommit !== state.sourceCommit || transaction.evidenceCommit !== state.evidenceCommit ||

@@ -227,9 +227,7 @@ if ($states.database -eq "ready" -and (Test-ArtifactFacts $databaseFacts.artifac
   $states.artifactStorage = "ready"
 } else { $states.artifactStorage = "failed" }
 
-if (-not $ObservedNodeVersion) {
-  $ObservedNodeVersion = $ProbeNodeVersion
-}
+$ObservedNodeVersion = $ProbeNodeVersion
 if (-not $ObservedCodexVersion) {
   try { $ObservedCodexVersion = Normalize-Version ([string](& $CodexExecutable --version 2>$null)) } catch { $ObservedCodexVersion = $null }
 }

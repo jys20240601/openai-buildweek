@@ -421,6 +421,10 @@ test("real validator stages and resumes freeze, verifies task identity, and publ
   assert.notEqual(interrupted.status, 0);
   assert.match(interrupted.stderr, /freeze-interrupted/);
   assert.equal(existsSync(path.join(cwd, ".data", "phase5-freeze", "transaction.json")), true);
+  readyOutput(candidateReadiness, "candidate", prepared.manifest.releaseId);
+  const staleReadiness = JSON.parse(readFileSync(candidateReadiness, "utf8"));
+  staleReadiness.observedAt = "2020-01-01T00:00:00.000Z";
+  writeJson(candidateReadiness, staleReadiness);
 
   const resumed = controller(cwd, "freeze", freezeArgs);
   assert.equal(resumed.status, 0, `${resumed.stderr || resumed.stdout}\n${git(cwd, "status", "--short")}`);

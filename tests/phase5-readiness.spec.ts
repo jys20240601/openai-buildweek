@@ -665,6 +665,15 @@ test("readiness always emits five safe rows and atomically retains the last comp
   expect(Object.values(candidateSnapshot.checks).every((value) => JSON.stringify(value) === '{"state":"ready"}')).toBe(true);
   expect(readFileSync(snapshotPath, "utf8")).toBe(previous);
 
+  const wrongNodePath = path.join(fixtureRoot, "wrong-node.cmd");
+  writeFileSync(wrongNodePath, "@echo off\r\necho v99.0.0\r\n");
+  const wrongNode = runPowerShell(readinessPath, ["-SettingsPath", configPath, "-NodeExecutable", wrongNodePath, "-Candidate", "-Json"]);
+  expect(wrongNode.status).not.toBe(0);
+  const wrongNodeResult = JSON.parse(wrongNode.stdout.trim()) as { rows: Array<{ key: string; state: string }> };
+  expect(wrongNodeResult.rows.find((row) => row.key === "database")?.state).toBe("failed");
+  expect(wrongNodeResult.rows.find((row) => row.key === "connectorCompatibility")?.state).toBe("failed");
+  expect(readFileSync(snapshotPath, "utf8")).toBe(previous);
+
   const unsafeCanary = `${fixtureRoot}-must-not-leak`;
   const unsafeManifestSource = `${JSON.stringify({ ...manifest, releaseId: unsafeCanary }, null, 2)}\n`;
   writeFileSync(manifestPath, unsafeManifestSource);
