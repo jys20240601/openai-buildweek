@@ -5,15 +5,15 @@ milestone_name: milestone
 current_phase: 05
 current_phase_name: Durable Deployment, Onboarding, and Release Freeze
 status: in_progress
-stopped_at: Completed 05-01; Plan 05-02 ready to execute
-last_updated: "2026-07-21T12:58:35.331Z"
-last_activity: 2026-07-21
-last_activity_desc: Phase 5 Plan 01 public release evidence completed
+stopped_at: Completed 05-01 through 05-06; Plan 05-07 ready to execute
+last_updated: "2026-07-21T16:38:20.000Z"
+last_activity: 2026-07-22
+last_activity_desc: Phase 5 Wave 2 merged and passed integrated verification
 progress:
   total_phases: 6
   completed_phases: 4
   total_plans: 44
-  completed_plans: 38
+  completed_plans: 43
 ---
 
 # Project State
@@ -28,17 +28,17 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 ## Current Position
 
 Phase: 05 (Durable Deployment, Onboarding, and Release Freeze) — IN PROGRESS
-Plan: 1 of 7 — Plan 05-02 ready to execute
-Status: Public release evidence is complete; production readiness collection is next
-Last activity: 2026-07-21 — Phase 5 Plan 01 public release evidence completed
+Plan: 6 of 7 — Plan 05-07 ready to execute
+Status: Plans 05-01 through 05-06 are integrated and green; candidate release integration is next
+Last activity: 2026-07-22 — Phase 5 Wave 2 merged and passed integrated verification
 
-Progress: [█████████░] 86% of milestone plans complete
+Progress: [██████████] 98% of milestone plans complete
 
 ## Performance Metrics
 
 **Velocity:**
 
-- Total plans completed: 37
+- Total plans completed: 43
 - Average duration: 30 min
 - Total execution time: 3.4 hours
 
@@ -182,6 +182,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-21T12:58:35.161Z
-Stopped at: Completed 05-01; Plan 05-02 ready to execute
-Resume file: .planning/phases/05-durable-deployment-onboarding-and-release-freeze/05-02-PLAN.md
+Last session: 2026-07-21T16:38:20.000Z
+Stopped at: Completed 05-01 through 05-06; Plan 05-07 ready to execute
+Resume file: .planning/phases/05-durable-deployment-onboarding-and-release-freeze/05-07-PLAN.md
