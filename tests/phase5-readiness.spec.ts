@@ -49,16 +49,18 @@ function exactTaskXml(input: {
   powershellPath: string;
   principalUser: string;
   port: number;
+  startBoundary?: string;
 }) {
   const uri = `${input.taskPath}${input.taskName}`;
   const argumentsValue = `-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${input.launcherPath}" -ExpectedPort ${input.port}`;
+  const startBoundary = input.startBoundary ?? taskLocalTimestamp(new Date(Date.now() - 60_000));
   return `<?xml version="1.0" encoding="UTF-8"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Author>fixture-service\\operator</Author><Date>2026-07-21T00:00:00.000Z</Date><URI>${xml(uri)}</URI><Description>Exact one-shot WeDig production ensure task</Description></RegistrationInfo>
   <Triggers>
     <BootTrigger><Enabled>true</Enabled></BootTrigger>
     <LogonTrigger><Enabled>true</Enabled><UserId>${xml(input.principalUser)}</UserId></LogonTrigger>
-    <TimeTrigger><Enabled>true</Enabled><StartBoundary>2026-07-21T00:00:00</StartBoundary><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>
+    <TimeTrigger><Enabled>true</Enabled><StartBoundary>${xml(startBoundary)}</StartBoundary><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>
   </Triggers>
   <Principals><Principal id="Author"><UserId>${xml(input.principalUser)}</UserId><LogonType>Password</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
@@ -66,6 +68,20 @@ function exactTaskXml(input: {
   </Settings>
   <Actions Context="Author"><Exec><Command>${xml(input.powershellPath)}</Command><Arguments>${xml(argumentsValue)}</Arguments><WorkingDirectory>${xml(input.projectRoot)}</WorkingDirectory></Exec></Actions>
 </Task>`;
+}
+
+function taskLocalTimestamp(value: Date) {
+  const local = new Date(value.getTime() - (value.getTimezoneOffset() * 60_000));
+  return local.toISOString().slice(0, 19);
+}
+
+function taskOffsetTimestamp(value: Date, offsetMinutes: number) {
+  const sign = offsetMinutes >= 0 ? "+" : "-";
+  const absolute = Math.abs(offsetMinutes);
+  const hours = String(Math.floor(absolute / 60)).padStart(2, "0");
+  const minutes = String(absolute % 60).padStart(2, "0");
+  const shifted = new Date(value.getTime() + (offsetMinutes * 60_000)).toISOString().slice(0, 23);
+  return `${shifted}${sign}${hours}:${minutes}`;
 }
 
 function referenceWindowsArgument(value: string) {
@@ -274,6 +290,7 @@ test("task install status remove is exact idempotent and preserves unrelated fix
   parseJson(runPowerShell(lifecyclePath, ["-Mode", "Install", ...common]));
 
   const xmlPath = path.join(fixtureRoot, "scheduled-task.xml");
+  const currentBoundary = taskLocalTimestamp(new Date(Date.now() - 60_000));
   const exactXml = exactTaskXml({
     taskPath,
     taskName,
@@ -282,12 +299,22 @@ test("task install status remove is exact idempotent and preserves unrelated fix
     powershellPath: process.execPath,
     principalUser: "fixture-user",
     port: 43128,
+    startBoundary: currentBoundary,
   });
   const xmlCommon = [...taskArguments, "-FixtureTaskXmlPath", xmlPath, "-Json"];
-  const correctTimeTrigger = "<TimeTrigger><Enabled>true</Enabled><StartBoundary>2026-07-21T00:00:00</StartBoundary><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>";
+  const boundaryElement = `<StartBoundary>${currentBoundary}</StartBoundary>`;
+  const correctTimeTrigger = `<TimeTrigger><Enabled>true</Enabled>${boundaryElement}<Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>`;
   expect(exactXml).toContain(correctTimeTrigger);
   writeFileSync(xmlPath, exactXml);
   expect(parseJson(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]))).toMatchObject({ exact: true });
+  const activeBoundaryForms = [
+    new Date(Date.now() - (30 * 24 * 60 * 60_000)).toISOString(),
+    taskOffsetTimestamp(new Date(Date.now() - 60_000), 9 * 60),
+  ];
+  for (const activeBoundary of activeBoundaryForms) {
+    writeFileSync(xmlPath, exactXml.replace(boundaryElement, `<StartBoundary>${activeBoundary}</StartBoundary>`));
+    expect(parseJson(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]))).toMatchObject({ exact: true });
+  }
   const normalizedExportXml = exactXml
     .replace("<Author>fixture-service\\operator</Author>", "")
     .replace("<Date>2026-07-21T00:00:00.000Z</Date>", "");
@@ -315,6 +342,8 @@ test("task install status remove is exact idempotent and preserves unrelated fix
   writeFileSync(xmlPath, windowsImplicitStopAtDurationEndXml);
   expect(parseJson(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]))).toMatchObject({ exact: true });
   const rejectedXml = [
+    exactXml.replace(boundaryElement, `<StartBoundary>${new Date(Date.now() + (24 * 60 * 60_000)).toISOString()}</StartBoundary>`),
+    exactXml.replace(boundaryElement, `<StartBoundary>${new Date(Date.now() - (3651 * 24 * 60 * 60_000)).toISOString()}</StartBoundary>`),
     exactXml.replace("<BootTrigger><Enabled>true</Enabled>", "<BootTrigger><Enabled>false</Enabled>"),
     exactXml.replace("<AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled>", "<AllowStartOnDemand>true</AllowStartOnDemand><Enabled>false</Enabled>"),
     exactXml.replace(correctTimeTrigger, "<TimeTrigger><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>2026-07-21T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>"),
