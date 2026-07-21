@@ -15,6 +15,8 @@
 
 `validate` requires `--manifest`, `--manifest-sha256`, `--trace-file`, and one `--footage-file alias=path` per footage reference. The validator hashes those files; file paths are never emitted.
 
+The trace file must be the alias-only `wedig.phase5.trace.v1` JSON exported by `phase5-trace-export`. Its task/run/artifact/review/publication chain and final checksum must match this evidence. Each footage path must end in `.webm` or `.mp4` and contain the corresponding EBML/WebM or ISO BMFF `ftyp` container structure, not renamed text or JSON.
+
 `validate-rehearsal` accepts only the manifest inputs. Machine/fresh-GitHub, trace, and footage proof must remain explicitly pending and not claimable; rehearsal never closes OPS-05.
 
 ## Evidence JSON

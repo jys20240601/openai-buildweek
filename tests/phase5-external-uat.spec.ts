@@ -422,6 +422,14 @@ function webmFixture() {
   ]);
 }
 
+function mp4Fixture() {
+  return Buffer.concat([
+    Buffer.from("000000186674797069736f6d0000000069736f6d6d703432", "hex"),
+    Buffer.from("000000306d646174", "hex"),
+    Buffer.alloc(40, 0x2a),
+  ]);
+}
+
 function candidateManifest(): ValidatorProof & { cleanup: () => void; readinessPath: string } {
   const manifestPath = path.resolve(process.env.WEDIG_RELEASE_MANIFEST_PATH || "release/wedig-release.json");
   const digestPath = `${manifestPath}.sha256`;
@@ -987,6 +995,16 @@ test("phase5 validator rejects forged trace exports and fake media containers", 
   };
   expect(validator(testInfo, externalEvidence(disguisedProof), disguisedProof).status,
     "WebM bytes with an unsupported extension unexpectedly passed").not.toBe(0);
+
+  const mp4Path = testInfo.outputPath("recording-proof.mp4");
+  writeFileSync(mp4Path, mp4Fixture());
+  const mp4Proof = {
+    ...proof,
+    footagePaths: [{ fileAlias: "recording-01", path: mp4Path }],
+  };
+  const acceptedMp4 = validator(testInfo, externalEvidence(mp4Proof), mp4Proof);
+  expect(acceptedMp4.status, acceptedMp4.stderr || acceptedMp4.stdout).toBe(0);
+  expect(acceptedMp4.stdout).not.toContain(mp4Path);
 });
 
 test("phase5 evidence privacy contract distinguishes rehearsal from external proof", async ({}, testInfo) => {

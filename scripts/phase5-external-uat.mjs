@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { extname } from "node:path";
 
 const ROOT_KEYS = [
   "schemaVersion",
@@ -74,6 +75,44 @@ const EXPECTED_COMPATIBILITY = {
   codex: ">=0.144.0 <1.0.0",
   connector: ">=1.0.0 <2.0.0",
 };
+const EXPORTED_TRACE_SCHEMA = "wedig.phase5.trace.v1";
+const EXPORTED_TRACE_KEYS = [
+  "schemaVersion", "window", "actors", "requests", "receipts", "correlations", "audits", "events",
+  "runs", "tasks", "lineages", "artifacts", "reviews", "publications", "outcome",
+];
+const EXPORTED_TRACE_SHAPES = {
+  actors: ["alias", "role"],
+  requests: ["alias", "timestamp"],
+  receipts: ["alias", "capability", "firstSequence", "lastSequence", "timestamp"],
+  correlations: ["alias"],
+  audits: ["alias", "request", "actor", "action", "targetType", "target", "outcome", "sequence", "timestamp"],
+  events: ["alias", "type", "sequence", "timestamp", "actor", "targetType", "target", "cause", "correlation", "receipt", "audit"],
+  runs: ["alias", "actor", "task", "trigger", "cause", "state", "version", "timestamp", "outcomeTimestamp"],
+  tasks: ["alias", "assignee", "creator", "receipt", "state", "version", "timestamp"],
+  lineages: ["alias"],
+  artifacts: ["alias", "producer", "task", "run", "lineage", "receipt", "revision", "version", "state", "checksum", "timestamp"],
+  reviews: ["alias", "artifact", "reviewer", "producer", "receipt", "decision", "version", "sequence", "timestamp"],
+  publications: ["alias", "artifact", "host", "receipt", "decision", "version", "sequence", "timestamp"],
+};
+const EXPORTED_TRACE_PREFIXES = {
+  actors: "actor",
+  requests: "request",
+  receipts: "receipt",
+  correlations: "correlation",
+  audits: "audit",
+  events: "event",
+  runs: "run",
+  tasks: "task",
+  lineages: "lineage",
+  artifacts: "artifact",
+  reviews: "review",
+  publications: "publication",
+};
+const TRACE_TARGET_PREFIX = new Map([
+  ["task", "task"],
+  ["agent-run", "run"],
+  ["artifact", "artifact"],
+]);
 
 const MARKDOWN_PREFIX = `# Phase 5 External UAT Evidence
 
@@ -91,6 +130,8 @@ const MARKDOWN_PREFIX = `# Phase 5 External UAT Evidence
 8. Stop the timer and record every attempt, failure, retry, blocked step, and intervention. For external validation, supply the actual trace and footage files whose aliases, byte sizes, SHA-256 values, and timestamps appear below.
 
 \`validate\` requires \`--manifest\`, \`--manifest-sha256\`, \`--trace-file\`, and one \`--footage-file alias=path\` per footage reference. The validator hashes those files; file paths are never emitted.
+
+The trace file must be the alias-only \`wedig.phase5.trace.v1\` JSON exported by \`phase5-trace-export\`. Its task/run/artifact/review/publication chain and final checksum must match this evidence. Each footage path must end in \`.webm\` or \`.mp4\` and contain the corresponding EBML/WebM or ISO BMFF \`ftyp\` container structure, not renamed text or JSON.
 
 \`validate-rehearsal\` accepts only the manifest inputs. Machine/fresh-GitHub, trace, and footage proof must remain explicitly pending and not claimable; rehearsal never closes OPS-05.
 
@@ -249,20 +290,256 @@ function proofFileFact(path, maximum, code) {
   if (!stats.isFile() || stats.size < 1 || stats.size > maximum || !Number.isSafeInteger(stats.size)) reject(code);
   const hash = createHash("sha256");
   const buffer = Buffer.allocUnsafe(1024 * 1024);
+  const prefixParts = [];
+  let prefixLength = 0;
+  let total = 0;
   let descriptor;
   try {
     descriptor = openSync(path, "r");
     let bytesRead;
     do {
       bytesRead = readSync(descriptor, buffer, 0, buffer.length, null);
-      if (bytesRead) hash.update(buffer.subarray(0, bytesRead));
+      if (bytesRead) {
+        const bytes = buffer.subarray(0, bytesRead);
+        hash.update(bytes);
+        total += bytesRead;
+        if (prefixLength < 64 * 1024) {
+          const copied = Buffer.from(bytes.subarray(0, Math.min(bytes.length, (64 * 1024) - prefixLength)));
+          prefixParts.push(copied);
+          prefixLength += copied.length;
+        }
+      }
     } while (bytesRead);
   } catch {
     reject(code);
   } finally {
     if (descriptor !== undefined) try { closeSync(descriptor); } catch {}
   }
-  return { sha256: hash.digest("hex"), byteSize: stats.size };
+  if (total !== stats.size) reject(code);
+  return { sha256: hash.digest("hex"), byteSize: stats.size, prefix: Buffer.concat(prefixParts) };
+}
+
+function exportedRows(trace, name) {
+  const rows = trace[name];
+  if (!Array.isArray(rows) || rows.length < 1 || rows.length > 999) reject("trace-schema");
+  return rows.map((value, index) => {
+    const row = record(value, "trace-schema");
+    exact(row, EXPORTED_TRACE_SHAPES[name], "trace-schema");
+    const expectedAlias = `${EXPORTED_TRACE_PREFIXES[name]}-${String(index + 1).padStart(3, "0")}`;
+    if (row.alias !== expectedAlias) reject("trace-schema");
+    return row;
+  });
+}
+
+function requireTraceAlias(value, aliases, nullableValue = false) {
+  if (nullableValue && value === null) return null;
+  if (typeof value !== "string" || !aliases.has(value)) reject("trace-link");
+  return value;
+}
+
+function traceTimestamp(value) {
+  text(value, ISO_UTC, "trace-schema");
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) reject("trace-schema");
+  return parsed;
+}
+
+function validateTraceExport(trace, expectedChecksum, expectedRevision) {
+  exact(trace, EXPORTED_TRACE_KEYS, "trace-schema");
+  if (trace.schemaVersion !== EXPORTED_TRACE_SCHEMA) reject("trace-schema");
+
+  const window = record(trace.window, "trace-schema");
+  exact(window, ["publicationSequence", "firstSequence", "lastSequence", "firstTimestamp", "lastTimestamp"], "trace-schema");
+  const publicationSequence = integer(window.publicationSequence, 1, "trace-schema");
+  const firstSequence = integer(window.firstSequence, 1, "trace-schema");
+  const lastSequence = integer(window.lastSequence, firstSequence, "trace-schema");
+  const firstTimestamp = traceTimestamp(window.firstTimestamp);
+  const lastTimestamp = traceTimestamp(window.lastTimestamp);
+  if (lastTimestamp < firstTimestamp) reject("trace-chain");
+
+  const collections = Object.fromEntries(Object.keys(EXPORTED_TRACE_SHAPES).map((name) => [name, exportedRows(trace, name)]));
+  const aliases = Object.fromEntries(Object.entries(collections).map(([name, rows]) => [name, new Set(rows.map((row) => row.alias))]));
+  const allAliases = new Set(Object.values(aliases).flatMap((values) => [...values]));
+  if (allAliases.size !== Object.values(collections).reduce((sum, rows) => sum + rows.length, 0)) reject("trace-schema");
+
+  for (const actor of collections.actors) text(actor.role, IDENTIFIER, "trace-schema");
+  if (collections.actors.filter((actor) => actor.role === "host").length !== 1) reject("trace-chain");
+  for (const request of collections.requests) traceTimestamp(request.timestamp);
+  for (const receipt of collections.receipts) {
+    text(receipt.capability, IDENTIFIER, "trace-schema");
+    const start = integer(receipt.firstSequence, 1, "trace-schema");
+    const end = integer(receipt.lastSequence, start, "trace-schema");
+    if (start < firstSequence || end > lastSequence) reject("trace-chain");
+    traceTimestamp(receipt.timestamp);
+  }
+
+  const targetAlias = (targetType, target) => {
+    const prefix = TRACE_TARGET_PREFIX.get(targetType);
+    if (!prefix || typeof target !== "string" || !target.startsWith(`${prefix}-`) || !allAliases.has(target)) reject("trace-link");
+  };
+  for (const audit of collections.audits) {
+    requireTraceAlias(audit.request, aliases.requests);
+    requireTraceAlias(audit.actor, aliases.actors);
+    text(audit.action, IDENTIFIER, "trace-schema");
+    text(audit.outcome, IDENTIFIER, "trace-schema");
+    targetAlias(audit.targetType, audit.target);
+    integer(audit.sequence, 1, "trace-schema");
+    traceTimestamp(audit.timestamp);
+  }
+
+  const eventByAlias = new Map();
+  let previousSequence = firstSequence - 1;
+  let previousTimestamp = firstTimestamp;
+  for (const event of collections.events) {
+    text(event.type, IDENTIFIER, "trace-schema");
+    const sequence = integer(event.sequence, firstSequence, "trace-schema");
+    const timestamp = traceTimestamp(event.timestamp);
+    if (sequence <= previousSequence || sequence > lastSequence || timestamp < previousTimestamp || timestamp < firstTimestamp || timestamp > lastTimestamp) reject("trace-chain");
+    requireTraceAlias(event.actor, aliases.actors);
+    targetAlias(event.targetType, event.target);
+    requireTraceAlias(event.correlation, aliases.correlations);
+    const receiptAlias = requireTraceAlias(event.receipt, aliases.receipts);
+    requireTraceAlias(event.audit, aliases.audits, true);
+    const cause = requireTraceAlias(event.cause, aliases.events, true);
+    if (cause !== null && (!eventByAlias.has(cause) || eventByAlias.get(cause).sequence >= sequence)) reject("trace-chain");
+    const receipt = collections.receipts.find((row) => row.alias === receiptAlias);
+    if (!receipt || sequence < receipt.firstSequence || sequence > receipt.lastSequence) reject("trace-chain");
+    eventByAlias.set(event.alias, event);
+    previousSequence = sequence;
+    previousTimestamp = timestamp;
+  }
+  const firstEvent = collections.events[0], lastEvent = collections.events.at(-1);
+  if (firstEvent.sequence !== firstSequence || lastEvent.sequence !== lastSequence ||
+    firstEvent.timestamp !== window.firstTimestamp || lastEvent.timestamp !== window.lastTimestamp) reject("trace-chain");
+
+  for (const run of collections.runs) {
+    requireTraceAlias(run.actor, aliases.actors);
+    requireTraceAlias(run.task, aliases.tasks);
+    requireTraceAlias(run.trigger, aliases.events);
+    requireTraceAlias(run.cause, aliases.events);
+    text(run.state, IDENTIFIER, "trace-schema");
+    integer(run.version, 0, "trace-schema");
+    if (traceTimestamp(run.outcomeTimestamp) < traceTimestamp(run.timestamp)) reject("trace-chain");
+  }
+  for (const task of collections.tasks) {
+    requireTraceAlias(task.assignee, aliases.actors);
+    requireTraceAlias(task.creator, aliases.actors);
+    requireTraceAlias(task.receipt, aliases.receipts);
+    text(task.state, IDENTIFIER, "trace-schema");
+    integer(task.version, 0, "trace-schema");
+    traceTimestamp(task.timestamp);
+  }
+  for (const artifact of collections.artifacts) {
+    requireTraceAlias(artifact.producer, aliases.actors);
+    requireTraceAlias(artifact.task, aliases.tasks);
+    requireTraceAlias(artifact.run, aliases.runs);
+    requireTraceAlias(artifact.lineage, aliases.lineages);
+    requireTraceAlias(artifact.receipt, aliases.receipts);
+    integer(artifact.revision, 1, "trace-schema");
+    integer(artifact.version, 1, "trace-schema");
+    text(artifact.state, IDENTIFIER, "trace-schema");
+    text(artifact.checksum, SHA256, "trace-schema");
+    traceTimestamp(artifact.timestamp);
+  }
+  for (const review of collections.reviews) {
+    requireTraceAlias(review.artifact, aliases.artifacts);
+    requireTraceAlias(review.reviewer, aliases.actors);
+    requireTraceAlias(review.producer, aliases.actors);
+    requireTraceAlias(review.receipt, aliases.receipts);
+    text(review.decision, IDENTIFIER, "trace-schema");
+    integer(review.version, 1, "trace-schema");
+    integer(review.sequence, firstSequence, "trace-schema");
+    traceTimestamp(review.timestamp);
+    if (review.reviewer === review.producer) reject("trace-chain");
+  }
+  for (const publication of collections.publications) {
+    requireTraceAlias(publication.artifact, aliases.artifacts);
+    requireTraceAlias(publication.host, aliases.actors);
+    requireTraceAlias(publication.receipt, aliases.receipts);
+    text(publication.decision, IDENTIFIER, "trace-schema");
+    integer(publication.version, 1, "trace-schema");
+    integer(publication.sequence, firstSequence, "trace-schema");
+    traceTimestamp(publication.timestamp);
+  }
+
+  const outcome = record(trace.outcome, "trace-schema");
+  exact(outcome, ["state", "artifact", "publication", "checksum", "sequence", "timestamp"], "trace-schema");
+  if (outcome.state !== "published") reject("trace-chain");
+  requireTraceAlias(outcome.artifact, aliases.artifacts);
+  requireTraceAlias(outcome.publication, aliases.publications);
+  text(outcome.checksum, SHA256, "trace-schema");
+  const outcomeSequence = integer(outcome.sequence, firstSequence, "trace-schema");
+  traceTimestamp(outcome.timestamp);
+
+  const artifact = collections.artifacts.find((row) => row.alias === outcome.artifact);
+  const review = collections.reviews.find((row) => row.artifact === outcome.artifact && row.decision === "approved");
+  const publication = collections.publications.find((row) => row.alias === outcome.publication && row.artifact === outcome.artifact && row.decision === "publish");
+  if (!artifact || !review || !publication || artifact.producer !== review.producer ||
+    publication.host !== collections.actors.find((actor) => actor.role === "host")?.alias ||
+    artifact.checksum !== expectedChecksum || outcome.checksum !== expectedChecksum || artifact.revision !== expectedRevision ||
+    publication.sequence !== publicationSequence || publication.sequence !== outcomeSequence || publication.timestamp !== outcome.timestamp ||
+    review.sequence >= publication.sequence) reject("trace-chain");
+
+  const requiredEvent = (type) => {
+    const matches = collections.events.filter((event) => event.type === type);
+    if (matches.length !== 1) reject("trace-chain");
+    return matches[0];
+  };
+  const taskCreated = requiredEvent("task.created");
+  const runClaimed = requiredEvent("agent.run.claimed");
+  const runDone = requiredEvent("agent.run.transitioned");
+  const revisionSubmitted = requiredEvent("artifact.revision_submitted");
+  const reviewRecorded = requiredEvent("artifact.review_recorded");
+  const publicationDecided = requiredEvent("artifact.publication_decided");
+  const run = collections.runs.find((row) => row.alias === artifact.run);
+  const task = collections.tasks.find((row) => row.alias === artifact.task);
+  if (!taskCreated || !runClaimed || !runDone || !revisionSubmitted || !reviewRecorded || !publicationDecided ||
+    !run || !task || run.state !== "done" || task.state !== "done" || run.actor !== artifact.producer ||
+    task.assignee !== artifact.producer || taskCreated.actor !== task.creator || runClaimed.actor !== run.actor || runDone.actor !== run.actor ||
+    revisionSubmitted.actor !== artifact.producer || reviewRecorded.actor !== review.reviewer || publicationDecided.actor !== publication.host ||
+    taskCreated.target !== artifact.task || runClaimed.target !== artifact.run || runDone.target !== artifact.run ||
+    revisionSubmitted.target !== artifact.alias || reviewRecorded.target !== artifact.alias || publicationDecided.target !== artifact.alias ||
+    runClaimed.correlation !== runDone.correlation || revisionSubmitted.correlation !== reviewRecorded.correlation ||
+    revisionSubmitted.correlation !== publicationDecided.correlation ||
+    !(taskCreated.sequence < runClaimed.sequence && runClaimed.sequence < runDone.sequence && runDone.sequence < revisionSubmitted.sequence &&
+      revisionSubmitted.sequence < reviewRecorded.sequence && reviewRecorded.sequence === review.sequence &&
+      publicationDecided.sequence === publication.sequence)) reject("trace-chain");
+}
+
+function traceProofFact(path, expectedChecksum, expectedRevision) {
+  const bytes = readBounded(path, 256 * 1024 * 1024, "trace-proof-input");
+  const trace = parseJson(bytes.toString("utf8"), "trace-proof-input");
+  validateTraceExport(trace, expectedChecksum, expectedRevision);
+  return { sha256: createHash("sha256").update(bytes).digest("hex"), byteSize: bytes.length };
+}
+
+function validateFootageContainer(path, fact) {
+  if (fact.byteSize < 64) reject("footage-container");
+  const extension = extname(path).toLowerCase();
+  const prefix = fact.prefix;
+  if (extension === ".webm") {
+    const ebml = Buffer.from([0x1a, 0x45, 0xdf, 0xa3]);
+    const docType = Buffer.from([0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d]);
+    const segment = Buffer.from([0x18, 0x53, 0x80, 0x67]);
+    if (!prefix.subarray(0, 4).equals(ebml) || prefix.indexOf(docType) < 4 || prefix.indexOf(segment) < 4) reject("footage-container");
+    return;
+  }
+  if (extension === ".mp4") {
+    if (prefix.length < 24 || prefix.toString("ascii", 4, 8) !== "ftyp") reject("footage-container");
+    const ftypSize = prefix.readUInt32BE(0);
+    if (ftypSize < 16 || ftypSize > fact.byteSize || ftypSize > prefix.length || !/^[\x20-\x7e]{4}$/.test(prefix.toString("ascii", 8, 12))) reject("footage-container");
+    let offset = ftypSize, mediaBox = false;
+    while (offset + 8 <= prefix.length) {
+      const size = prefix.readUInt32BE(offset);
+      const type = prefix.toString("ascii", offset + 4, offset + 8);
+      if (size < 8 || offset + size > fact.byteSize) break;
+      if (type === "moov" || type === "mdat") { mediaBox = true; break; }
+      offset += size;
+    }
+    if (!mediaBox) reject("footage-container");
+    return;
+  }
+  reject("footage-container");
 }
 
 function parseManifest(manifestPath, digestPath, command) {
@@ -440,7 +717,7 @@ function validate(raw, command, proofInputs) {
     text(trace.sha256, SHA256, "trace-sha256");
     integer(trace.byteSize, 1, "trace-byte-size");
     if (!proofInputs.tracePath) reject("trace-proof-input");
-    const actualTrace = proofFileFact(proofInputs.tracePath, 256 * 1024 * 1024, "trace-proof-input");
+    const actualTrace = traceProofFact(proofInputs.tracePath, result.artifactSha256, result.artifactRevision);
     if (actualTrace.sha256 !== trace.sha256 || actualTrace.byteSize !== trace.byteSize) reject("trace-proof-mismatch");
     if (footage.proofStatus !== "verified" || boolean(footage.claimable, "footage-claimable") !== true || footage.references.length < 1) reject("footage-incomplete");
     if (proofInputs.footage.size !== footage.references.length) reject("footage-proof-input");
@@ -454,6 +731,7 @@ function validate(raw, command, proofInputs) {
       if (!proofPath) reject("footage-proof-input");
       const actualFootage = proofFileFact(proofPath, 20 * 1024 * 1024 * 1024, "footage-proof-input");
       if (actualFootage.sha256 !== reference.sha256 || actualFootage.byteSize !== reference.byteSize) reject("footage-proof-mismatch");
+      validateFootageContainer(proofPath, actualFootage);
       if (!Array.isArray(reference.timestamps) || reference.timestamps.length < 1 || reference.timestamps.length > 40) reject("footage-timestamps");
       for (const timestampValue of reference.timestamps) {
         const timestamp = record(timestampValue, "footage-timestamp");
