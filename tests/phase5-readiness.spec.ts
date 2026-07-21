@@ -645,6 +645,22 @@ test("readiness always emits five safe rows and atomically retains the last comp
   expect(Object.keys(snapshot.checks)).toEqual(["application", "database", "artifactStorage", "connectorCompatibility", "publicOrigin"]);
   expect(Object.values(snapshot.checks).every((value) => JSON.stringify(value) === '{"state":"ready"}')).toBe(true);
 
+  const relativeNodeConfigPath = path.join(fixtureRoot, "readiness-relative-node.json");
+  writeFileSync(relativeNodeConfigPath, `${JSON.stringify({ ...readinessSettings, nodeExecutable: "node" }, null, 2)}\n`);
+  const relativeNode = runPowerShell(readinessPath, ["-SettingsPath", relativeNodeConfigPath, "-Json"]);
+  expect(relativeNode.status, "readiness resolved Node through PATH instead of requiring a canonical absolute executable").not.toBe(0);
+  expect(`${relativeNode.stdout}${relativeNode.stderr}`).toContain("The readiness Node executable is invalid.");
+
+  const forgedNodePath = path.join(fixtureRoot, "forged-node.cmd");
+  writeFileSync(forgedNodePath, `@echo off\r\necho release-v${process.versions.node}-canary\r\n`);
+  const forgedNodeConfigPath = path.join(fixtureRoot, "readiness-forged-node.json");
+  writeFileSync(forgedNodeConfigPath, `${JSON.stringify({ ...readinessSettings, nodeExecutable: forgedNodePath }, null, 2)}\n`);
+  const forgedNode = runPowerShell(readinessPath, ["-SettingsPath", forgedNodeConfigPath, "-Json"]);
+  expect(forgedNode.status).not.toBe(0);
+  const forgedNodeResult = JSON.parse(forgedNode.stdout.trim()) as { rows: Array<{ key: string; state: string }> };
+  expect(forgedNodeResult.rows.find((row) => row.key === "connectorCompatibility")?.state,
+    "readiness extracted an embedded semver from forged Node --version output").toBe("failed");
+
   const previous = readFileSync(snapshotPath, "utf8");
   const interrupted = runPowerShell(readinessPath, ["-SettingsPath", configPath, "-Json", "-SimulatePublishFailure"]);
   expect(interrupted.status).not.toBe(0);
