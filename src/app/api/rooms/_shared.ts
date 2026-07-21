@@ -67,6 +67,7 @@ export function caught(error:unknown){
   if(message==="DEPENDENCY_CYCLE")return fail("Task dependencies contain a cycle",409,"DEPENDENCY_CYCLE");
   if(message==="CONFLICT")return fail("Conflicting decision",409);
   if(message==="WAKEUP_NOT_FOUND"||message==="RUN_NOT_FOUND")return fail("Run work not found",404,"NOT_FOUND");
+  if(message==="MEMBER_NOT_FOUND")return fail("Member not found",404,"NOT_FOUND");
   if(message==="WAKEUP_UNAVAILABLE")return fail("Run work is no longer available",409,"CLAIM_CONFLICT");
   if(message==="FENCE_MISMATCH")return fail("Run fence is stale",409,"STALE_FENCE");
   if(message==="CLAIM_COMMAND_MISMATCH")return fail("Run claim identity does not match",409,"CLAIM_COMMAND_MISMATCH");
