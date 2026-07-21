@@ -291,3 +291,40 @@ test("stable reader rejects an ancestor junction swap even when the file identit
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: root, encoding: "utf8" });
   expect(result.stdout).toBe("ANCESTOR_TOCTOU");
 });
+
+test("standalone fresh judge attempt is release-bound and fail-closed", () => {
+  const evidenceFile = write("fresh-judge-evidence", {
+    observer: "person-judge-001", result: "first independently reproduced result", roomAlias: "room-public-001",
+  });
+  const evidenceBytes = readFileSync(evidenceFile);
+  const attemptFile = write("fresh-judge-attempt", {
+    schemaVersion: "wedig.phase6.judge-attempt.v1",
+    attemptId: "judge-attempt-001",
+    issuedContractSha256: digest(readFileSync(fixture.issuedPath)),
+    releaseManifestSha256: fixture.releaseSha256,
+    rubricSha256: digest(readFileSync(path.join(root, "evaluation", "rubric-v1.json"))),
+    startedAt: "2026-07-22T00:02:00.000Z",
+    completedAt: "2026-07-22T00:07:00.000Z",
+    status: "succeeded",
+    elapsedMs: 300000,
+    identity: { personAlias: "person-judge-001", githubAlias: "github-judge-001", agentAlias: "agent-judge-001" },
+    steps: ["open-site", "join-room", "connect-codex", "execute-task", "review-result", "inspect-evidence"].map((action, index) => ({
+      sequence: index + 1, action, status: "passed", evidenceRef: "judge:evidence-001",
+    })),
+    evidenceIndex: [{
+      ref: "judge:evidence-001", path: relative(evidenceFile), sha256: digest(evidenceBytes), byteSize: evidenceBytes.byteLength,
+    }],
+    limitations: ["One fresh judge account on the frozen release; not a population-level usability claim."],
+  });
+  const attemptDigest = `${attemptFile}.sha256`;
+  writeFileSync(attemptDigest, `${digest(readFileSync(attemptFile))}\n`);
+  const args = [
+    "judge-attempt", "--input", attemptFile, "--attempt-digest", attemptDigest,
+    "--issued", fixture.issuedPath, ...issuedArgs(), ...releaseArgs(),
+  ];
+  const valid = run(args);
+  expect(valid.status, valid.stderr).toBe(0);
+
+  writeFileSync(attemptDigest, `${"f".repeat(64)}\n`);
+  expectRejected(run(args), "JUDGE_ATTEMPT_DIGEST");
+});
