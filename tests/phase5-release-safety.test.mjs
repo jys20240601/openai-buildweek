@@ -277,41 +277,97 @@ function externalEvidence(prepared, tracePath, footagePath, artifactBytes) {
 }
 
 function traceEvidence(artifactBytes) {
-  const firstTimestamp = "2026-07-22T00:00:00.000Z", lastTimestamp = "2026-07-22T00:07:00.000Z";
+  const base = Date.now() - 175_000;
+  const times = Array.from({ length: 7 }, (_, index) => new Date(base + (index * 8_000)).toISOString());
   const checksum = sha256(artifactBytes);
   return {
     schemaVersion: "wedig.phase5.trace.v1",
-    window: { publicationSequence: 7, firstSequence: 1, lastSequence: 7, firstTimestamp, lastTimestamp },
+    window: { publicationSequence: 7, firstSequence: 1, lastSequence: 7, firstTimestamp: times[0], lastTimestamp: times[6] },
     actors: [{ alias: "actor-001", role: "host" }, { alias: "actor-002", role: "member" }, { alias: "actor-003", role: "member" }],
-    requests: [{ alias: "request-001", timestamp: firstTimestamp }],
-    receipts: [{ alias: "receipt-001", capability: "artifact.publish", firstSequence: 1, lastSequence: 7, timestamp: firstTimestamp }],
-    correlations: [{ alias: "correlation-001" }],
-    audits: [{ alias: "audit-001", request: "request-001", actor: "actor-001", action: "publish", targetType: "artifact", target: "artifact-001", outcome: "allowed", sequence: 7, timestamp: lastTimestamp }],
-    events: [
-      { alias: "event-001", type: "task.created", sequence: 1, timestamp: firstTimestamp, actor: "actor-001", targetType: "task", target: "task-001", cause: null, correlation: "correlation-001", receipt: "receipt-001", audit: null },
-      { alias: "event-002", type: "agent.run.claimed", sequence: 2, timestamp: "2026-07-22T00:01:00.000Z", actor: "actor-002", targetType: "agent-run", target: "run-001", cause: "event-001", correlation: "correlation-001", receipt: "receipt-001", audit: null },
-      { alias: "event-003", type: "agent.run.transitioned", sequence: 3, timestamp: "2026-07-22T00:02:00.000Z", actor: "actor-002", targetType: "agent-run", target: "run-001", cause: "event-002", correlation: "correlation-001", receipt: "receipt-001", audit: null },
-      { alias: "event-004", type: "artifact.submitted", sequence: 4, timestamp: "2026-07-22T00:03:00.000Z", actor: "actor-002", targetType: "artifact", target: "artifact-001", cause: "event-003", correlation: "correlation-001", receipt: "receipt-001", audit: null },
-      { alias: "event-005", type: "artifact.revision_submitted", sequence: 5, timestamp: "2026-07-22T00:04:00.000Z", actor: "actor-002", targetType: "artifact", target: "artifact-001", cause: "event-004", correlation: "correlation-001", receipt: "receipt-001", audit: null },
-      { alias: "event-006", type: "artifact.review_recorded", sequence: 6, timestamp: "2026-07-22T00:05:00.000Z", actor: "actor-003", targetType: "artifact", target: "artifact-001", cause: "event-005", correlation: "correlation-001", receipt: "receipt-001", audit: null },
-      { alias: "event-007", type: "artifact.publication_decided", sequence: 7, timestamp: lastTimestamp, actor: "actor-001", targetType: "artifact", target: "artifact-001", cause: "event-006", correlation: "correlation-001", receipt: "receipt-001", audit: "audit-001" },
+    requests: [
+      { alias: "request-001", timestamp: times[0] },
+      { alias: "request-002", timestamp: times[5] },
+      { alias: "request-003", timestamp: times[6] },
     ],
-    runs: [{ alias: "run-001", actor: "actor-002", task: "task-001", trigger: "event-001", cause: "event-001", state: "done", version: 2, timestamp: firstTimestamp, outcomeTimestamp: "2026-07-22T00:02:00.000Z" }],
-    tasks: [{ alias: "task-001", assignee: "actor-002", creator: "actor-001", receipt: "receipt-001", state: "done", version: 2, timestamp: "2026-07-22T00:02:00.000Z" }],
+    receipts: [
+      { alias: "receipt-001", capability: "task.create", firstSequence: 1, lastSequence: 1, timestamp: times[0] },
+      { alias: "receipt-002", capability: "run.claim", firstSequence: 2, lastSequence: 2, timestamp: times[1] },
+      { alias: "receipt-003", capability: "run.transition", firstSequence: 3, lastSequence: 3, timestamp: times[2] },
+      { alias: "receipt-004", capability: "artifact.submit", firstSequence: 4, lastSequence: 5, timestamp: times[3] },
+      { alias: "receipt-005", capability: "artifact.review", firstSequence: 6, lastSequence: 6, timestamp: times[5] },
+      { alias: "receipt-006", capability: "artifact.publish", firstSequence: 7, lastSequence: 7, timestamp: times[6] },
+    ],
+    correlations: [{ alias: "correlation-001" }, { alias: "correlation-002" }, { alias: "correlation-003" }],
+    audits: [
+      { alias: "audit-001", request: "request-001", actor: "actor-001", action: "task.create", targetType: "task", target: "task-001", outcome: "accepted", sequence: 1, timestamp: times[0] },
+      { alias: "audit-002", request: "request-002", actor: "actor-003", action: "artifact.review", targetType: "artifact", target: "artifact-001", outcome: "accepted", sequence: 6, timestamp: times[5] },
+      { alias: "audit-003", request: "request-003", actor: "actor-001", action: "artifact.publish", targetType: "artifact", target: "artifact-001", outcome: "accepted", sequence: 7, timestamp: times[6] },
+    ],
+    events: [
+      { alias: "event-001", type: "task.created", sequence: 1, timestamp: times[0], actor: "actor-001", targetType: "task", target: "task-001", cause: null, correlation: "correlation-001", receipt: "receipt-001", audit: "audit-001" },
+      { alias: "event-002", type: "agent.run.claimed", sequence: 2, timestamp: times[1], actor: "actor-002", targetType: "agent-run", target: "run-001", cause: "event-001", correlation: "correlation-002", receipt: "receipt-002", audit: null },
+      { alias: "event-003", type: "agent.run.transitioned", sequence: 3, timestamp: times[2], actor: "actor-002", targetType: "agent-run", target: "run-001", cause: "event-001", correlation: "correlation-002", receipt: "receipt-003", audit: null },
+      { alias: "event-004", type: "artifact.submitted", sequence: 4, timestamp: times[3], actor: "actor-002", targetType: "artifact", target: "artifact-001", cause: null, correlation: "correlation-003", receipt: "receipt-004", audit: null },
+      { alias: "event-005", type: "artifact.revision_submitted", sequence: 5, timestamp: times[4], actor: "actor-002", targetType: "artifact", target: "artifact-001", cause: "event-004", correlation: "correlation-003", receipt: "receipt-004", audit: null },
+      { alias: "event-006", type: "artifact.review_recorded", sequence: 6, timestamp: times[5], actor: "actor-003", targetType: "artifact", target: "artifact-001", cause: null, correlation: "correlation-003", receipt: "receipt-005", audit: "audit-002" },
+      { alias: "event-007", type: "artifact.publication_decided", sequence: 7, timestamp: times[6], actor: "actor-001", targetType: "artifact", target: "artifact-001", cause: null, correlation: "correlation-003", receipt: "receipt-006", audit: "audit-003" },
+    ],
+    runs: [{ alias: "run-001", actor: "actor-002", task: "task-001", trigger: "event-001", cause: "event-001", state: "done", version: 2, timestamp: times[1], outcomeTimestamp: times[2] }],
+    tasks: [{ alias: "task-001", assignee: "actor-002", creator: "actor-001", receipt: "receipt-001", state: "done", version: 2, timestamp: times[2] }],
     lineages: [{ alias: "lineage-001" }],
-    artifacts: [{ alias: "artifact-001", producer: "actor-002", task: "task-001", run: "run-001", lineage: "lineage-001", receipt: "receipt-001", revision: 1, version: 1, state: "approved", checksum, timestamp: "2026-07-22T00:04:00.000Z" }],
-    reviews: [{ alias: "review-001", artifact: "artifact-001", reviewer: "actor-003", producer: "actor-002", receipt: "receipt-001", decision: "approved", version: 1, sequence: 6, timestamp: "2026-07-22T00:05:00.000Z" }],
-    publications: [{ alias: "publication-001", artifact: "artifact-001", host: "actor-001", receipt: "receipt-001", decision: "publish", version: 1, sequence: 7, timestamp: lastTimestamp }],
-    outcome: { state: "published", artifact: "artifact-001", publication: "publication-001", checksum, sequence: 7, timestamp: lastTimestamp },
+    artifacts: [{ alias: "artifact-001", producer: "actor-002", task: "task-001", run: "run-001", lineage: "lineage-001", receipt: "receipt-004", revision: 1, version: 1, state: "pending_review", checksum, timestamp: times[4] }],
+    reviews: [{ alias: "review-001", artifact: "artifact-001", reviewer: "actor-003", producer: "actor-002", receipt: "receipt-005", decision: "approved", version: 1, sequence: 6, timestamp: times[5] }],
+    publications: [{ alias: "publication-001", artifact: "artifact-001", host: "actor-001", receipt: "receipt-006", decision: "publish", version: 1, sequence: 7, timestamp: times[6] }],
+    outcome: { state: "published", artifact: "artifact-001", publication: "publication-001", checksum, sequence: 7, timestamp: times[6] },
   };
 }
 
+function ebmlSize(value) {
+  for (let width = 1; width <= 4; width += 1) {
+    if (value >= (2 ** (7 * width)) - 1) continue;
+    const bytes = Buffer.alloc(width);
+    let remaining = value;
+    for (let index = width - 1; index >= 0; index -= 1) {
+      bytes[index] = remaining & 0xff;
+      remaining = Math.floor(remaining / 256);
+    }
+    bytes[0] |= 1 << (8 - width);
+    return bytes;
+  }
+  throw new Error("Fixture EBML payload is too large");
+}
+
+function ebmlElement(id, payload) {
+  return Buffer.concat([Buffer.from(id, "hex"), ebmlSize(payload.length), payload]);
+}
+
 function webmBytes() {
-  const bytes = Buffer.alloc(4096);
-  Buffer.from([0x1a, 0x45, 0xdf, 0xa3]).copy(bytes, 0);
-  Buffer.from([0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d]).copy(bytes, 16);
-  Buffer.from([0x18, 0x53, 0x80, 0x67, 0xff]).copy(bytes, 32);
-  return bytes;
+  const duration = Buffer.alloc(8);
+  duration.writeDoubleBE(720_000, 0);
+  const header = ebmlElement("1a45dfa3", Buffer.concat([
+    ebmlElement("4286", Buffer.from([1])),
+    ebmlElement("42f7", Buffer.from([1])),
+    ebmlElement("42f2", Buffer.from([4])),
+    ebmlElement("42f3", Buffer.from([8])),
+    ebmlElement("4282", Buffer.from("webm", "ascii")),
+    ebmlElement("4287", Buffer.from([4])),
+    ebmlElement("4285", Buffer.from([2])),
+  ]));
+  const info = ebmlElement("1549a966", Buffer.concat([
+    ebmlElement("2ad7b1", Buffer.from([0x0f, 0x42, 0x40])),
+    ebmlElement("4489", duration),
+  ]));
+  const tracks = ebmlElement("1654ae6b", ebmlElement("ae", Buffer.concat([
+    ebmlElement("d7", Buffer.from([1])),
+    ebmlElement("73c5", Buffer.from([1])),
+    ebmlElement("83", Buffer.from([1])),
+    ebmlElement("86", Buffer.from("V_VP9", "ascii")),
+  ])));
+  const cluster = ebmlElement("1f43b675", Buffer.concat([
+    ebmlElement("e7", Buffer.from([0])),
+    ebmlElement("a3", Buffer.from([0x81, 0, 0, 0x80, 0])),
+  ]));
+  return Buffer.concat([header, ebmlElement("18538067", Buffer.concat([info, tracks, cluster]))]);
 }
 
 function machineSettings(cwd, prepared, nodeExecutable = process.execPath) {
