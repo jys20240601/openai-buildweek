@@ -15,8 +15,73 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 22.23.1
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run test:release
+
+  phase5-node22-evidence:
+    if: github.event_name == 'push' && startsWith(github.ref_name, 'phase5-candidate/')
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.23.1
+          cache: npm
+      - name: Clean install
+        run: npm ci
+      - name: Validate dependency tree
+        run: npm ls --all
+      - name: Install Chromium
+        run: npx playwright install chromium
+      - name: Prove disposable Scheduler round-trip
+        shell: pwsh
+        run: |
+          $id = [guid]::NewGuid().ToString()
+          $proof = & .\scripts\wedig-scheduler-roundtrip.ps1 -TaskPath "\WeDig-Phase5-Fixture-$id\" -TaskName "RoundTrip-$id" -Json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $proof.status -cne "passed") {
+            throw "The real Windows Scheduler round-trip did not pass."
+          }
+      - name: Run exact release graph
+        env:
+          WEDIG_REQUIRE_SCHEDULER_PROOF: "1"
+        run: npm run test:release
+      - name: Write deterministic CI evidence
+        shell: pwsh
+        run: |
+          $completedAt = (Get-Date).ToUniversalTime()
+          $evidence = [ordered]@{
+            schemaVersion = 1
+            artifactName = "phase5-node22-evidence"
+            workflowPath = ".github/workflows/ci.yml"
+            eventName = "${{ github.event_name }}"
+            branch = "${{ github.ref_name }}"
+            headSha = "${{ github.sha }}"
+            runId = [long]"${{ github.run_id }}"
+            runAttempt = [int]"${{ github.run_attempt }}"
+            conclusion = "success"
+            artifactExpiresAt = $completedAt.AddDays(7).ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+            runner = [ordered]@{ os = "Windows"; architecture = "${{ runner.arch }}" }
+            nodeVersion = (& node --version).Trim()
+            steps = [ordered]@{
+              npmCi = "passed"
+              dependencyTree = "passed"
+              chromiumInstall = "passed"
+              testRelease = "passed"
+              schedulerRoundTrip = "passed"
+            }
+            completedAt = $completedAt.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+          }
+          New-Item -ItemType Directory -Force -Path phase5-node22-evidence | Out-Null
+          $json = $evidence | ConvertTo-Json -Depth 8
+          [IO.File]::WriteAllText((Join-Path $PWD "phase5-node22-evidence\phase5-node22-evidence.json"), "$json`n", [Text.UTF8Encoding]::new($false))
+      - name: Upload exact-source evidence
+        uses: actions/upload-artifact@v6
+        with:
+          name: phase5-node22-evidence
+          path: phase5-node22-evidence/phase5-node22-evidence.json
+          if-no-files-found: error
+          retention-days: 7
