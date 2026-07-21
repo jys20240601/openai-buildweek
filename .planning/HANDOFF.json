@@ -1,0 +1,68 @@
+{
+  "version": "1.0",
+  "timestamp": "2026-07-21T01:35:00.000Z",
+  "phase": "03",
+  "phase_name": "Resident Connector and Observable Two-Agent Loop",
+  "phase_dir": ".planning/phases/03-resident-connector-and-observable-two-agent-loop",
+  "plan": 3,
+  "task": 0,
+  "total_tasks": 3,
+  "status": "paused",
+  "completed_tasks": [],
+  "remaining_tasks": [
+    {
+      "id": 1,
+      "name": "Pin approval-mode, JSONL reducer, spawn, and bounded stop contracts",
+      "status": "not_started"
+    },
+    {
+      "id": 2,
+      "name": "Deliver shell-free spawn with MCP approval mode",
+      "status": "not_started"
+    },
+    {
+      "id": 3,
+      "name": "Reduce JSONL events into run supervision and tool-action counts",
+      "status": "not_started"
+    }
+  ],
+  "blockers": [],
+  "async_jobs": [],
+  "human_actions_pending": [
+    {
+      "action": "Confirm the real Devpost submission deadline",
+      "detail": "Repo docs (02. output/repo-submission-readiness.md:48 and 02. output/devpost-submission-draft.md:150) both record 'July 21, 2026 at 5:00pm PT', which is 2026-07-22 09:00 KST — not 17:00 KST the same day. The user was operating on the KST reading. Only the user can check the Devpost project page.",
+      "owner": "user"
+    },
+    {
+      "action": "Submit the Devpost entry (DRAFT -> Submit project)",
+      "detail": "The entry is saved through the finalization screen but still DRAFT. Requires agreeing to Official Rules and pressing Submit. Owner-only per PROJECT.md; roughly 5 minutes. This is the only real submission blocker — all technical assets verified live.",
+      "owner": "user"
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Phase 3 execution returns to Codex starting at wave 2, because WeDig is an OpenAI Codex Build Week entry and Codex must be the primary building agent.",
+      "rationale": "The submission is judged as Codex-built work; Claude orchestration should not replace Codex implementation.",
+      "phase": "03"
+    },
+    {
+      "decision": "Routing eligibility and causal budgets are decided by server policy alone; contract ratification is gated to the browser credential class.",
+      "rationale": "A resident agent holding a host member's room-agent credential must not be able to ratify the contract it just proposed.",
+      "phase": "03"
+    },
+    {
+      "decision": "The connector's acknowledged event cursor persists server-side in connector_sessions.acked_event_sequence, never in a local file.",
+      "rationale": "Plan 03-13 restarts a connector with empty process memory; a local cursor would pass 03-06's own tests and fail at the end of the phase.",
+      "phase": "03"
+    }
+  ],
+  "uncommitted_files": [
+    ".planning/config.json",
+    "next-env.d.ts",
+    "graphify-out/",
+    ".claude/"
+  ],
+  "next_action": "Execute Plan 03-03 (wave 2 critical path), then 03-04 and 03-05, continuing sequentially through wave 8. Run the build/full-test gate after each wave, then the Phase 3 code-review, regression, verifier, and tracking gates.",
+  "context_notes": "Claude took over from Codex at 508bf50 this morning because Codex reached ~90% context, completed Phase 2 (12/12 plans, UAT signed off, phase marked complete), then planned Phase 3 (13 plans across 8 waves) and executed wave 1. The user has asked for execution to return to Codex from here so the Build Week entry stays Codex-built. Wave 1 is merged and green: typecheck/build/npm test all exit 0 at 90 passed / 43 skipped. The 43 skips are by design — 37 are the fixture-bound phase2-events suite (runs under npm run test:phase2) and 6 are Phase 3 harness tests that skip outside their harness."
+}

@@ -4,11 +4,11 @@ milestone: v1.0
 milestone_name: milestone
 current_phase: 3
 current_phase_name: Resident Connector and Observable Two-Agent Loop
-status: planning
-stopped_at: Phase 2 gates complete — code review (4 blockers fixed), regression, and verifier all run. Verifier returned human_needed with 13/13 must-haves verified and no gaps; 3 items await human sign-off in 02-UAT.md. Phase intentionally NOT marked complete.
+status: executing
+stopped_at: Phase 3 wave 1 merged and green - handing execution back to Codex at wave 2
 last_updated: "2026-07-21T00:12:56.838Z"
 last_activity: 2026-07-21
-last_activity_desc: Phase 2 complete, transitioned to Phase 3
+last_activity_desc: Phase 3 planned (13 plans, 8 waves); wave 1 executed and merged
 progress:
   total_phases: 2
   completed_phases: 2
