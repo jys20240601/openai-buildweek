@@ -49,8 +49,8 @@ function contained(candidate: string, root: string) {
   return relative === "" || relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
-function fixtureRoot(testInfo: TestInfo, label: string) {
-  const root = path.resolve(testInfo.outputPath(`${label}-${randomUUID()}`));
+function fixtureRoot(_testInfo: TestInfo, label: string) {
+  const root = path.resolve(testResultsRoot, `p5-bkp-${label}-${randomUUID().slice(0, 8)}`);
   expect(contained(root, testResultsRoot), `fixture root escaped test-results: ${root}`).toBe(true);
   mkdirSync(root, { recursive: true });
   return root;
@@ -382,7 +382,7 @@ test("backup concurrent snapshot is exact and destination retries are byte immut
   }
 });
 
-test("backup verification rejects missing extra tampered manifest and escape inputs", ({}, testInfo) => {
+test("snapshot verification rejects missing extra tampered manifest and escape inputs", ({}, testInfo) => {
   const fixture = createValidSnapshot(testInfo, "tamper");
   try {
     expectCliSuccess(runCli(verifyArgs(fixture.snapshotPath)));
@@ -476,7 +476,7 @@ test("restore drill proves representative download in an isolated target", ({}, 
   }
 });
 
-test("restore destination safety refuses production path port and symlink escape", ({}, testInfo) => {
+test("restore safety refuses production path port and symlink escape", ({}, testInfo) => {
   const fixture = createValidSnapshot(testInfo, "restore-safety");
   const restoreRoot = path.join(fixture.root, "restores");
   mkdirSync(restoreRoot);
