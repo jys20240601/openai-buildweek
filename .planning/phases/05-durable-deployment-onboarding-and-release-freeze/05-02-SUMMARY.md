@@ -63,7 +63,7 @@ coverage:
     human_judgment: true
     rationale: "The plan explicitly retains the real credential, reboot, and pre-login proof for Plan 05-07 so live production is not disturbed during automated execution."
 
-duration: 76min
+duration: 104min
 completed: 2026-07-21
 status: complete
 ---
@@ -74,9 +74,9 @@ status: complete
 
 ## Performance
 
-- **Duration:** 76 min
+- **Duration:** 104 min
 - **Started:** 2026-07-21T13:24:06Z
-- **Completed:** 2026-07-21T14:40:27Z
+- **Completed:** 2026-07-21T15:08:19Z
 - **Tasks:** 3
 - **Files modified:** 4
 
@@ -98,18 +98,22 @@ Additional scope-preservation correction: `464d431` (fix)
 
 Pre-merge audit remediation: `4674cbe`, `4ee87e9` (test, fix)
 
+Second pre-merge audit remediation: `9b1f6dc`, `07883cd`, `e6676b8` (test, fix, fix)
+
 **Plan metadata:** committed with this summary
 
 ## Files Created/Modified
 
-- `scripts/wedig-production-task.ps1` - Installs, compares, reports, and removes one exact Scheduled Task; fixture mode provides non-destructive contract proof.
-- `scripts/start-wedig-production.ps1` - Ensures the exact configured listener and named tunnel, with bounded local/public identity checks.
+- `scripts/wedig-production-task.ps1` - Installs, exports, fully validates, reports, and removes one exact task path/name XML contract; fixture modes provide non-destructive proof.
+- `scripts/start-wedig-production.ps1` - Ensures exact configured listener and tunnel executable/start-time/decoded-argv identities with safe Windows argument quoting.
 - `scripts/classroom-status.ps1` - Verifies release, app, database, artifact, connector, and public/tunnel state and atomically publishes strict readiness.
 - `tests/phase5-readiness.spec.ts` - Exercises lifecycle shape, process preservation, recovery, privacy, mismatch, and interrupted-publication behavior on isolated ports and paths.
 
 ## Decisions Made
 
 - The task action includes `-ExpectedPort` so task configuration drift cannot silently redirect the production ensure action.
+- Task status is based on the complete exported Scheduler XML at one exact folder/name, not partial CIM projections.
+- Node and cloudflared are launched directly with Windows-correct quoting and can be stopped only after an immediate full-identity recheck.
 - Signed manifest values are treated as untrusted public-output inputs and must pass strict identifier, commit, timestamp, and compatibility validation.
 - Actual task installation and reboot were not performed because production continuity is protected and the plan assigns that manual evidence to Plan 05-07.
 
@@ -173,9 +177,33 @@ Pre-merge audit remediation: `4674cbe`, `4ee87e9` (test, fix)
 - **Verification:** Coverage classification routes D3 to human verification.
 - **Committed in:** Plan summary audit commit
 
+**8. [Rule 1 - Correctness] Validated the complete exported Scheduled Task XML**
+- **Found during:** Second pre-merge audit
+- **Issue:** Partial CIM projection could not prove exact folder identity, task/trigger enabled state, or absence of unknown settings.
+- **Fix:** Scoped every Scheduler operation by exact `TaskPath` and `TaskName`, registered controlled XML, and validated every namespace, attribute, action, trigger, principal, and setting from `Export-ScheduledTask`.
+- **Files modified:** `scripts/wedig-production-task.ps1`, `tests/phase5-readiness.spec.ts`
+- **Verification:** Exact XML passes; disabled task/trigger, extra action/trigger/setting, and another-folder URI all fail closed.
+- **Committed in:** `9b1f6dc`, `07883cd`
+
+**9. [Rule 2 - Safety] Revalidated full process identity immediately before every stop**
+- **Found during:** Second pre-merge audit
+- **Issue:** Name and command substrings could accept a spoof, while a stored PID could be reused between discovery and termination.
+- **Fix:** Captured full executable path, UTC creation time, and decoded argv; both node and cloudflared stops re-read and exactly compare that identity immediately before `Stop-Process`.
+- **Files modified:** `scripts/start-wedig-production.ps1`, `tests/phase5-readiness.spec.ts`
+- **Verification:** Near-match argv spoof and changed server/tunnel identity fixtures are refused while the processes remain alive.
+- **Committed in:** `9b1f6dc`, `e6676b8`
+
+**10. [Rule 1 - Correctness] Replaced ad hoc process argument joining**
+- **Found during:** Second pre-merge audit
+- **Issue:** Embedded quotes and trailing backslashes were not escaped according to Windows command-line parsing rules.
+- **Fix:** Added the standard backslash-doubling quote algorithm and native `CommandLineToArgvW` normalization for identity comparison.
+- **Files modified:** `scripts/start-wedig-production.ps1`, `tests/phase5-readiness.spec.ts`
+- **Verification:** Empty, spaced, embedded-quote, and trailing-backslash arguments round-trip through real fixture launches and exact identity checks.
+- **Committed in:** `9b1f6dc`, `e6676b8`
+
 ---
 
-**Total deviations:** 7 auto-fixed (1 blocking, 3 correctness, 2 security/safety, 1 traceability)
+**Total deviations:** 10 auto-fixed (1 blocking, 5 correctness, 3 security/safety, 1 traceability)
 **Impact on plan:** All fixes preserve the planned scope, strengthen exact identity and privacy guarantees, and avoid overstating OPS-02 completion.
 
 ## Issues Encountered
@@ -190,7 +218,7 @@ No live setup was performed. Plan 05-07 must supply the OS-managed task credenti
 
 ## Next Phase Readiness
 
-- Automated lifecycle, complete task-shape inspection, repair, frozen identity, atomic publication, PID-safe cleanup, privacy, parser, and type checks are green.
+- Automated lifecycle, full exported-task XML inspection, exact process/argv recovery, frozen identity, atomic publication, PID-safe cleanup, privacy, parser, and type checks are green.
 - Plan 05-07 can perform the controlled real Scheduled Task install and pre-login reboot proof without changing the checked-in contract.
 
 ## Self-Check: PASSED
@@ -200,6 +228,8 @@ No live setup was performed. Plan 05-07 must supply the OS-managed task credenti
 - `npm run typecheck`: passed.
 - All three PowerShell scripts parse successfully; `git diff --check` passes.
 - Injected extra actions/triggers and signed unfrozen manifests fail closed; changed PID identity is refused during cleanup.
+- Disabled/unknown task XML, same-name other-folder URI, near-match argv spoofing, and changed pre-stop server/tunnel identities fail closed.
+- Windows quoting passed empty, embedded-quote, and trailing-backslash round-trip fixtures.
 - No `.gitignore` diff exists against `d89013c183becd31d93c5546fbefddb5fa30cb96`.
 - All implementation commits are present and no live production task, port, tunnel, or data was mutated.
 
