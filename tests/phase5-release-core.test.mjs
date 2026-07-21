@@ -249,6 +249,11 @@ test("package graph and candidate-only Windows CI contain every release blocker"
   assert.equal(workflow.match(/node-version: 22\.23\.1/g)?.length, 2);
   assert.equal(workflow.match(/Verify exact Node runtime/g)?.length, 2);
   assert.match(workflow, /WEDIG_EXACT_NODE_VERSION: v22\.23\.1/);
+  assert.doesNotMatch(
+    workflow,
+    /\$LASTEXITCODE\s+-ne\s+0\s+-or\s+\$proof\.status/,
+    "PowerShell script success is rejected when the caller has no native LASTEXITCODE",
+  );
   for (const metadata of ["workflowPath", "eventName", "branch", "headSha", "runId", "runAttempt", "completedAt"])
     assert.ok(workflow.includes(metadata), `missing API-verifiable run metadata: ${metadata}`);
   const source = readFileSync(controllerPath, "utf8");
