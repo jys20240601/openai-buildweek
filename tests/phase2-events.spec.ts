@@ -146,7 +146,7 @@ test("EVNT-01 migration is idempotent and empty cursor is zero",async({},testInf
   expect(prepared.status,prepared.stderr).toBe(0);const database=new DatabaseSync(databasePath);
   try{
     migrateDatabase(database);migrateDatabase(database);
-    expect(database.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({count:11});
+    expect(database.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({count:12});
     expect(database.prepare("SELECT event_sequence FROM rooms WHERE id='legacy-room'").get()).toMatchObject({event_sequence:0});
     expect(database.prepare("SELECT COUNT(*) count FROM room_events").get()).toMatchObject({count:0});
     expect(database.prepare("SELECT COUNT(*) count FROM command_receipts").get()).toMatchObject({count:0});
