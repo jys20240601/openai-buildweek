@@ -157,6 +157,7 @@ test("task install status remove is exact idempotent and preserves unrelated fix
       restartInterval: "PT1M",
     },
   });
+  expect((fixtureTask.action as { arguments: string }).arguments).toContain("-ExpectedPort 43128");
   expect((fixtureTask.triggers as Array<{ type: string }>).map((trigger) => trigger.type)).toEqual([
     "Startup",
     "Logon",

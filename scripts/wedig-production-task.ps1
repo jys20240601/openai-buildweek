@@ -39,7 +39,7 @@ if ($FixtureStatePath) {
 if ($Credential) { $PrincipalUser = $Credential.UserName }
 
 function Get-ExpectedDefinition {
-  $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$LauncherPath`""
+  $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$LauncherPath`" -ExpectedPort $Port"
   return [ordered]@{
     taskName = $TaskName
     projectRoot = $ProjectRoot
@@ -184,7 +184,7 @@ function Register-ExactTask {
     throw "Install requires -Credential (Get-Credential) so Windows stores noninteractive task authority."
   }
   $action = New-ScheduledTaskAction -Execute $PowerShellPath `
-    -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$LauncherPath`"" `
+    -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$LauncherPath`" -ExpectedPort $Port" `
     -WorkingDirectory $ProjectRoot
   $startup = New-ScheduledTaskTrigger -AtStartup
   $logon = New-ScheduledTaskTrigger -AtLogOn -User $PrincipalUser

@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
   [string]$SettingsPath,
+  [ValidateRange(0, 65535)]
+  [int]$ExpectedPort = 0,
   [switch]$Json
 )
 
@@ -66,6 +68,7 @@ if ($SettingsPath) {
 if ($port -lt 1 -or $port -gt 65535 -or $startupTimeoutSeconds -lt 1 -or $startupTimeoutSeconds -gt 120) {
   throw "The ensure settings are outside supported bounds."
 }
+if ($ExpectedPort -gt 0 -and $port -ne $ExpectedPort) { throw "The launcher port does not match its registered task action." }
 if ($SettingsPath -and $port -eq 3108 -and $projectRoot -cne (Full-Path (Split-Path -Parent $PSScriptRoot))) {
   throw "A custom settings file cannot redirect the production port to another repository."
 }
