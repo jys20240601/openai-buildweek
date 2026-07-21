@@ -67,9 +67,13 @@ function proposalsFor(connection: DatabaseSync, contractId: string) {
 }
 
 function liveAgentMemberIds(connection: DatabaseSync, roomId: string, now: string) {
-  return (connection.prepare(`SELECT DISTINCT m.id FROM members m JOIN credentials c ON c.member_id=m.id AND c.room_id=m.room_id
-    WHERE m.room_id=? AND m.membership_status='approved' AND m.removed_at IS NULL AND c.credential_class='room-agent'
-    AND c.purpose='resident-agent' AND c.revoked_at IS NULL AND c.consumed_at IS NULL AND c.expires_at>? ORDER BY m.created_at,m.id`)
+  return (connection.prepare(`SELECT DISTINCT m.id FROM members m
+    JOIN connector_sessions s ON s.room_id=m.room_id AND s.member_id=m.id AND s.ended_at IS NULL
+    JOIN credentials c ON c.id=s.credential_id AND c.room_id=m.room_id AND c.member_id=m.id
+    WHERE m.room_id=? AND m.membership_status='approved' AND m.removed_at IS NULL
+    AND s.runtime_verified=1 AND s.codex_available=1 AND s.node_supported=1 AND s.login_present=1
+    AND c.credential_class='room-agent' AND c.purpose='resident-agent' AND c.revoked_at IS NULL
+    AND c.consumed_at IS NULL AND c.expires_at>? ORDER BY m.created_at,m.id`)
     .all(roomId, now) as Row[]).map(row => text(row.id));
 }
 

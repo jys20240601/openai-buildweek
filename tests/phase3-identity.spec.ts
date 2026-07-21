@@ -203,11 +203,19 @@ test("AGNT-03 independent credentials hold concurrent sessions and end only them
   }
 });
 
-test("two eligible connectors receive one replay-safe role negotiation kickoff each without creating tasks", async () => {
-  const room = await fixture("role-kickoff"), member = await joinMember(room, "role-kickoff");
+test("eligible connectors ignore disconnected credentials and cancelled tasks while kickoff epochs remain replay-safe", async () => {
+  const room = await fixture("role-kickoff"), member = await joinMember(room, "role-kickoff"), disconnected = await joinMember(room, "role-disconnected");
   try {
     const hostAgent = await issueAgent(room.api, room.code, room.token, "role-kickoff-host-agent");
     const memberAgent = await issueAgent(member.api, room.code, member.token, "role-kickoff-member-agent");
+    await issueAgent(disconnected.api, room.code, disconnected.token, "role-kickoff-disconnected-agent");
+    const baseline = new DatabaseSync(databasePath), baselineAt = new Date().toISOString();
+    try {
+      const roomRow = baseline.prepare("SELECT id FROM rooms WHERE code=?").get(room.code) as { id: string };
+      baseline.prepare(`INSERT INTO tasks(id,room_id,assigned_member_id,created_by,title,body,status,idempotency_key,version,acceptance_criteria,required_weight,workflow_status,terminal_reason,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,'rejected',?,1,?,1,'cancelled','host_cancelled',?,?)`).run(randomUUID(), roomRow.id, member.memberId, room.memberId,
+          "cancelled baseline", "cancelled baseline", "manual-cancelled-baseline", "cancelled baseline", baselineAt, baselineAt);
+    } finally { baseline.close(); }
     expect((await report(room.api, room.code, hostAgent.token, "role-kickoff-host")).status()).toBe(201);
     expect((await report(member.api, room.code, memberAgent.token, "role-kickoff-member-unready", { loginPresent: false })).status()).toBe(201);
 
@@ -231,14 +239,36 @@ test("two eligible connectors receive one replay-safe role negotiation kickoff e
     try {
       expect(verified.prepare("SELECT COUNT(*) count,COUNT(DISTINCT target_member_id) targets,COUNT(DISTINCT source_event_id) sources FROM agent_wakeups WHERE room_id=(SELECT id FROM rooms WHERE code=?) AND wakeup_kind='role.contract.kickoff'").get(room.code))
         .toMatchObject({ count: 2, targets: 2, sources: 1 });
-      expect(verified.prepare("SELECT COUNT(*) count FROM tasks WHERE room_id=(SELECT id FROM rooms WHERE code=?)").get(room.code)).toMatchObject({ count: 0 });
+      expect(verified.prepare("SELECT COUNT(*) count FROM tasks WHERE room_id=(SELECT id FROM rooms WHERE code=?) AND workflow_status='cancelled'").get(room.code)).toMatchObject({ count: 1 });
     } finally { verified.close(); }
+
+    const firstTurn = await room.api.post(`/api/rooms/${room.code}/role-contract`, { headers: auth(hostAgent.token), data: {
+      expectedVersion: 0, commandId: "role-kickoff-propose-host", proposals: [{ ownerMemberId: room.memberId, role: "research", taskTitle: "Research", acceptanceCriteria: "Evidence ready" }],
+    } });
+    expect(firstTurn.status()).toBe(201);
+    expect(await firstTurn.json()).toMatchObject({ contract: { state: "negotiating", gaps: [member.memberId] } });
+    const secondTurn = await member.api.post(`/api/rooms/${room.code}/role-contract`, { headers: auth(memberAgent.token), data: {
+      expectedVersion: 1, commandId: "role-kickoff-propose-member", proposals: [{ ownerMemberId: member.memberId, role: "verification", taskTitle: "Verify", acceptanceCriteria: "Independent review ready" }],
+    } });
+    expect(secondTurn).toBeOK();
+    const proposed = await secondTurn.json();
+    expect(proposed).toMatchObject({ contract: { state: "proposed", version: 2, gaps: [], overlap: false } });
+    expect(await room.api.patch(`/api/rooms/${room.code}/role-contract`, { headers: auth(room.token), data: {
+      contractId: proposed.contract.id, decision: "reject", expectedVersion: 2, commandId: "role-kickoff-reject",
+    } })).toBeOK();
+    expect((await report(room.api, room.code, hostAgent.token, "role-kickoff-retry-host")).status()).toBe(201);
+    expect((await report(member.api, room.code, memberAgent.token, "role-kickoff-retry-member")).status()).toBe(201);
+    const retried = new DatabaseSync(databasePath);
+    try {
+      expect(retried.prepare("SELECT state,COUNT(*) count FROM agent_wakeups WHERE room_id=(SELECT id FROM rooms WHERE code=?) AND wakeup_kind='role.contract.kickoff' GROUP BY state ORDER BY state").all(room.code))
+        .toEqual([{ state: "cancelled", count: 2 }, { state: "queued", count: 2 }]);
+    } finally { retried.close(); }
 
     const promptSource = readFileSync(path.resolve("public", "wedig-agent.mjs"), "utf8");
     for (const contract of ["list_room_agents, read_role_contract", "exactly one complementary role and task owned by my own member id", "after STALE_VERSION, re-read once", "Never call create_room_task for role negotiation", "only a human host may ratify"])
       expect(promptSource).toContain(contract);
   } finally {
-    await Promise.all([room.api.dispose(), member.api.dispose()]);
+    await Promise.all([room.api.dispose(), member.api.dispose(), disconnected.api.dispose()]);
   }
 });
 

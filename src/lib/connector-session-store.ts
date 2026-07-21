@@ -115,8 +115,9 @@ const ROLE_KICKOFF_WAKEUP = "role.contract.kickoff";
 
 function appendRoleContractKickoffWakeups(connection: DatabaseSync, roomId: string, sourceEventId: string, now: string) {
   const latestContract = connection.prepare("SELECT state FROM role_contracts WHERE room_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1").get(roomId) as Row | undefined;
-  const tasksExist = connection.prepare("SELECT 1 FROM tasks WHERE room_id=? LIMIT 1").get(roomId);
-  if ((latestContract && text(latestContract.state) !== "negotiating") || tasksExist) return [];
+  const tasksExist = connection.prepare(`SELECT 1 FROM tasks WHERE room_id=?
+    AND (workflow_status IN('queued','in_progress','submitted') OR idempotency_key LIKE 'role-contract:%') LIMIT 1`).get(roomId);
+  if ((latestContract && (["proposed", "ratified"] as string[]).includes(text(latestContract.state))) || tasksExist) return [];
   const eligible = connection.prepare(`SELECT DISTINCT m.id FROM members m
     JOIN connector_sessions s ON s.room_id=m.room_id AND s.member_id=m.id AND s.ended_at IS NULL
     JOIN credentials c ON c.id=s.credential_id AND c.room_id=m.room_id AND c.member_id=m.id
@@ -125,7 +126,12 @@ function appendRoleContractKickoffWakeups(connection: DatabaseSync, roomId: stri
     AND c.credential_class='room-agent' AND c.purpose='resident-agent' AND c.revoked_at IS NULL
     AND c.consumed_at IS NULL AND c.expires_at>? ORDER BY m.created_at,m.id`).all(roomId, now) as Row[];
   if (eligible.length < 2) return [];
-  const existing = new Set((connection.prepare("SELECT target_member_id FROM agent_wakeups WHERE room_id=? AND wakeup_kind=?").all(roomId, ROLE_KICKOFF_WAKEUP) as Row[])
+  const boundary = Number((connection.prepare("SELECT COALESCE(MAX(sequence),0) sequence FROM room_events WHERE room_id=? AND event_type='role.contract.abandoned'").get(roomId) as Row).sequence || 0);
+  connection.prepare(`UPDATE agent_wakeups SET state='cancelled',version=version+1,fence_generation=fence_generation+1,cancelled_at=?
+    WHERE room_id=? AND wakeup_kind=? AND state='queued' AND source_event_id IN(SELECT id FROM room_events WHERE room_id=? AND sequence<=?)`)
+    .run(now, roomId, ROLE_KICKOFF_WAKEUP, roomId, boundary);
+  const existing = new Set((connection.prepare(`SELECT w.target_member_id FROM agent_wakeups w JOIN room_events e ON e.id=w.source_event_id
+    WHERE w.room_id=? AND w.wakeup_kind=? AND e.sequence>?`).all(roomId, ROLE_KICKOFF_WAKEUP, boundary) as Row[])
     .map((row) => text(row.target_member_id)));
   return eligible.filter((row) => !existing.has(text(row.id))).map((row) => insertAgentWakeup(connection, {
     roomId,
