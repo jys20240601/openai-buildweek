@@ -5,15 +5,15 @@ milestone_name: milestone
 current_phase: 04
 current_phase_name: Reviewed Artifacts and Causal Collaboration UX
 status: executing
-stopped_at: Completed 04-04-PLAN.md
-last_updated: "2026-07-21T09:33:00.000Z"
+stopped_at: Completed 04-05-PLAN.md
+last_updated: "2026-07-21T10:04:00.000Z"
 last_activity: 2026-07-21
-last_activity_desc: Phase 4 reviewed artifact and causal room UX completed
+last_activity_desc: Phase 4 publication-safe public Results dossier completed
 progress:
   total_phases: 4
   completed_phases: 3
   total_plans: 37
-  completed_plans: 35
+  completed_plans: 36
 ---
 
 # Project State
@@ -28,17 +28,17 @@ See: .planning/PROJECT.md (updated 2026-07-20)
 ## Current Position
 
 Phase: 04 (Reviewed Artifacts and Causal Collaboration UX) — EXECUTING
-Plan: 4 of 6
+Plan: 5 of 6
 Status: Ready to execute
-Last activity: 2026-07-21 — Phase 4 causal timeline and server-owned mention movement completed
+Last activity: 2026-07-21 — Phase 4 publication-safe public Results dossier completed
 
-Progress: [█████████░] 92%
+Progress: [██████████] 97%
 
 ## Performance Metrics
 
 **Velocity:**
 
-- Total plans completed: 35
+- Total plans completed: 36
 - Average duration: 29 min
 - Total execution time: 2.2 hours
 
@@ -49,11 +49,11 @@ Progress: [█████████░] 92%
 | 1 | 6 | - | - |
 | 2 | 12 | - | - |
 | 3 | 13 | - | - |
-| 4 | 4 | 102 min | 26 min |
+| 4 | 5 | 133 min | 27 min |
 
 **Recent Trend:**
 
-- Last 5 plans: 24 min, 25 min, 26 min
+- Last 5 plans: 25 min, 18 min, 10 min, 49 min, 31 min
 - Trend: Stable
 
 *Updated after each plan completion*
@@ -93,6 +93,7 @@ Progress: [█████████░] 92%
 | Phase 04 P02 | 18min | 3 tasks | 11 files |
 | Phase 04 P03 | 10min | 3 tasks | 8 files |
 | Phase 04 P04 | 49min | 3 tasks | 12 files |
+| Phase 04 P05 | 31min | 3 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -152,6 +153,8 @@ Recent decisions affecting current work:
 - [Phase 04]: Completion uses the current lineage head independent approval and exact host publication rather than mutable status mirrors. — A successor cannot inherit review or publication from its predecessor.
 - [Phase 04]: Exact normalized mentions refuse duplicate names, multiple targets, self targets, and ineligible members. — Text may select one participant but never coordinates or authority.
 - [Phase 04]: The protected causal timeline projects room_events.sequence and joins speech from authorized message rows. — Replay must not create a second log or copy message bodies into event payloads.
+- [Phase 04]: Public Results ignore room authentication and expose only an explicit safe dossier for each lineage's highest still-published exact revision. — A bearer token cannot widen a public response, and an unpublished successor cannot inherit visibility.
+- [Phase 04]: Independent review evidence is public only when live, separated from the producer, exact-version, and recorded no later than the effective publication event. — Later or legacy review placeholders do not become public proof automatically.
 
 ### Pending Todos
 

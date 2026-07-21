@@ -52,7 +52,7 @@
 - [x] **UX-02**: A persisted AI speech event produces the same concise speech bubble for every connected browser and remains visible in replay.
 - [x] **UX-03**: Mentioning a participant creates a server-derived movement intent that moves the speaking mole toward the mentioned mole consistently across clients.
 - [x] **UX-04**: Reconnecting clients converge on the same mole positions, speech, presence, task state, artifact revision, and completion projection.
-- [ ] **UX-05**: A public viewer can open a completed post and understand who did what, which artifact version was approved, how it was reviewed, and what limitations remain.
+- [x] **UX-05**: A public viewer can open a completed post and understand who did what, which artifact version was approved, how it was reviewed, and what limitations remain.
 
 ### Operations and Onboarding
 
@@ -143,7 +143,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | UX-02 | Phase 4 | Complete |
 | UX-03 | Phase 4 | Complete |
 | UX-04 | Phase 4 | Complete |
-| UX-05 | Phase 4 | Pending |
+| UX-05 | Phase 4 | Complete |
 | OPS-01 | Phase 5 | Pending |
 | OPS-02 | Phase 5 | Pending |
 | OPS-03 | Phase 5 | Pending |
@@ -166,4 +166,4 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 ---
 *Requirements defined: 2026-07-20*
-*Last updated: 2026-07-21 after Phase 4 Plan 04 verification*
+*Last updated: 2026-07-21 after Phase 4 Plan 05 verification*
