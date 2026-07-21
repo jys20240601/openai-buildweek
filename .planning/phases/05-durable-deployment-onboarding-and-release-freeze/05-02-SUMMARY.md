@@ -63,7 +63,7 @@ coverage:
     human_judgment: true
     rationale: "The plan explicitly retains the real credential, reboot, and pre-login proof for Plan 05-07 so live production is not disturbed during automated execution."
 
-duration: 104min
+duration: 117min
 completed: 2026-07-21
 status: complete
 ---
@@ -74,9 +74,9 @@ status: complete
 
 ## Performance
 
-- **Duration:** 104 min
+- **Duration:** 117 min
 - **Started:** 2026-07-21T13:24:06Z
-- **Completed:** 2026-07-21T15:08:19Z
+- **Completed:** 2026-07-21T15:21:14Z
 - **Tasks:** 3
 - **Files modified:** 4
 
@@ -100,6 +100,8 @@ Pre-merge audit remediation: `4674cbe`, `4ee87e9` (test, fix)
 
 Second pre-merge audit remediation: `9b1f6dc`, `07883cd`, `e6676b8` (test, fix, fix)
 
+Final XML compatibility remediation: `972bb97`, `207e633` (test, fix)
+
 **Plan metadata:** committed with this summary
 
 ## Files Created/Modified
@@ -113,6 +115,7 @@ Second pre-merge audit remediation: `9b1f6dc`, `07883cd`, `e6676b8` (test, fix, 
 
 - The task action includes `-ExpectedPort` so task configuration drift cannot silently redirect the production ensure action.
 - Task status is based on the complete exported Scheduler XML at one exact folder/name, not partial CIM projections.
+- Scheduler-populated Author/Date registration metadata is safety-validated and normalized away, while schema-significant trigger order remains exact.
 - Node and cloudflared are launched directly with Windows-correct quoting and can be stopped only after an immediate full-identity recheck.
 - Signed manifest values are treated as untrusted public-output inputs and must pass strict identifier, commit, timestamp, and compatibility validation.
 - Actual task installation and reboot were not performed because production continuity is protected and the plan assigns that manual evidence to Plan 05-07.
@@ -201,9 +204,17 @@ Second pre-merge audit remediation: `9b1f6dc`, `07883cd`, `e6676b8` (test, fix, 
 - **Verification:** Empty, spaced, embedded-quote, and trailing-backslash arguments round-trip through real fixture launches and exact identity checks.
 - **Committed in:** `9b1f6dc`, `e6676b8`
 
+**11. [Rule 1 - Correctness] Made strict task XML compatible with Scheduler export normalization**
+- **Found during:** Final re-audit
+- **Issue:** The generated `TimeTrigger` used a schema-invalid child sequence, while strict registration comparison rejected documented Author/Date fields added by the Scheduler service.
+- **Fix:** Emitted and validated `StartBoundary`, `Enabled`, then ordered `Repetition`; accepted only one safe optional Author and Date and normalized both out of semantic drift.
+- **Files modified:** `scripts/wedig-production-task.ps1`, `tests/phase5-readiness.spec.ts`
+- **Verification:** Desired and service-enriched XML round-trip; wrong order, unexpected/duplicate fields, unsafe Author, and invalid Date fail closed.
+- **Committed in:** `972bb97`, `207e633`
+
 ---
 
-**Total deviations:** 10 auto-fixed (1 blocking, 5 correctness, 3 security/safety, 1 traceability)
+**Total deviations:** 11 auto-fixed (1 blocking, 6 correctness, 3 security/safety, 1 traceability)
 **Impact on plan:** All fixes preserve the planned scope, strengthen exact identity and privacy guarantees, and avoid overstating OPS-02 completion.
 
 ## Issues Encountered
@@ -218,7 +229,7 @@ No live setup was performed. Plan 05-07 must supply the OS-managed task credenti
 
 ## Next Phase Readiness
 
-- Automated lifecycle, full exported-task XML inspection, exact process/argv recovery, frozen identity, atomic publication, PID-safe cleanup, privacy, parser, and type checks are green.
+- Automated lifecycle, schema-compatible exported-task XML inspection, exact process/argv recovery, frozen identity, atomic publication, PID-safe cleanup, privacy, parser, and type checks are green.
 - Plan 05-07 can perform the controlled real Scheduled Task install and pre-login reboot proof without changing the checked-in contract.
 
 ## Self-Check: PASSED
@@ -229,6 +240,7 @@ No live setup was performed. Plan 05-07 must supply the OS-managed task credenti
 - All three PowerShell scripts parse successfully; `git diff --check` passes.
 - Injected extra actions/triggers and signed unfrozen manifests fail closed; changed PID identity is refused during cleanup.
 - Disabled/unknown task XML, same-name other-folder URI, near-match argv spoofing, and changed pre-stop server/tunnel identities fail closed.
+- Scheduler-added Author/Date round-trip without false drift; wrong TimeTrigger order and unexpected/duplicate registration fields fail closed.
 - Windows quoting passed empty, embedded-quote, and trailing-backslash round-trip fixtures.
 - No `.gitignore` diff exists against `d89013c183becd31d93c5546fbefddb5fa30cb96`.
 - All implementation commits are present and no live production task, port, tunnel, or data was mutated.
