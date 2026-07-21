@@ -87,6 +87,12 @@ function exactMetadata(value, expected, requireWorkers) {
   return JSON.stringify(facts) === JSON.stringify(expected);
 }
 
+function playwrightEnvironment(source) {
+  const value = { ...source };
+  for (const key of ["GITHUB_ACTIONS", "GITLAB_CI", "JENKINS_URL", "BUILD_URL"]) delete value[key];
+  return value;
+}
+
 function validateProvenance(suite, provenance) {
   const definition = SUITES[suite];
   if (!provenance || typeof provenance !== "object" || provenance.schemaVersion !== 1 || provenance.suite !== suite ||
@@ -421,16 +427,17 @@ async function runSuite(suite, extraArgs = []) {
     const cli = path.join(root, "node_modules", "@playwright", "test", "cli.js");
     const commonArgs = [cli, "test", definition.spec, "--config", paths.configPath, "--project=chromium", "--workers=1"];
     const inventoryArgs = [...commonArgs, `--output=${portable(path.relative(root, paths.inventoryOutputPath))}`, "--list", "--reporter=line,json"];
+    const playwrightEnv = playwrightEnvironment(env);
     const inventoryResult = spawnSync(process.execPath, inventoryArgs, {
       cwd: root,
-      env: { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: paths.inventoryPath },
+      env: { ...playwrightEnv, PLAYWRIGHT_JSON_OUTPUT_FILE: paths.inventoryPath },
       stdio: "inherit",
       timeout: 120_000,
     });
     if (inventoryResult.status !== 0) fail("phase5-inventory-failed");
     const inventory = captureInventory(suite, paths.inventoryPath, provenance, paths.inventoryOutputPath);
     const args = [...commonArgs, `--output=${portable(path.relative(root, paths.outputPath))}`, "--reporter=line,json"];
-    const result = spawnSync(process.execPath, args, { cwd: root, env, stdio: "inherit", timeout: 600_000 });
+    const result = spawnSync(process.execPath, args, { cwd: root, env: playwrightEnv, stdio: "inherit", timeout: 600_000 });
     const finalHealth = await waitForServer(origin, server);
     if (JSON.stringify(finalHealth) !== JSON.stringify(serverHealth)) fail("fixture-server-provenance-drift");
     const summary = validateReport(suite, paths.reportPath, provenance, inventory);
@@ -475,4 +482,4 @@ if (require.main === module) main().catch((error) => {
   process.exitCode = 1;
 });
 
-module.exports = { GROUPS, SUITES, captureInventory, childExited, pathsFor, settleCleanup, validateReport };
+module.exports = { GROUPS, SUITES, captureInventory, childExited, pathsFor, playwrightEnvironment, settleCleanup, validateReport };
