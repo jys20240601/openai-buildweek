@@ -10,6 +10,7 @@ type Result = SpawnSyncReturns<string>;
 
 const root = path.resolve(".");
 const assembler = path.join(root, "scripts", "phase6-score-pack.mjs");
+test.describe.configure({ mode: "serial" });
 const outputRoot = mkdtempSync(path.join(root, "test-results", "phase6-score-pack-"));
 const fixture = createPhase6Fixture({
   root,
@@ -657,7 +658,7 @@ test("assemble permits an explicit truthful not-final reduced limitation", () =>
   writeFileSync(factsPath, canonical(facts));
   const result = run([
     "assemble", "--packet", packetPath, "--proof", proofPath, "--facts", factsPath,
-    "--output", path.join(outputRoot, "truthful-not-final.json"),
+    "--output", path.join(outputRoot, "truthful-not-final-dossier.json"),
   ]);
   expect(result.status, result.stderr).toBe(0);
 });

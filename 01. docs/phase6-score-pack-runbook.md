@@ -35,7 +35,7 @@ Fill templates only with observed facts and repo-relative evidence paths. Assemb
 npm run phase6:score-pack -- assemble --packet evaluation/operator-packet/operator-packet.json --proof <full-proof.json> --facts <observed-facts.json> --output <dossier-or-judge.json>
 ```
 
-The assembler computes descriptors and derived ledger/timing fields, then invokes the unchanged `dossier` or `judge-attempt` validator. It refuses placeholders and never invents identities, attestations, observations, outcomes, or limitations.
+The assembler computes descriptors and derived ledger/timing fields, then invokes the unchanged `dossier` or `judge-attempt` validator. After validation succeeds, it writes `<output>.receipt.json` and `<output>.receipt.json.sha256`. This detached receipt binds the exact output mode and ID to the output SHA-256, operator-packet SHA-256, proof SHA-256, and issued-contract SHA-256. It refuses placeholders and never invents identities, attestations, observations, outcomes, or limitations.
 
 ## 3. Seal the reduced pack
 
@@ -45,4 +45,4 @@ Create a `wedig.phase6.reduced-pack-input.v1` index containing the operator-pack
 npm run phase6:score-pack -- finalize --packet evaluation/operator-packet/operator-packet.json --proof <full-proof.json> --index <reduced-pack-index.json> --output evaluation/reduced-score-pack.json
 ```
 
-`finalize` verifies every detached digest and recursively runs the unchanged dossier and judge validators again. Missing, duplicate, substituted, or completion-claiming inputs fail closed. Only the resulting SHA-locked manifest may represent reduced-pack completion, and its immutable scope remains `reduced-score-pack-not-final-10-plus-3`.
+`finalize` verifies every output digest plus every assembler receipt and receipt sidecar before recursively running the unchanged dossier and judge validators again. A missing, tampered, substituted, packet-mismatched, or completion-claiming input fails closed. Only the resulting SHA-locked manifest may represent reduced-pack completion, and its immutable scope remains `reduced-score-pack-not-final-10-plus-3`.

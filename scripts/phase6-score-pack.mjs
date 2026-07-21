@@ -119,9 +119,14 @@ function containsPlaceholder(value) {
 
 function completionClaim(value) {
   if (typeof value !== "string") return false;
-  return /\b10\s*\+\s*3\b/i.test(value) ||
-    /\bphase\s*6\s+(?:is\s+)?(?:full|final|complete|completed)\b/i.test(value) ||
-    /\b(?:full|final|complete|completed)\s+(?:phase\s*6\s+)?(?:aggregate|evidence|score[- ]?pack|pack)\b/i.test(value);
+  const unnegated = value
+    .replace(/\b(?:is\s+)?not\s+(?:the\s+)?(?:complete|completed|final|full)\s+phase\s*6\b/gi, "reduced observation")
+    .replace(/\bphase\s*6\s+(?:is\s+)?not\s+(?:complete|completed|final|full)\b/gi, "reduced observation")
+    .replace(/\bnot\s+(?:the\s+)?(?:complete|completed|final|full)(?:\s+phase\s*6)?\s+10\s*\+\s*3\b/gi, "reduced observation");
+  return /\b10\s*\+\s*3\b/i.test(unnegated) ||
+    /\b(?:full|final|complete|completed)\b[\s,:;.!-]*\bphase\s*6\b/i.test(unnegated) ||
+    /\bphase\s*6\b[\s,:;.!-]*(?:(?:is\b[\s,:;.!-]*)?(?:full|final|complete|completed)\b|completion\b[\s,:;.!-]*(?:is\b[\s,:;.!-]*)?(?:done|complete|completed|final)\b)/i.test(unnegated) ||
+    /\b(?:full|final|complete|completed)\s+(?:aggregate|evidence|score[- ]?pack|pack)\b/i.test(unnegated);
 }
 
 function rejectOperatorCompletionClaims(kind, value) {
@@ -644,7 +649,33 @@ function writeGenerated(root, name, value, created) {
   return file;
 }
 
-function assembleDossier(facts, packet, proof, output) {
+function receiptPaths(outputFile) {
+  const receiptFile = `${outputFile}.receipt.json`;
+  return { receiptFile, receiptDigestFile: `${receiptFile}.sha256` };
+}
+
+function writeAssemblyReceipt(outputFile, outputBytes, packetFile, proofSha256, packet, mode, id, created) {
+  const { receiptFile, receiptDigestFile } = receiptPaths(outputFile);
+  const receipt = {
+    schemaVersion: "wedig.phase6.score-pack-receipt.v1",
+    scope: REDUCED_SCOPE,
+    mode,
+    id,
+    outputPath: safeRelative(outputFile, "OUTPUT_PATH"),
+    outputSha256: digest(outputBytes),
+    operatorPacketSha256: digest(readFileSync(packetFile)),
+    proofSha256,
+    issuedSha256: packet.contracts.issued.sha256,
+  };
+  const receiptBytes = Buffer.from(canonical(receipt));
+  writeNew(receiptFile, receiptBytes);
+  created.push(receiptFile);
+  writeNew(receiptDigestFile, `${digest(receiptBytes)}\n`);
+  created.push(receiptDigestFile);
+  return receipt;
+}
+
+function assembleDossier(facts, packet, proof, output, binding) {
   exactKeys(facts, DOSSIER_FACT_KEYS, "FACTS_SCHEMA");
   if (facts.schemaVersion !== "wedig.phase6.dossier-observations.v1" || facts.kind !== "dossier" || !REDUCED_SCENARIOS.includes(facts.scenarioId)) reject("FACTS_SCHEMA");
   rejectOperatorCompletionClaims("dossier", facts);
@@ -696,7 +727,8 @@ function assembleDossier(facts, packet, proof, output) {
 
   const outputFile = path.resolve(output);
   safeRelative(path.dirname(outputFile), "OUTPUT_PATH");
-  if (existsSync(outputFile) || existsSync(`${outputFile}.sha256`)) reject("OUTPUT_EXISTS");
+  const { receiptFile, receiptDigestFile } = receiptPaths(outputFile);
+  if ([outputFile, `${outputFile}.sha256`, receiptFile, receiptDigestFile].some(existsSync)) reject("OUTPUT_EXISTS");
   const generatedRoot = outputFile.replace(/\.json$/i, "") + ".evidence";
   if (existsSync(generatedRoot)) reject("OUTPUT_EXISTS");
   mkdirSync(generatedRoot, { recursive: true });
@@ -816,6 +848,16 @@ function assembleDossier(facts, packet, proof, output) {
     writeNew(`${outputFile}.sha256`, `${digest(outputBytes)}\n`);
     created.push(`${outputFile}.sha256`);
     runValidator("dossier", ["--input", outputFile], proof, "DOSSIER_VALIDATION");
+    writeAssemblyReceipt(
+      outputFile,
+      outputBytes,
+      binding.packetFile,
+      binding.proofSha256,
+      packet,
+      "dossier",
+      facts.scenarioId,
+      created,
+    );
     return { status: "ok", mode: "dossier", scenarioId: facts.scenarioId, output: safeRelative(outputFile, "OUTPUT_PATH"), sha256: digest(outputBytes) };
   } catch (cause) {
     for (const file of created.reverse()) rmSync(file, { force: true });
@@ -824,7 +866,7 @@ function assembleDossier(facts, packet, proof, output) {
   }
 }
 
-function assembleJudge(facts, packet, proof, output) {
+function assembleJudge(facts, packet, proof, output, binding) {
   exactKeys(facts, JUDGE_FACT_KEYS, "FACTS_SCHEMA");
   if (facts.schemaVersion !== "wedig.phase6.judge-observations.v1" || facts.kind !== "judge-attempt") reject("FACTS_SCHEMA");
   rejectOperatorCompletionClaims("judge-attempt", facts);
@@ -856,16 +898,29 @@ function assembleJudge(facts, packet, proof, output) {
   };
   const outputFile = path.resolve(output);
   safeRelative(path.dirname(outputFile), "OUTPUT_PATH");
-  if (existsSync(outputFile) || existsSync(`${outputFile}.sha256`)) reject("OUTPUT_EXISTS");
+  const { receiptFile, receiptDigestFile } = receiptPaths(outputFile);
+  if ([outputFile, `${outputFile}.sha256`, receiptFile, receiptDigestFile].some(existsSync)) reject("OUTPUT_EXISTS");
   const bytes = Buffer.from(canonical(attempt));
+  const created = [];
   try {
     writeNew(outputFile, bytes);
+    created.push(outputFile);
     writeNew(`${outputFile}.sha256`, `${digest(bytes)}\n`);
+    created.push(`${outputFile}.sha256`);
     runValidator("judge-attempt", ["--input", outputFile, "--attempt-digest", `${outputFile}.sha256`], proof, "JUDGE_VALIDATION");
+    writeAssemblyReceipt(
+      outputFile,
+      bytes,
+      binding.packetFile,
+      binding.proofSha256,
+      packet,
+      "judge-attempt",
+      facts.attemptId,
+      created,
+    );
     return { status: "ok", mode: "judge-attempt", attemptId: facts.attemptId, output: safeRelative(outputFile, "OUTPUT_PATH"), sha256: digest(bytes) };
   } catch (cause) {
-    rmSync(outputFile, { force: true });
-    rmSync(`${outputFile}.sha256`, { force: true });
+    for (const file of created.reverse()) rmSync(file, { force: true });
     throw cause;
   }
 }
@@ -877,8 +932,9 @@ function assemble(packetFile, proofFile, factsFile, output) {
   const facts = readJson(factsFile, "FACTS_FILE").value;
   if (containsPlaceholder(facts)) reject("PLACEHOLDER");
   const kind = object(facts, "FACTS_SCHEMA").kind;
-  if (kind === "dossier") return assembleDossier(facts, packet, proof, output);
-  if (kind === "judge-attempt") return assembleJudge(facts, packet, proof, output);
+  const binding = { packetFile, proofSha256 };
+  if (kind === "dossier") return assembleDossier(facts, packet, proof, output, binding);
+  if (kind === "judge-attempt") return assembleJudge(facts, packet, proof, output, binding);
   reject("FACTS_SCHEMA");
 }
 
@@ -896,6 +952,38 @@ function detachedDescriptor(relativePath, code) {
   };
 }
 
+function validateAssemblyReceipt(outputFile, mode, id, packetSha256, proofSha256, issuedSha256) {
+  const { receiptFile, receiptDigestFile } = receiptPaths(outputFile);
+  if (!existsSync(receiptFile) || !existsSync(receiptDigestFile)) reject("RECEIPT_MISSING");
+  const receiptBytes = readFileSync(receiptFile);
+  const detached = readFileSync(receiptDigestFile, "utf8").trim();
+  if (!SHA256.test(detached) || detached !== digest(receiptBytes)) reject("RECEIPT_DIGEST");
+  let parsed;
+  try {
+    parsed = JSON.parse(receiptBytes.toString("utf8"));
+  } catch {
+    reject("RECEIPT_BINDING");
+  }
+  const receipt = exactKeys(parsed, [
+    "schemaVersion", "scope", "mode", "id", "outputPath", "outputSha256",
+    "operatorPacketSha256", "proofSha256", "issuedSha256",
+  ], "RECEIPT_BINDING");
+  const expectedOutputPath = safeRelative(outputFile, "RECEIPT_BINDING");
+  if (receipt.schemaVersion !== "wedig.phase6.score-pack-receipt.v1" ||
+    receipt.scope !== REDUCED_SCOPE || receipt.mode !== mode || receipt.id !== id ||
+    receipt.outputPath !== expectedOutputPath || receipt.outputSha256 !== digest(readFileSync(outputFile)) ||
+    receipt.operatorPacketSha256 !== packetSha256 || receipt.proofSha256 !== proofSha256 ||
+    receipt.issuedSha256 !== issuedSha256) reject("RECEIPT_BINDING");
+  return detachedDescriptor(safeRelative(receiptFile, "RECEIPT_BINDING"), "RECEIPT_DIGEST");
+}
+
+function validateManifestReceipt(value) {
+  const item = exactKeys(value, ["path", "sha256", "byteSize", "digestPath", "digestSha256"], "REDUCED_MANIFEST");
+  if (!item.path.endsWith(".receipt.json") || item.digestPath !== `${item.path}.sha256` ||
+    !SHA256.test(item.sha256) || !SHA256.test(item.digestSha256) ||
+    !Number.isInteger(item.byteSize) || item.byteSize < 1) reject("REDUCED_MANIFEST");
+}
+
 function validateReducedManifest(value, packetSha256) {
   const manifest = exactKeys(value, [
     "schemaVersion", "scope", "status", "sealedAt", "operatorPacket", "proofConfigSha256",
@@ -910,6 +998,8 @@ function validateReducedManifest(value, packetSha256) {
     new Set(manifest.dossiers.map((entry) => entry.scenarioId)).size !== 5 ||
     manifest.dossiers.some((entry) => entry.operatorPacketSha256 !== packetSha256) ||
     manifest.judgeAttempt.operatorPacketSha256 !== packetSha256 || completionClaim(manifest.claimBoundary)) reject("REDUCED_MANIFEST");
+  for (const entry of manifest.dossiers) validateManifestReceipt(entry.receipt);
+  validateManifestReceipt(manifest.judgeAttempt.receipt);
   return manifest;
 }
 
@@ -931,26 +1021,45 @@ function finalizePack(packetFile, proofFile, indexFile, output) {
   const dossierDescriptors = REDUCED_SCENARIOS.map((scenarioId) => {
     const entry = byScenario.get(scenarioId);
     const item = detachedDescriptor(entry.path, "OUTPUT_DIGEST");
-    const value = readJson(repoFile(entry.path, "OUTPUT_DIGEST"), "OUTPUT_DIGEST").value;
+    const outputFile = repoFile(entry.path, "OUTPUT_DIGEST");
+    const value = readJson(outputFile, "OUTPUT_DIGEST").value;
     if (value.scenarioId !== scenarioId) reject("PACK_SET");
+    const receipt = validateAssemblyReceipt(
+      outputFile,
+      "dossier",
+      scenarioId,
+      packetSha256,
+      proofSha256,
+      packet.contracts.issued.sha256,
+    );
     rejectOperatorCompletionClaims("dossier", value);
-    runValidator("dossier", ["--input", repoFile(entry.path, "OUTPUT_DIGEST")], proof, "DOSSIER_VALIDATION");
+    runValidator("dossier", ["--input", outputFile], proof, "DOSSIER_VALIDATION");
     return {
       scenarioId,
       claimStatus: value.claimStatus,
       attemptDenominator: value.attempts?.denominator,
       operatorPacketSha256: packetSha256,
       ...item,
+      receipt,
     };
   });
   const judgeEntry = exactKeys(index.judgeAttempt, ["attemptId", "path"], "PACK_SET");
   const judgeDescriptor = detachedDescriptor(judgeEntry.path, "OUTPUT_DIGEST");
-  const judgeValue = readJson(repoFile(judgeEntry.path, "OUTPUT_DIGEST"), "OUTPUT_DIGEST").value;
+  const judgeOutputFile = repoFile(judgeEntry.path, "OUTPUT_DIGEST");
+  const judgeValue = readJson(judgeOutputFile, "OUTPUT_DIGEST").value;
   if (judgeValue.attemptId !== judgeEntry.attemptId) reject("PACK_SET");
+  const judgeReceipt = validateAssemblyReceipt(
+    judgeOutputFile,
+    "judge-attempt",
+    judgeEntry.attemptId,
+    packetSha256,
+    proofSha256,
+    packet.contracts.issued.sha256,
+  );
   rejectOperatorCompletionClaims("judge-attempt", judgeValue);
   runValidator("judge-attempt", [
-    "--input", repoFile(judgeEntry.path, "OUTPUT_DIGEST"),
-    "--attempt-digest", `${repoFile(judgeEntry.path, "OUTPUT_DIGEST")}.sha256`,
+    "--input", judgeOutputFile,
+    "--attempt-digest", `${judgeOutputFile}.sha256`,
   ], proof, "JUDGE_VALIDATION");
   const packetDescriptor = descriptor(packetFile, "PACKET_BINDING");
   const packetDigestDescriptor = descriptor(`${packetFile}.sha256`, "PACKET_BINDING");
@@ -977,6 +1086,7 @@ function finalizePack(packetFile, proofFile, indexFile, output) {
       elapsedMs: judgeValue.elapsedMs,
       operatorPacketSha256: packetSha256,
       ...judgeDescriptor,
+      receipt: judgeReceipt,
     },
     claimBoundary: "Five reduced-score-pack dossiers and one judge attempt were revalidated; this is not the complete Phase 6 ten-WeDig/three-baseline aggregate.",
   };
