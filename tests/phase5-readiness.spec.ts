@@ -307,7 +307,9 @@ test("readiness always emits five safe rows and atomically retains the last comp
     versions: { app: "1.0.0", connector: "1.0.0", node: process.versions.node, codex: "0.144.6", modelPolicy: "codex-room-policy-v1", schema: "14", rubric: "buildweek-evidence-v1" },
     compatibility: { node: ">=22.16.0 <25.0.0", codex: ">=0.144.0 <1.0.0", connector: ">=1.0.0 <2.0.0" },
   };
-  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  const manifestSource = `${JSON.stringify(manifest, null, 2)}\n`;
+  writeFileSync(manifestPath, manifestSource);
+  writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(manifestSource).digest("hex")}\n`);
   const snapshotPath = path.join(fixtureRoot, "readiness.json");
   const configPath = path.join(fixtureRoot, "readiness-config.json");
   writeFileSync(configPath, `${JSON.stringify({
@@ -324,6 +326,8 @@ test("readiness always emits five safe rows and atomically retains the last comp
   }, null, 2)}\n`);
   const serverPid = path.join(fixtureRoot, "readiness-server.pid"), tunnelPid = path.join(fixtureRoot, "readiness-tunnel.pid");
   const serverFile = path.join(fixtureRoot, "fake-server.cjs"), tunnelFile = path.join(fixtureRoot, "fake-tunnel.cjs");
+  writeFileSync(serverFile, `const http=require("node:http"),fs=require("node:fs");const a=Object.fromEntries(process.argv.slice(2).map((v,i,x)=>v.startsWith("--")?[v.slice(2),x[i+1]]:null).filter(Boolean));fs.writeFileSync(a.pid,String(process.pid));http.createServer((q,r)=>{r.setHeader("content-type","application/json");r.end(JSON.stringify(q.url==="/api/health"?{service:"wedig",schemaVersion:Number(a.schema),buildId:a.build}:{ok:true}))}).listen(Number(a.port),"127.0.0.1");`);
+  writeFileSync(tunnelFile, `const http=require("node:http"),fs=require("node:fs");const a=Object.fromEntries(process.argv.slice(2).map((v,i,x)=>v.startsWith("--")?[v.slice(2),x[i+1]]:null).filter(Boolean));fs.writeFileSync(a.pid,String(process.pid));http.createServer((q,r)=>{r.end("cloudflared_tunnel_ha_connections 4\\n")}).listen(Number(a.metrics),"127.0.0.1");`);
   const server = spawn(process.execPath, [serverFile, "--pid", serverPid, "--port", String(port), "--schema", "14", "--build", "phase5-build"], { stdio: "ignore" });
   const tunnel = spawn(process.execPath, [tunnelFile, "--pid", tunnelPid, "--metrics", String(metricsPort)], { stdio: "ignore" });
   processes.add(server); processes.add(tunnel);

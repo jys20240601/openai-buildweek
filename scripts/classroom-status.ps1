@@ -1,77 +1,277 @@
 [CmdletBinding()]
 param(
   [string]$BaseUrl = "http://127.0.0.1:3108",
-  [string]$RoomCode,
-  [string]$Token,
-  [string]$DataPath = $env:OPENCOLLAB_DB_PATH
+  [string]$PublicOrigin = "https://wedig.dev",
+  [string]$DataPath = $env:OPENCOLLAB_DB_PATH,
+  [string]$ArtifactRoot = $env:OPENCOLLAB_ARTIFACT_DIR,
+  [string]$ReleaseManifestPath = $env:WEDIG_RELEASE_MANIFEST_PATH,
+  [string]$ReadinessPath = $env:WEDIG_READINESS_PATH,
+  [string]$TunnelMetricsUrl = "http://127.0.0.1:20242/metrics",
+  [string]$NodeExecutable = "node",
+  [string]$CodexExecutable = "codex",
+  [string]$ObservedNodeVersion,
+  [string]$ObservedCodexVersion,
+  [string]$ObservedConnectorVersion,
+  [string]$SettingsPath,
+  [switch]$Json,
+  [switch]$SimulatePublishFailure
 )
 
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
-$base = $BaseUrl.TrimEnd("/")
-$uri = [Uri]$base
-$projectRoot = Split-Path $PSScriptRoot -Parent
+
+function Full-Path {
+  param([string]$Value)
+  return [IO.Path]::GetFullPath($Value)
+}
+
+$projectRoot = Full-Path (Split-Path $PSScriptRoot -Parent)
 if (-not $DataPath) { $DataPath = Join-Path $projectRoot ".data\opencollab.sqlite" }
+if (-not $ArtifactRoot) { $ArtifactRoot = Join-Path $projectRoot ".data\artifacts" }
+if (-not $ReleaseManifestPath) { $ReleaseManifestPath = Join-Path $projectRoot "release\wedig-release.json" }
+if (-not $ReadinessPath) { $ReadinessPath = Join-Path $projectRoot ".data\wedig-readiness.json" }
 
-Write-Host "OpenCollab classroom status" -ForegroundColor Cyan
-Write-Host "  server : $base"
-
-$listener = Get-NetTCPConnection -State Listen -LocalPort $uri.Port -ErrorAction SilentlyContinue |
-  Where-Object { $_.LocalAddress -in @("0.0.0.0", "::") }
-if ($listener) {
-  $processId = $listener[0].OwningProcess
-  $processName = (Get-Process -Id $processId -ErrorAction SilentlyContinue).ProcessName
-  Write-Host "  port   : LISTEN ($processName, PID $processId)" -ForegroundColor Green
-} else {
-  Write-Host "  port   : CLOSED - run: npm run classroom" -ForegroundColor Red
+if ($SettingsPath) {
+  try { $settings = Get-Content -Raw -LiteralPath (Full-Path $SettingsPath) | ConvertFrom-Json } catch { throw "The readiness settings file is invalid." }
+  $BaseUrl = [string]$settings.baseUrl
+  $PublicOrigin = [string]$settings.publicOrigin
+  $DataPath = [string]$settings.dataPath
+  $ArtifactRoot = [string]$settings.artifactRoot
+  $ReleaseManifestPath = [string]$settings.releaseManifestPath
+  $ReadinessPath = [string]$settings.readinessPath
+  $TunnelMetricsUrl = [string]$settings.tunnelMetricsUrl
+  $ObservedNodeVersion = [string]$settings.observedNodeVersion
+  $ObservedCodexVersion = [string]$settings.observedCodexVersion
+  $ObservedConnectorVersion = [string]$settings.observedConnectorVersion
 }
 
-$webOk = $false
-try {
-  $response = Invoke-WebRequest -UseBasicParsing "$base/posts/repair-public-notice-summary#live-room" -TimeoutSec 4
-  Write-Host "  web    : HTTP $($response.StatusCode)" -ForegroundColor Green
-  $webOk = $response.StatusCode -eq 200
-} catch {
-  Write-Host "  web    : connection failed - $($_.Exception.Message)" -ForegroundColor Red
+$BaseUrl = $BaseUrl.TrimEnd("/")
+$PublicOrigin = $PublicOrigin.TrimEnd("/")
+$DataPath = Full-Path $DataPath
+$ArtifactRoot = Full-Path $ArtifactRoot
+$ReleaseManifestPath = Full-Path $ReleaseManifestPath
+$ReadinessPath = Full-Path $ReadinessPath
+
+$checkKeys = @("application", "database", "artifactStorage", "connectorCompatibility", "publicOrigin")
+$states = @{}
+foreach ($key in $checkKeys) { $states[$key] = "unknown" }
+$manifest = $null
+
+function Test-ExactKeys {
+  param($Value, [string[]]$Expected)
+  if (-not $Value) { return $false }
+  $actual = @($Value.PSObject.Properties.Name | Sort-Object)
+  $wanted = @($Expected | Sort-Object)
+  return ($actual.Count -eq $wanted.Count -and (($actual -join "|") -ceq ($wanted -join "|")))
 }
 
-$addresses = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-  Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" -and $_.PrefixOrigin -ne "WellKnown" -and $_.InterfaceAlias -notmatch "Tailscale|vEthernet|Loopback|Virtual|WSL" } |
-  Select-Object -ExpandProperty IPAddress -Unique
-$lanOk = $false
-if ($addresses) {
-  Write-Host "  student URLs"
-  $addresses | ForEach-Object {
-    $studentUrl = "http://${_}:$($uri.Port)/posts/repair-public-notice-summary#live-room"
-    try {
-      $lanResponse = Invoke-WebRequest -UseBasicParsing $studentUrl -TimeoutSec 4
-      if ($lanResponse.StatusCode -eq 200) { $lanOk = $true; Write-Host "    $studentUrl (HTTP 200)" -ForegroundColor Yellow }
-    } catch { Write-Host "    $studentUrl (connection failed)" -ForegroundColor Red }
+function Test-Identifier {
+  param([string]$Value)
+  return $Value -match '^[A-Za-z0-9][A-Za-z0-9._+:-]{0,199}$'
+}
+
+function Read-VerifiedManifest {
+  if (-not (Test-Path -LiteralPath $ReleaseManifestPath -PathType Leaf) -or -not (Test-Path -LiteralPath "$ReleaseManifestPath.sha256" -PathType Leaf)) {
+    return $null
   }
-} else {
-  Write-Host "  student URL: no active LAN IPv4 found" -ForegroundColor Yellow
-}
-
-if (Test-Path -LiteralPath $DataPath) {
-  $db = Get-Item -LiteralPath $DataPath
-  Write-Host "  data   : $($db.FullName) ($([math]::Round($db.Length / 1KB, 1)) KB)" -ForegroundColor Green
-} else {
-  Write-Host "  data   : $DataPath (created on first server write)" -ForegroundColor Yellow
-}
-
-if ($RoomCode) {
   try {
-    $headers = @{}
-    if ($Token) { $headers.Authorization = "Bearer $Token" }
-    $room = Invoke-RestMethod -Method Get -Uri "$base/api/rooms/$RoomCode" -Headers $headers -TimeoutSec 4
-    $snapshot = if ($room.room) { $room.room } else { $room }
-    $memberCount = @($snapshot.members).Count
-    $messageCount = @($snapshot.messages).Count
-    $artifactCount = @($snapshot.artifacts).Count
-    Write-Host "  room   : $RoomCode | members $memberCount | messages $messageCount | artifacts $artifactCount" -ForegroundColor Green
-  } catch {
-    Write-Host "  room   : lookup failed - check -Token and -RoomCode" -ForegroundColor Yellow
+    $detached = (Get-Content -Raw -LiteralPath "$ReleaseManifestPath.sha256").Trim().ToLowerInvariant()
+    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $ReleaseManifestPath).Hash.ToLowerInvariant()
+    if ($detached -notmatch '^[a-f0-9]{64}$' -or $actual -cne $detached) { return $null }
+    $value = Get-Content -Raw -LiteralPath $ReleaseManifestPath | ConvertFrom-Json
+    if (-not (Test-ExactKeys $value @("schemaVersion", "releaseId", "frozen", "createdAt", "frozenAt", "sourceCommit", "buildId", "versions", "compatibility")) -or
+        [int]$value.schemaVersion -ne 1 -or -not (Test-Identifier ([string]$value.releaseId)) -or -not (Test-Identifier ([string]$value.buildId)) -or
+        -not (Test-ExactKeys $value.versions @("app", "connector", "node", "codex", "modelPolicy", "schema", "rubric")) -or
+        -not (Test-ExactKeys $value.compatibility @("node", "codex", "connector")) -or
+        [string]$value.compatibility.node -cne ">=22.16.0 <25.0.0" -or
+        [string]$value.compatibility.codex -cne ">=0.144.0 <1.0.0" -or
+        [string]$value.compatibility.connector -cne ">=1.0.0 <2.0.0") { return $null }
+    foreach ($key in @("app", "connector", "node", "codex", "modelPolicy", "schema", "rubric")) {
+      if ([string]::IsNullOrWhiteSpace([string]$value.versions.$key)) { return $null }
+    }
+    return $value
+  } catch { return $null }
+}
+
+function Read-Health {
+  param([string]$Origin)
+  try {
+    $value = Invoke-RestMethod -Method Get -Uri "$Origin/api/health" -TimeoutSec 4
+    if (-not (Test-ExactKeys $value @("service", "schemaVersion", "buildId")) -or [string]$value.service -cne "wedig") { return $null }
+    return $value
+  } catch { return $null }
+}
+
+function Read-DatabaseFacts {
+  if (-not (Test-Path -LiteralPath $DataPath -PathType Leaf)) { return $null }
+  $probe = @'
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(process.argv[1], { readOnly: true, timeout: 5000 });
+try {
+  const integrity = String(db.prepare("PRAGMA integrity_check").get().integrity_check || "");
+  const schema = Number(db.prepare("SELECT COALESCE(MAX(version),0) version FROM schema_migrations").get().version);
+  const artifact = db.prepare(`SELECT a.room_id roomId,a.stored_name storedName,a.sha256 sha256
+    FROM artifacts a WHERE EXISTS(SELECT 1 FROM artifact_publication_decisions p
+      WHERE p.artifact_id=a.id AND p.artifact_version=a.version AND p.decision='publish')
+    ORDER BY a.id LIMIT 1`).get() || null;
+  process.stdout.write(JSON.stringify({ integrity, schema, artifact }));
+} finally { db.close(); }
+'@
+  try {
+    $priorProbe = $env:WEDIG_DB_PROBE
+    $env:WEDIG_DB_PROBE = $probe
+    $result = & $NodeExecutable -e 'eval(process.env.WEDIG_DB_PROBE)' $DataPath 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $result) { return $null }
+    return ([string]$result | ConvertFrom-Json)
+  } catch { return $null }
+  finally {
+    if ($null -eq $priorProbe) { Remove-Item Env:WEDIG_DB_PROBE -ErrorAction SilentlyContinue }
+    else { $env:WEDIG_DB_PROBE = $priorProbe }
   }
 }
 
-if (-not $listener -or -not $webOk -or -not $lanOk) { exit 1 }
+function Test-ArtifactFacts {
+  param($Artifact)
+  if (-not $Artifact -or [string]$Artifact.sha256 -notmatch '^[a-f0-9]{64}$') { return $false }
+  try {
+    $root = Full-Path $ArtifactRoot
+    $roomRoot = Full-Path (Join-Path $root ([string]$Artifact.roomId))
+    $file = Full-Path (Join-Path $roomRoot ([string]$Artifact.storedName))
+    if (-not $roomRoot.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or
+        -not $file.StartsWith($roomRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or
+        -not (Test-Path -LiteralPath $file -PathType Leaf)) { return $false }
+    return (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() -ceq ([string]$Artifact.sha256).ToLowerInvariant()
+  } catch { return $false }
+}
+
+function Normalize-Version {
+  param([string]$Value)
+  if ($Value -match '(\d+\.\d+\.\d+)') { return $Matches[1] }
+  return $null
+}
+
+function Read-TunnelConnections {
+  try {
+    $content = (Invoke-WebRequest -UseBasicParsing -Uri $TunnelMetricsUrl -TimeoutSec 4).Content
+    $metrics = if ($content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($content) } else { [string]$content }
+    $matches = [regex]::Matches($metrics, '(?m)^cloudflared_tunnel_ha_connections(?:\{[^}]*\})?\s+([0-9]+(?:\.[0-9]+)?)\s*$')
+    $total = 0.0
+    foreach ($match in $matches) { $total += [double]$match.Groups[1].Value }
+    return [int][Math]::Floor($total)
+  } catch { return 0 }
+}
+
+function Write-AtomicReadiness {
+  param($Snapshot)
+  $parent = Split-Path $ReadinessPath -Parent
+  New-Item -ItemType Directory -Force -Path $parent | Out-Null
+  $temporary = Join-Path $parent (".{0}.{1}.tmp" -f ([IO.Path]::GetFileName($ReadinessPath)), [Guid]::NewGuid().ToString("N"))
+  try {
+    $source = ($Snapshot | ConvertTo-Json -Depth 8 -Compress) + [Environment]::NewLine
+    [IO.File]::WriteAllText($temporary, $source, [Text.UTF8Encoding]::new($false))
+    if ($SimulatePublishFailure) { throw "Simulated readiness publication interruption." }
+    if (Test-Path -LiteralPath $ReadinessPath) {
+      $backup = "$ReadinessPath.$([Guid]::NewGuid().ToString('N')).bak"
+      [IO.File]::Replace($temporary, $ReadinessPath, $backup)
+      Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+    } else {
+      [IO.File]::Move($temporary, $ReadinessPath)
+    }
+  } finally {
+    if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
+  }
+}
+
+$manifest = Read-VerifiedManifest
+$localHealth = Read-Health $BaseUrl
+$publicHealth = Read-Health $PublicOrigin
+$databaseFacts = Read-DatabaseFacts
+
+if ($manifest -and $localHealth -and [string]$localHealth.buildId -ceq [string]$manifest.buildId -and
+    [string]$localHealth.schemaVersion -ceq [string]$manifest.versions.schema) {
+  $states.application = "ready"
+} else { $states.application = "failed" }
+
+if ($manifest -and $databaseFacts -and [string]$databaseFacts.integrity -ceq "ok" -and
+    [string]$databaseFacts.schema -ceq [string]$manifest.versions.schema) {
+  $states.database = "ready"
+} else { $states.database = "failed" }
+
+if ($states.database -eq "ready" -and (Test-ArtifactFacts $databaseFacts.artifact)) {
+  $states.artifactStorage = "ready"
+} else { $states.artifactStorage = "failed" }
+
+if (-not $ObservedNodeVersion) {
+  try { $ObservedNodeVersion = Normalize-Version ([string](& $NodeExecutable --version 2>$null)) } catch { $ObservedNodeVersion = $null }
+}
+if (-not $ObservedCodexVersion) {
+  try { $ObservedCodexVersion = Normalize-Version ([string](& $CodexExecutable --version 2>$null)) } catch { $ObservedCodexVersion = $null }
+}
+if (-not $ObservedConnectorVersion) {
+  try {
+    $connectorSource = Get-Content -Raw -LiteralPath (Join-Path $projectRoot "public\wedig-agent.mjs")
+    if ($connectorSource -match 'connectorVersion:\s*"(\d+\.\d+\.\d+)"') { $ObservedConnectorVersion = $Matches[1] }
+  } catch { $ObservedConnectorVersion = $null }
+}
+$ObservedNodeVersion = Normalize-Version $ObservedNodeVersion
+$ObservedCodexVersion = Normalize-Version $ObservedCodexVersion
+$ObservedConnectorVersion = Normalize-Version $ObservedConnectorVersion
+if ($manifest -and $ObservedNodeVersion -ceq (Normalize-Version ([string]$manifest.versions.node)) -and
+    $ObservedCodexVersion -ceq (Normalize-Version ([string]$manifest.versions.codex)) -and
+    $ObservedConnectorVersion -ceq (Normalize-Version ([string]$manifest.versions.connector))) {
+  $states.connectorCompatibility = "ready"
+} else { $states.connectorCompatibility = "failed" }
+
+$tunnelConnections = Read-TunnelConnections
+if ($manifest -and $localHealth -and $publicHealth -and $tunnelConnections -ge 1 -and
+    [string]$publicHealth.buildId -ceq [string]$manifest.buildId -and
+    [string]$publicHealth.schemaVersion -ceq [string]$manifest.versions.schema -and
+    [string]$publicHealth.buildId -ceq [string]$localHealth.buildId -and
+    [string]$publicHealth.schemaVersion -ceq [string]$localHealth.schemaVersion) {
+  $states.publicOrigin = "ready"
+} else { $states.publicOrigin = "failed" }
+
+$observedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+$rows = @($checkKeys | ForEach-Object { [ordered]@{ key = $_; state = [string]$states[$_] } })
+$allReady = @($rows | Where-Object { $_.state -ne "ready" }).Count -eq 0
+$safeResult = [ordered]@{
+  schemaVersion = 1
+  releaseId = if ($manifest) { [string]$manifest.releaseId } else { $null }
+  observedAt = $observedAt
+  ready = $allReady
+  versions = if ($manifest) {
+    [ordered]@{
+      app = [string]$manifest.versions.app
+      connector = [string]$manifest.versions.connector
+      node = [string]$manifest.versions.node
+      codex = [string]$manifest.versions.codex
+      modelPolicy = [string]$manifest.versions.modelPolicy
+      schema = [string]$manifest.versions.schema
+      rubric = [string]$manifest.versions.rubric
+    }
+  } else { $null }
+  rows = $rows
+}
+
+if ($manifest) {
+  $checks = [ordered]@{}
+  foreach ($row in $rows) { $checks[$row.key] = [ordered]@{ state = $row.state } }
+  Write-AtomicReadiness ([ordered]@{
+    schemaVersion = 1
+    releaseId = [string]$manifest.releaseId
+    observedAt = $observedAt
+    checks = $checks
+  })
+}
+
+if ($Json) {
+  Write-Output ($safeResult | ConvertTo-Json -Depth 8 -Compress)
+} else {
+  Write-Host "WeDig readiness" -ForegroundColor Cyan
+  foreach ($row in $rows) {
+    $color = if ($row.state -eq "ready") { "Green" } else { "Red" }
+    Write-Host ("  {0,-24} {1}" -f $row.key, $row.state.ToUpperInvariant()) -ForegroundColor $color
+  }
+  Write-Host ("  release                 {0}" -f $(if ($manifest) { [string]$manifest.releaseId } else { "not verified" }))
+}
+if (-not $allReady) { exit 1 }
