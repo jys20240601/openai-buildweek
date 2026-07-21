@@ -36,6 +36,49 @@ function quote(value: string) {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
+function xml(value: string) {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+}
+
+function exactTaskXml(input: {
+  taskPath: string;
+  taskName: string;
+  launcherPath: string;
+  projectRoot: string;
+  powershellPath: string;
+  principalUser: string;
+  port: number;
+}) {
+  const uri = `${input.taskPath}${input.taskName}`;
+  const argumentsValue = `-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${input.launcherPath}" -ExpectedPort ${input.port}`;
+  return `<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><URI>${xml(uri)}</URI><Description>Exact one-shot WeDig production ensure task</Description></RegistrationInfo>
+  <Triggers>
+    <BootTrigger><Enabled>true</Enabled></BootTrigger>
+    <LogonTrigger><Enabled>true</Enabled><UserId>${xml(input.principalUser)}</UserId></LogonTrigger>
+    <TimeTrigger><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>2026-07-21T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>
+  </Triggers>
+  <Principals><Principal id="Author"><UserId>${xml(input.principalUser)}</UserId><LogonType>Password</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><IdleSettings><StopOnIdleEnd>true</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden><RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>false</WakeToRun><ExecutionTimeLimit>PT5M</ExecutionTimeLimit><Priority>7</Priority><RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>${xml(input.powershellPath)}</Command><Arguments>${xml(argumentsValue)}</Arguments><WorkingDirectory>${xml(input.projectRoot)}</WorkingDirectory></Exec></Actions>
+</Task>`;
+}
+
+function referenceWindowsArgument(value: string) {
+  if (value.length > 0 && !/[\s"]/.test(value)) return value;
+  let result = '"', backslashes = 0;
+  for (const character of value) {
+    if (character === "\\") { backslashes += 1; continue; }
+    if (character === '"') result += "\\".repeat((backslashes * 2) + 1) + '"';
+    else result += "\\".repeat(backslashes) + character;
+    backslashes = 0;
+  }
+  return result + "\\".repeat(backslashes * 2) + '"';
+}
+
 function runPowerShell(file: string, args: string[], env: Partial<NodeJS.ProcessEnv> = {}): CommandResult {
   mkdirSync(fixtureRoot, { recursive: true });
   const callId = randomUUID();
@@ -151,19 +194,28 @@ test("task install status remove is exact idempotent and preserves unrelated fix
     "PT1M",
     "Register-ScheduledTask",
     "Unregister-ScheduledTask",
+    "Export-ScheduledTask",
+    "TaskPath",
+    "FixtureTaskXmlPath",
   ]) expect(source, contract).toContain(contract);
   expect(source).not.toMatch(/ConvertFrom-SecureString|password\s*=\s*["']/i);
   if (!isWindows) return;
 
   const statePath = path.join(fixtureRoot, "scheduled-tasks.json");
   const taskName = `WeDig Phase5 Fixture ${randomUUID()}`;
+  const taskPath = "\\WeDig-Fixture\\";
   writeFileSync(statePath, `${JSON.stringify({ tasks: { unrelated: { marker: "preserve" } } }, null, 2)}\n`);
-  const common = [
+  const taskArguments = [
     "-TaskName", taskName,
+    "-TaskPath", taskPath,
     "-ProjectRoot", fixtureRoot,
     "-LauncherPath", ensurePath,
+    "-PowerShellPath", process.execPath,
     "-Port", "43128",
     "-PrincipalUser", "fixture-user",
+  ];
+  const common = [
+    ...taskArguments,
     "-FixtureStatePath", statePath,
     "-Json",
   ];
@@ -180,6 +232,7 @@ test("task install status remove is exact idempotent and preserves unrelated fix
   expect(JSON.stringify(state)).not.toMatch(/passwordValue|secret|credential/i);
   const fixtureTask = state.tasks[taskName];
   expect(fixtureTask).toMatchObject({
+    taskPath,
     port: 43128,
     projectRoot: path.resolve(fixtureRoot),
     principal: { userId: "fixture-user", logonType: "Password" },
@@ -218,6 +271,33 @@ test("task install status remove is exact idempotent and preserves unrelated fix
   expect(driftedSetting.status).not.toBe(0);
   expect(driftedSetting.stdout).not.toContain(fixtureRoot);
   parseJson(runPowerShell(lifecyclePath, ["-Mode", "Install", ...common]));
+
+  const xmlPath = path.join(fixtureRoot, "scheduled-task.xml");
+  const exactXml = exactTaskXml({
+    taskPath,
+    taskName,
+    launcherPath: ensurePath,
+    projectRoot: fixtureRoot,
+    powershellPath: process.execPath,
+    principalUser: "fixture-user",
+    port: 43128,
+  });
+  const xmlCommon = [...taskArguments, "-FixtureTaskXmlPath", xmlPath, "-Json"];
+  writeFileSync(xmlPath, exactXml, "utf16le");
+  expect(parseJson(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]))).toMatchObject({ exact: true });
+  const rejectedXml = [
+    exactXml.replace("<BootTrigger><Enabled>true</Enabled>", "<BootTrigger><Enabled>false</Enabled>"),
+    exactXml.replace("<AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled>", "<AllowStartOnDemand>true</AllowStartOnDemand><Enabled>false</Enabled>"),
+    exactXml.replace("</Actions>", `<Exec><Command>${xml(process.execPath)}</Command><Arguments>extra</Arguments><WorkingDirectory>${xml(fixtureRoot)}</WorkingDirectory></Exec></Actions>`),
+    exactXml.replace("</Triggers>", "<EventTrigger><Enabled>true</Enabled></EventTrigger></Triggers>"),
+    exactXml.replace("</Settings>", "<DeleteExpiredTaskAfter>PT0S</DeleteExpiredTaskAfter></Settings>"),
+    exactXml.replace(`<URI>${xml(`${taskPath}${taskName}`)}</URI>`, `<URI>${xml(`\\Other-Folder\\${taskName}`)}</URI>`),
+  ];
+  for (const candidate of rejectedXml) {
+    writeFileSync(xmlPath, candidate, "utf16le");
+    expect(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]).status).not.toBe(0);
+  }
+
   const removed = parseJson(runPowerShell(lifecyclePath, ["-Mode", "Remove", ...common]));
   expect(removed).toMatchObject({ mode: "remove", taskName, changed: true });
   const finalState = JSON.parse(readFileSync(statePath, "utf8")) as { tasks: Record<string, unknown> };
@@ -229,7 +309,11 @@ test("listener refusal and exact server tunnel recovery preserve unrelated child
   if (!existsSync(lifecyclePath)) return;
   const source = readFileSync(ensurePath, "utf8");
   for (const contract of [
-    "ExpectedServerCommandFragments",
+    "ExecutablePath",
+    "CreationDate",
+    "CommandLineToArgvW",
+    "Stop-ExactProcess",
+    "ConvertTo-WindowsCommandLineArgument",
     "TunnelMetricsUrl",
     "ha_connections",
     "ExpectedBuildId",
@@ -238,15 +322,23 @@ test("listener refusal and exact server tunnel recovery preserve unrelated child
   ]) expect(source.toLowerCase(), contract).toContain(contract.toLowerCase());
   if (!isWindows) return;
 
+  const quoteInputs = ["plain", "space value", 'embedded"quote', "C:\\path with space\\", ""];
+  const quoteResult = parseJson(runPowerShell(ensurePath, ["-QuoteArgumentsJson", JSON.stringify(quoteInputs), "-Json"]));
+  expect(quoteResult.commandLine).toBe(quoteInputs.map(referenceWindowsArgument).join(" "));
+
   const port = await freePort(), metricsPort = await freePort();
   const unrelatedPort = await freePort();
   const serverFile = path.join(fixtureRoot, "fake-server.cjs");
   const tunnelFile = path.join(fixtureRoot, "fake-tunnel.cjs");
   const serverPid = path.join(fixtureRoot, "server.pid");
   const tunnelPid = path.join(fixtureRoot, "tunnel.pid");
+  const tunnelState = path.join(fixtureRoot, "tunnel-connections.txt");
   const unrelatedPid = path.join(fixtureRoot, "unrelated.pid");
+  const trickyDirectory = `${fixtureRoot}\\`;
+  const quotedValue = 'phase5 "quoted" value';
   writeFileSync(serverFile, `const http=require("node:http"),fs=require("node:fs");const a=Object.fromEntries(process.argv.slice(2).map((v,i,x)=>v.startsWith("--")?[v.slice(2),x[i+1]]:null).filter(Boolean));fs.writeFileSync(a.pid,String(process.pid));http.createServer((q,r)=>{r.setHeader("content-type","application/json");r.end(JSON.stringify(q.url==="/api/health"?{service:"wedig",schemaVersion:Number(a.schema),buildId:a.build}:{ok:true}))}).listen(Number(a.port),"127.0.0.1");`);
-  writeFileSync(tunnelFile, `const http=require("node:http"),fs=require("node:fs");const a=Object.fromEntries(process.argv.slice(2).map((v,i,x)=>v.startsWith("--")?[v.slice(2),x[i+1]]:null).filter(Boolean));fs.writeFileSync(a.pid,String(process.pid));http.createServer((q,r)=>{r.end("cloudflared_tunnel_ha_connections 4\\n")}).listen(Number(a.metrics),"127.0.0.1");`);
+  writeFileSync(tunnelFile, `const http=require("node:http"),fs=require("node:fs");const a=Object.fromEntries(process.argv.slice(2).map((v,i,x)=>v.startsWith("--")?[v.slice(2),x[i+1]]:null).filter(Boolean));fs.writeFileSync(a.pid,String(process.pid));http.createServer((q,r)=>{r.end("cloudflared_tunnel_ha_connections "+fs.readFileSync(a.state,"utf8").trim()+"\\n")}).listen(Number(a.metrics),"127.0.0.1");`);
+  writeFileSync(tunnelState, "4\n");
 
   const configPath = path.join(fixtureRoot, "ensure.json");
   const tunnelConfig = path.join(fixtureRoot, "tunnel.yml");
@@ -265,17 +357,13 @@ test("listener refusal and exact server tunnel recovery preserve unrelated child
     publicOrigin: `http://127.0.0.1:${port}`,
     server: {
       executable: process.execPath,
-      arguments: [serverFile, "--pid", serverPid, "--port", String(port), "--schema", "14", "--build", "phase5-build", "--project-root", fixtureRoot, "next", "start"],
-      expectedExecutableName: path.basename(process.execPath),
-      expectedCommandFragments: [serverFile, fixtureRoot, "next", "start", String(port)],
+      arguments: [serverFile, "--pid", serverPid, "--port", String(port), "--schema", "14", "--build", "phase5-build", "--project-root", fixtureRoot, "next", "start", "--quoted", quotedValue, "--trailing", trickyDirectory],
     },
     tunnel: {
       executable: process.execPath,
       configPath: tunnelConfig,
       name: "wedig-phase5-fixture",
-      arguments: [tunnelFile, "--pid", tunnelPid, "--metrics", String(metricsPort), "--config", tunnelConfig, "tunnel", "run", "wedig-phase5-fixture"],
-      expectedExecutableName: path.basename(process.execPath),
-      expectedCommandFragments: [tunnelFile, tunnelConfig, "wedig-phase5-fixture", String(metricsPort)],
+      arguments: [tunnelFile, "--pid", tunnelPid, "--metrics", String(metricsPort), "--state", tunnelState, "--config", tunnelConfig, "tunnel", "run", "wedig-phase5-fixture", "--quoted", quotedValue, "--trailing", trickyDirectory],
       metricsUrl: `http://127.0.0.1:${metricsPort}/metrics`,
     },
   };
@@ -286,7 +374,35 @@ test("listener refusal and exact server tunnel recovery preserve unrelated child
   const firstServerIdentity = rememberOwnedProcess(firstServerPid, [serverFile, fixtureRoot, String(port)]);
   const firstTunnelIdentity = rememberOwnedProcess(firstTunnelPid, [tunnelFile, tunnelConfig, String(metricsPort)]);
 
-  spawn(process.execPath, [serverFile, "--pid", unrelatedPid, "--port", String(unrelatedPort), "--schema", "1", "--build", "other"], { stdio: "ignore" });
+  const reusedIdentityPath = path.join(fixtureRoot, "reused-process-identity.json");
+  writeFileSync(reusedIdentityPath, `${JSON.stringify({
+    processId: firstServerPid,
+    executablePath: process.execPath,
+    creationTimeUtc: "1970-01-01T00:00:00.0000000Z",
+    argv: [process.execPath, ...settings.server.arguments],
+  }, null, 2)}\n`);
+  const reusedServerConfig = path.join(fixtureRoot, "reused-server.json");
+  writeFileSync(reusedServerConfig, `${JSON.stringify({ ...settings, expectedBuildId: "wrong-build", stopIdentityFixturePath: reusedIdentityPath }, null, 2)}\n`);
+  const refusedReusedServer = runPowerShell(ensurePath, ["-SettingsPath", reusedServerConfig, "-Json"]);
+  expect(refusedReusedServer.status).not.toBe(0);
+  expect(() => process.kill(firstServerPid, 0)).not.toThrow();
+
+  writeFileSync(tunnelState, "0\n");
+  writeFileSync(reusedIdentityPath, `${JSON.stringify({
+    processId: firstTunnelPid,
+    executablePath: process.execPath,
+    creationTimeUtc: "1970-01-01T00:00:00.0000000Z",
+    argv: [process.execPath, ...settings.tunnel.arguments],
+  }, null, 2)}\n`);
+  const reusedTunnelConfig = path.join(fixtureRoot, "reused-tunnel.json");
+  writeFileSync(reusedTunnelConfig, `${JSON.stringify({ ...settings, stopIdentityFixturePath: reusedIdentityPath }, null, 2)}\n`);
+  const refusedReusedTunnel = runPowerShell(ensurePath, ["-SettingsPath", reusedTunnelConfig, "-Json"]);
+  expect(refusedReusedTunnel.status).not.toBe(0);
+  expect(() => process.kill(firstTunnelPid, 0)).not.toThrow();
+  writeFileSync(tunnelState, "4\n");
+
+  const spoofArguments = [serverFile, "--pid", unrelatedPid, "--port", String(unrelatedPort), "--schema", "1", "--build", "other", "--project-root", fixtureRoot, "next", "start", "--quoted", quotedValue, "--trailing", trickyDirectory];
+  spawn(process.execPath, [...spoofArguments, "--spoof"], { stdio: "ignore" });
   const sentinelPid = waitForFile(unrelatedPid);
   const sentinelIdentity = rememberOwnedProcess(sentinelPid, [serverFile, String(unrelatedPort), "other"]);
   expect(stopOwnedProcess({ ...sentinelIdentity, startedAt: "1970-01-01T00:00:00.0000000Z" })).toBe(false);
@@ -309,7 +425,7 @@ test("listener refusal and exact server tunnel recovery preserve unrelated child
   expect(secondTunnelPid).not.toBe(firstTunnelPid);
   expect(() => process.kill(sentinelPid, 0)).not.toThrow();
 
-  const occupiedSettings = { ...settings, port: unrelatedPort, localOrigin: `http://127.0.0.1:${unrelatedPort}`, server: { ...settings.server, arguments: [...settings.server.arguments.slice(0, 5), String(unrelatedPort), ...settings.server.arguments.slice(6)], expectedCommandFragments: [serverFile, fixtureRoot, "next", "start", String(unrelatedPort)] } };
+  const occupiedSettings = { ...settings, port: unrelatedPort, localOrigin: `http://127.0.0.1:${unrelatedPort}`, server: { ...settings.server, arguments: spoofArguments } };
   const occupiedConfig = path.join(fixtureRoot, "occupied.json");
   writeFileSync(occupiedConfig, `${JSON.stringify(occupiedSettings, null, 2)}\n`);
   const refused = runPowerShell(ensurePath, ["-SettingsPath", occupiedConfig, "-Json"]);
