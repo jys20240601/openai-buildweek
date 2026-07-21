@@ -12,7 +12,8 @@ import {
   submitArtifact,
   type RoomAuth,
 } from "../src/lib/collab-store";
-import { database } from "../src/lib/db";
+import { database, migrateDatabase } from "../src/lib/db";
+import { readCausalTimeline } from "../src/lib/collab-timeline";
 import {
   deriveMentionMovement,
   officePositionToPermille,
@@ -172,22 +173,18 @@ test("MOV4-04 ambiguous, partial, self, pending, removed, and unsafe payload att
 });
 
 test("CAUS4-01 timeline pages the canonical sequence, joins speech verbatim, and preserves safe causal links", async ({ request }) => {
-  const room = fixture("timeline"), speech = "[AI·Codex] 같은 시각이어도 이 문장은 그대로 재생됩니다.";
+  const room = fixture("timeline"), speech = "@Mina Host [AI·Codex] 같은 시각이어도 이 문장은 그대로 재생됩니다.";
   const message = createMessage(room.producer, speech, `speech-${room.key}`, { speechKind: "question" });
   const task = createTask(room.host, { ownerMemberId: room.producer.memberId, title: "Causal proof", acceptanceCriteria: "Sequence proves order", commandId: `task-${room.key}` }).task;
   const artifact = submitArtifact(room.producer, { taskId: task.id, fileName: "proof.md", mediaType: "text/markdown", content: Buffer.from("proof"), idempotencyKey: `artifact-${room.key}` }).artifact;
   reviewArtifactRevision(room.reviewer, artifact.id, { decision: "approved", evidenceNote: "PRIVATE_REVIEW_NOTE", evidenceRefs: [{ type: "message", id: message.id }], expectedVersion: artifact.version, commandId: `review-${room.key}` });
   decideArtifactPublication(room.host, artifact.id, { decision: "publish", note: "PRIVATE_PUBLICATION_NOTE", limitations: "C:\\PRIVATE_PATH", expectedArtifactVersion: artifact.version, expectedDecisionVersion: 0, commandId: `publish-${room.key}` });
-  const connection = database(), sameTime = "2026-07-21T00:00:00.000Z";
-  connection.prepare("UPDATE room_events SET created_at=? WHERE room_id=?").run(sameTime, room.room.id);
-
   const first = await timeline(request, room.room.code, room.producerToken, 0, 3);
   expect(first.kind).toBe("events"); expect(first.items).toHaveLength(3); expect(first.hasMore).toBe(true);
   expect(first.items.map((item: { sequence: number }) => item.sequence)).toEqual([1, 2, 3]);
   const second = await timeline(request, room.room.code, room.producerToken, first.items.at(-1).sequence, 100);
   const combined = [...first.items, ...second.items] as Array<Record<string, unknown>>;
   expect(combined.map((item) => Number(item.sequence))).toEqual(Array.from({ length: second.latestSequence }, (_, index) => index + 1));
-  expect(new Set(combined.map((item) => item.createdAt))).toEqual(new Set([sameTime]));
   const speechItem = combined.find((item) => item.type === "message.created" && item.targetId === message.id);
   expect(speechItem).toMatchObject({ body: speech, speechKind: "question", actor: { id: room.producer.memberId, displayName: "Renée Team" } });
   const movement = combined.find((item) => item.type === "movement.intent_created");
@@ -198,7 +195,7 @@ test("CAUS4-01 timeline pages the canonical sequence, joins speech verbatim, and
   expect((await request.get(`/api/rooms/${room.room.code}/timeline?afterSequence=0`)).status()).toBe(401);
 });
 
-test("CAUS4-02 missing, invalid, ahead, and gapped cursors return canonical snapshot repair", async ({ request }) => {
+test("CAUS4-02 missing, invalid, and ahead cursors return canonical snapshot repair", async ({ request }) => {
   const room = fixture("repair");
   createMessage(room.host, "repair source", `repair-${room.key}`);
   const latest = snapshot(room.host).latestSequence;
@@ -206,9 +203,41 @@ test("CAUS4-02 missing, invalid, ahead, and gapped cursors return canonical snap
     const response = await request.get(`/api/rooms/${room.room.code}/timeline${query}`, { headers: authHeader(room.hostToken) });
     expect(response).toBeOK(); expect(await response.json()).toMatchObject({ kind: "repair", reason, cursor: latest, snapshot: { latestSequence: latest } });
   }
-  const connection = database();
-  connection.prepare("DELETE FROM room_events WHERE room_id=? AND sequence=2").run(room.room.id);
-  const gap = await request.get(`/api/rooms/${room.room.code}/timeline?afterSequence=0`, { headers: authHeader(room.hostToken) });
-  expect(gap).toBeOK(); expect(await gap.json()).toMatchObject({ kind: "repair", reason: "gap", cursor: latest, snapshot: { latestSequence: latest } });
 });
 
+test("CAUS4-03 identical timestamps keep sequence order and a noncontiguous source repairs instead of guessing", () => {
+  const connection = new DatabaseSync(":memory:");
+  migrateDatabase(connection);
+  const now = "2026-07-21T00:00:00.000Z";
+  try {
+    connection.prepare("INSERT INTO rooms(id,code,title,created_at,event_sequence) VALUES(?,?,?,?,?)").run("same-room", "SAM001", "Same time", now, 0);
+    connection.prepare(`INSERT INTO members(id,room_id,user_id,display_name,role,token_hash,membership_status,last_seen_at,created_at)
+      VALUES(?,?,?,?,?,?,?,?,?)`).run("same-host", "same-room", "same-user", "Same Host", "host", "hash", "approved", now, now);
+    connection.prepare("INSERT INTO messages(id,room_id,member_id,body,speech_kind,created_at) VALUES(?,?,?,?,?,?)").run("same-one", "same-room", "same-host", "first", "start", now);
+    connection.prepare("INSERT INTO messages(id,room_id,member_id,body,speech_kind,created_at) VALUES(?,?,?,?,?,?)").run("same-two", "same-room", "same-host", "second", "terminal", now);
+    connection.exec("BEGIN IMMEDIATE");
+    appendRoomEvent(connection, { roomId: "same-room", type: "message.created", actorMemberId: "same-host", targetType: "message", targetId: "same-one", payload: { bodyLength: 5, speechKind: "start" }, createdAt: now });
+    appendRoomEvent(connection, { roomId: "same-room", type: "message.created", actorMemberId: "same-host", targetType: "message", targetId: "same-two", payload: { bodyLength: 6, speechKind: "terminal" }, createdAt: now });
+    connection.exec("COMMIT");
+    const auth: RoomAuth = { memberId: "same-host", roomId: "same-room", code: "SAM001", displayName: "Same Host", role: "host", membershipStatus: "approved", credentialClass: "browser", credentialId: "credential" };
+    const ordered = readCausalTimeline(auth, { afterSequence: 0, limit: 100 }, connection, () => ({ latestSequence: 2 }));
+    expect(ordered).toMatchObject({ kind: "events", latestSequence: 2, items: [
+      { sequence: 1, createdAt: now, body: "first", speechKind: "start" },
+      { sequence: 2, createdAt: now, body: "second", speechKind: "terminal" },
+    ] });
+  } finally { if (connection.isTransaction) connection.exec("ROLLBACK"); connection.close(); }
+
+  const gap = new DatabaseSync(":memory:");
+  migrateDatabase(gap);
+  try {
+    gap.prepare("INSERT INTO rooms(id,code,title,created_at,event_sequence) VALUES(?,?,?,?,?)").run("gap-room", "GAP004", "Gap", now, 3);
+    gap.prepare(`INSERT INTO members(id,room_id,user_id,display_name,role,token_hash,membership_status,last_seen_at,created_at)
+      VALUES(?,?,?,?,?,?,?,?,?)`).run("gap-host", "gap-room", "gap-user", "Gap Host", "host", "hash", "approved", now, now);
+    for (const sequence of [1, 3]) gap.prepare(`INSERT INTO room_events(id,room_id,sequence,event_type,actor_member_id,target_type,target_id,payload_json,created_at)
+      VALUES(?,?,?,?,?,?,?,?,?)`).run(`gap-${sequence}`, "gap-room", sequence, "message.created", "gap-host", "message", `message-${sequence}`, JSON.stringify({ bodyLength: 1 }), now);
+    const auth: RoomAuth = { memberId: "gap-host", roomId: "gap-room", code: "GAP004", displayName: "Gap Host", role: "host", membershipStatus: "approved", credentialClass: "browser", credentialId: "credential" };
+    expect(readCausalTimeline(auth, { afterSequence: 0, limit: 100 }, gap, () => ({ latestSequence: 3 }))).toEqual({
+      kind: "repair", reason: "gap", cursor: 3, snapshot: { latestSequence: 3 },
+    });
+  } finally { gap.close(); }
+});

@@ -146,7 +146,7 @@ test("EVNT-01 migration is idempotent and empty cursor is zero",async({},testInf
   expect(prepared.status,prepared.stderr).toBe(0);const database=new DatabaseSync(databasePath);
   try{
     migrateDatabase(database);migrateDatabase(database);
-    expect(database.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({count:12});
+    expect(database.prepare("SELECT COUNT(*) count FROM schema_migrations").get()).toMatchObject({count:13});
     expect(database.prepare("SELECT event_sequence FROM rooms WHERE id='legacy-room'").get()).toMatchObject({event_sequence:0});
     expect(database.prepare("SELECT COUNT(*) count FROM room_events").get()).toMatchObject({count:0});
     expect(database.prepare("SELECT COUNT(*) count FROM command_receipts").get()).toMatchObject({count:0});
@@ -469,19 +469,21 @@ test("EVNT-04 mention receipt retries and forced rollback preserve all effects",
 });
 
 test("EVNT-04 artifact fingerprint review and REST MCP write parity are stable",async()=>{
-  const room=await fixture("artifact-fingerprint"),databasePath=path.resolve("test-results","classroom-e2e-phase2-events.db");
+  const room=await fixture("artifact-fingerprint"),reviewer=await client(),databasePath=path.resolve("test-results","classroom-e2e-phase2-events.db");
   try{
+    await login(reviewer,`artifact-reviewer-${Date.now().toString(36)}`);const joined=await reviewer.post(`/api/posts/${room.slug}/room/join`,{data:{agentLabel:"Codex"}});expect(joined).toBeOK();const reviewerSession=await joined.json();
+    expect(await room.api.post(`/api/rooms/${room.code}/requests/${reviewerSession.member.id}/review`,{headers:auth(room.token),data:{decision:"approved",commandId:"approve-artifact-reviewer"}})).toBeOK();
     const task=async(commandId:string)=>{const response=await room.api.post(`/api/rooms/${room.code}/tasks`,{headers:auth(room.token),data:{ownerMemberId:room.memberId,title:commandId,acceptanceCriteria:"Artifact owner",commandId}});expect(response.status()).toBe(201);return (await response.json()).task;},firstTask=await task("artifact-task-one"),secondTask=await task("artifact-task-two");
     const seen=()=>{const database=new DatabaseSync(databasePath);try{return String((database.prepare("SELECT last_seen_at value FROM members WHERE id=?").get(room.memberId) as {value:string}).value);}finally{database.close();}},beforeSeen=seen();
     const input={taskId:firstTask.id,fileName:"proof.md",mediaType:"text/markdown",encoding:"utf8",content:"proof",idempotencyKey:"artifact-fingerprint"};const first=await room.api.post(`/api/rooms/${room.code}/artifacts`,{headers:auth(room.token),data:input});expect(first.status()).toBe(201);const firstBody=await first.json(),cursor=(await range(room.api,room.code,room.token)).latestSequence;
     const replay=await mcp(room.api,room.token,"submit_room_artifact",input);expect(replay).toBeOK();const replayBody=(await mcpResult(replay)).structuredContent as {artifact:{id:string};receipt:unknown};expect(replayBody.artifact.id).toBe(firstBody.artifact.id);expect(replayBody.receipt).toEqual(firstBody.receipt);
     for(const changed of [{taskId:secondTask.id},{fileName:"other.md"},{mediaType:"text/plain"},{content:"troof"},{content:"proof-long"}])expect((await room.api.post(`/api/rooms/${room.code}/artifacts`,{headers:auth(room.token),data:{...input,...changed}})).status()).toBe(409);
     expect((await range(room.api,room.code,room.token)).latestSequence).toBe(cursor);
-    const review={decision:"approved",expectedVersion:1,commandId:"artifact-review-stable",note:"verified"};expect((await room.api.post(`/api/rooms/${room.code}/artifacts/${firstBody.artifact.id}/review`,{headers:auth(room.token),data:{...review,commandId:undefined}})).status()).toBe(400);const reviewed=await room.api.post(`/api/rooms/${room.code}/artifacts/${firstBody.artifact.id}/review`,{headers:auth(room.token),data:review});expect(reviewed).toBeOK();const reviewedBody=await reviewed.json(),reviewCursor=(await range(room.api,room.code,room.token)).latestSequence;
-    const reviewReplay=await room.api.post(`/api/rooms/${room.code}/artifacts/${firstBody.artifact.id}/review`,{headers:auth(room.token),data:review});expect(reviewReplay).toBeOK();expect((await reviewReplay.json()).artifact.receipt).toEqual(reviewedBody.artifact.receipt);
-    expect((await room.api.post(`/api/rooms/${room.code}/artifacts/${firstBody.artifact.id}/review`,{headers:auth(room.token),data:{...review,note:"changed"}})).status()).toBe(409);expect((await range(room.api,room.code,room.token)).latestSequence).toBe(reviewCursor);expect(seen()).toBe(beforeSeen);
+    const review={decision:"approved",expectedVersion:1,commandId:"artifact-review-stable",evidenceNote:"verified",evidenceRefs:[{type:"task",id:firstTask.id}]};expect((await reviewer.post(`/api/rooms/${room.code}/artifacts/${firstBody.artifact.id}/review`,{headers:auth(reviewerSession.token),data:{...review,commandId:undefined}})).status()).toBe(400);const reviewed=await reviewer.post(`/api/rooms/${room.code}/artifacts/${firstBody.artifact.id}/review`,{headers:auth(reviewerSession.token),data:review});expect(reviewed).toBeOK();const reviewedBody=await reviewed.json(),reviewCursor=(await range(room.api,room.code,room.token)).latestSequence;
+    const reviewReplay=await reviewer.post(`/api/rooms/${room.code}/artifacts/${firstBody.artifact.id}/review`,{headers:auth(reviewerSession.token),data:review});expect(reviewReplay).toBeOK();expect((await reviewReplay.json()).receipt).toEqual(reviewedBody.receipt);
+    expect((await reviewer.post(`/api/rooms/${room.code}/artifacts/${firstBody.artifact.id}/review`,{headers:auth(reviewerSession.token),data:{...review,evidenceNote:"changed"}})).status()).toBe(409);expect((await range(room.api,room.code,room.token)).latestSequence).toBe(reviewCursor);expect(seen()).toBe(beforeSeen);
     const database=new DatabaseSync(databasePath);try{for(const table of ["tasks","task_transition_commands","artifacts","artifact_review_commands"])expect(database.prepare(`SELECT COUNT(*) count FROM ${table} WHERE command_receipt_id IS NOT NULL`).get()).toMatchObject({count:expect.any(Number)});}finally{database.close();}
-  }finally{await room.api.dispose();}
+  }finally{await Promise.all([room.api.dispose(),reviewer.dispose()]);}
 });
 
 test("EVNT-04 read purity covers room message task artifact and download purity",async()=>{
@@ -517,10 +519,10 @@ test("EVNT-01 canonical mutation coverage excludes transient presence and no-ops
     expect(await room.api.post(`/api/rooms/${room.code}/mention-assignments`,{headers:auth(room.token),data:{body:"@host coverage",commandId:"coverage-mention",assignments:[{ownerMemberId:room.memberId,title:"Mention task",acceptanceCriteria:"Created atomically"}]}})).toBeOK();
     const artifactResponse=await room.api.post(`/api/rooms/${room.code}/artifacts`,{headers:auth(room.token),data:{taskId:task.id,fileName:"coverage.md",mediaType:"text/markdown",encoding:"utf8",content:"proof",idempotencyKey:"coverage-artifact"}});expect(artifactResponse.status()).toBe(201);
     const artifact=(await artifactResponse.json()).artifact;
-    expect(await room.api.post(`/api/rooms/${room.code}/artifacts/${artifact.id}/review`,{headers:auth(room.token),data:{decision:"approved",expectedVersion:1,commandId:"coverage-review"}})).toBeOK();
+    expect(await member.post(`/api/rooms/${room.code}/artifacts/${artifact.id}/review`,{headers:auth(pending.token),data:{decision:"approved",evidenceNote:"Independent coverage review",evidenceRefs:[{type:"task",id:task.id}],expectedVersion:1,commandId:"coverage-review"}})).toBeOK();
     expect(await room.api.delete(`/api/rooms/${room.code}/members/${memberId}`,{headers:auth(room.token),data:{commandId:"coverage-remove"}})).toBeOK();
     const logged=await range(room.api,room.code,room.token),types=new Set((logged.events as Array<{type:string}>).map(event=>event.type));
-    for(const type of ["room.created","membership.requested","membership.approved","membership.removed","credential.issued","credential.revoked","message.created","task.created","task.transitioned","artifact.submitted","artifact.reviewed"])expect(types).toContain(type);
+    for(const type of ["room.created","membership.requested","membership.approved","membership.removed","credential.issued","credential.revoked","message.created","task.created","task.transitioned","artifact.submitted","artifact.review_recorded"])expect(types).toContain(type);
     const cursor=logged.latestSequence;
     expect(await room.api.post(`/api/rooms/${room.code}/heartbeat`,{headers:auth(room.token),data:{state:"idle",commandId:"coverage-heartbeat"}})).toBeOK();
     expect((await range(room.api,room.code,room.token)).latestSequence).toBe(cursor);
