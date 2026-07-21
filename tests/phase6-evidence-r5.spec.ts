@@ -103,7 +103,10 @@ test("matched baseline descriptors recursively validate exact baseline role and 
 test("baseline output requires separated producer and reviewer identities", () => {
   const arm = (fixture.issued.baselineArms as Json[]).find((entry) => entry.id === "BASE-SW-MANUAL") as Json;
   const rubricSha256 = digest(readFileSync(path.join(root, "evaluation", "rubric-v1.json")));
-  const handoff = write("baseline-handoff", { attemptId: "baseline-sw-attempt-001", manualHandoffs: 2, events: ["copy-task", "copy-result"] });
+  const handoff = write("baseline-handoff", {
+    attemptId: "baseline-sw-attempt-001", producerPersonAlias: "person-baseline-producer-001",
+    manualHandoffs: 2, events: ["copy-task", "copy-result"],
+  });
   const review = write("baseline-review", { attemptId: "baseline-sw-attempt-001", independentReviews: 1, reviewerPersonAliases: ["person-reviewer-001"] });
   const record: Json = {
     sequence: 1, attemptId: "baseline-sw-attempt-001", status: "succeeded", elapsedMs: 1320000,
@@ -117,6 +120,10 @@ test("baseline output requires separated producer and reviewer identities", () =
     schemaVersion: "wedig.phase6.baseline-attempt-ledger.v1", issuedContractSha256: fixture.issuedSha256,
     releaseManifestSha256: fixture.releaseSha256, rubricSha256, baselineArmSha256: digest(canonical(arm)),
     baselineArmId: "BASE-SW-MANUAL", matchedPairId: "PAIR-SOFTWARE-01", pairedScenarioId: "TYP-SW-WEDIG",
+    identities: {
+      producer: { personAlias: "person-baseline-producer-001", githubAlias: "github-baseline-producer-001", agentAlias: "agent-baseline-producer-001" },
+      reviewer: { personAlias: "person-reviewer-001", githubAlias: "github-reviewer-001", agentAlias: "agent-reviewer-001" },
+    },
     registeredAttemptIds: ["baseline-sw-attempt-001"], registeredDenominator: 1, records: [record], headDigest: record.recordDigest,
   });
   const metric = write("baseline-metric", {
@@ -135,4 +142,20 @@ test("baseline output requires separated producer and reviewer identities", () =
     baselineArmId: "BASE-SW-MANUAL", matchedPairId: "PAIR-SOFTWARE-01", metricRef: "metric:baseline-sw", evidenceIndex,
   });
   expectRejected(run(outputArgs(index, "baseline")), "OUTPUT_BASELINE_IDENTITY");
+});
+
+test("final report recursively rejects unvalidated or duplicate baseline descriptors", () => {
+  const fakeBaseline = write("fake-final-baseline", { observed: true });
+  const dossiers = Array.from({ length: 10 }, (_, index) => {
+    const file = write(`fake-final-dossier-${index}`, {
+      schemaVersion: "wedig.phase6.dossier.v1", scenarioId: `FAKE-FINAL-${index}`,
+      claimStatus: "approved", attempts: { denominator: 1 },
+    });
+    return { scenarioId: `FAKE-FINAL-${index}`, claimStatus: "approved", attemptDenominator: 1, ...descriptor(file) };
+  });
+  const index = outputIndex("phase6-final-report", {
+    reportId: "phase6-final-v1", dossierCount: 10, dossiers, baselineCount: 3,
+    baselines: [descriptor(fakeBaseline), descriptor(fakeBaseline), descriptor(fakeBaseline)],
+  });
+  expectRejected(run(outputArgs(index, "final")), "OUTPUT_BASELINE_INVALID");
 });

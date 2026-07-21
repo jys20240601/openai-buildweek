@@ -187,7 +187,8 @@ test("baseline ledger requires preregistry bindings, digest chain, and evidence 
   const baselineArm = (fixture.issued.baselineArms as Json[]).find((arm) => arm.id === "BASE-SW-MANUAL") as Json;
   const baselineArmSha256 = digest(canonical(baselineArm));
   addEvidence(bound, "handoff:baseline-sw-001", "task", "r4-bound-handoff.json", {
-    attemptId: "baseline-sw-attempt-001", manualHandoffs: 2, events: ["copy-task", "copy-result"],
+    attemptId: "baseline-sw-attempt-001", producerPersonAlias: "person-baseline-producer-001",
+    manualHandoffs: 2, events: ["copy-task", "copy-result"],
   });
   addEvidence(bound, "review:baseline-sw-001", "review", "r4-bound-review.json", {
     attemptId: "baseline-sw-attempt-001", independentReviews: 1, reviewerPersonAliases: ["person-reviewer-001"],
@@ -204,6 +205,10 @@ test("baseline ledger requires preregistry bindings, digest chain, and evidence 
     schemaVersion: "wedig.phase6.baseline-attempt-ledger.v1", issuedContractSha256: issuedSha256,
     releaseManifestSha256: fixture.releaseSha256, rubricSha256, baselineArmSha256,
     baselineArmId: "BASE-SW-MANUAL", matchedPairId: "PAIR-SOFTWARE-01", pairedScenarioId: "TYP-SW-WEDIG",
+    identities: {
+      producer: { personAlias: "person-baseline-producer-001", githubAlias: "github-baseline-producer-001", agentAlias: "agent-baseline-producer-001" },
+      reviewer: { personAlias: "person-reviewer-001", githubAlias: "github-reviewer-001", agentAlias: "agent-reviewer-001" },
+    },
     registeredAttemptIds: ["baseline-sw-attempt-001"], registeredDenominator: 1, records: [record], headDigest: record.recordDigest,
   };
   const ledgerBytes = Buffer.from(`${JSON.stringify(ledger)}\n`);
@@ -251,7 +256,7 @@ test("baseline ledger requires preregistry bindings, digest chain, and evidence 
   expectRejected(run([
     "outputs", "--index", baselineIndex, "--stage", "baseline", "--issued", fixture.issuedPath,
     ...issuedArgs(), ...releaseArgs(),
-  ]), "OUTPUT_PAYLOAD_SCHEMA");
+  ]), "OUTPUT_BASELINE_IDENTITY");
 });
 
 test("privacy scanning rejects all WeDig production capability prefixes", () => {
