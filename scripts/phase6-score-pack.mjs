@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -30,6 +30,25 @@ const PROOF_KEYS = [
   "stagedFrozenDigestPath", "settingsPath", "ciEvidencePath", "taskProofBeforePath",
   "taskProofAfterPath", "candidateReadinessPath", "tracePath", "footage",
   "frozenReadinessPath", "candidateGitPath",
+];
+const FREEZE_PROOF_KEYS = PROOF_KEYS.filter((key) => !["issuedPath", "issuedCommit"].includes(key));
+const VERSION_KEYS = ["app", "connector", "node", "codex", "modelPolicy", "schema", "rubric"];
+const RELEASE_KEYS = [
+  "schemaVersion", "releaseId", "frozen", "createdAt", "frozenAt", "sourceCommit", "buildId", "versions", "compatibility",
+];
+const FREEZE_TRANSACTION_KEYS = [
+  "schemaVersion", "status", "sourceCommit", "evidenceCommit", "releaseId", "candidateManifestSha256",
+  "frozenManifestSha256", "beforeUatSha256", "afterUatSha256", "frozenAt", "proofBindingSha256",
+  "settingsPathSha256", "settingsSha256", "nodeExecutableSha256", "ciEvidenceSha256", "ciReceiptSha256",
+  "ciSelectorSha256", "taskProofBeforePathSha256", "taskProofBeforeSha256", "taskProofAfterPathSha256",
+  "taskProofAfterSha256", "candidateReadinessPathSha256", "candidateReadinessSha256", "tracePathSha256",
+  "traceSha256", "footage", "frozenReadiness",
+];
+const PHASE5_PROOF_KEYS = [
+  "settingsPathSha256", "settingsSha256", "nodeExecutableSha256", "ciEvidenceSha256", "ciReceiptSha256",
+  "ciSelectorSha256", "taskProofBeforePathSha256", "taskProofBeforeSha256", "taskProofAfterPathSha256",
+  "taskProofAfterSha256", "candidateReadinessPathSha256", "candidateReadinessSha256", "tracePathSha256",
+  "traceSha256", "footage",
 ];
 const DOSSIER_FACT_KEYS = [
   "schemaVersion", "kind", "scenarioId", "claimStatus", "identities", "terminalOutcome",
@@ -158,6 +177,196 @@ function parseProof(file) {
     if (!existsSync(path.resolve(footage.path))) reject("PROOF_FILE");
   }
   return { proof, sha256: digest(source.bytes) };
+}
+
+function parseFreezeProof(file) {
+  const source = readJson(file, "PROOF_FILE");
+  if (containsPlaceholder(source.value)) reject("PLACEHOLDER");
+  const proof = exactKeys(source.value, FREEZE_PROOF_KEYS, "PROOF_SCHEMA");
+  if (proof.schemaVersion !== "wedig.phase6.score-pack-freeze-proof.v1") reject("PROOF_SCHEMA");
+  for (const key of FREEZE_PROOF_KEYS.filter((key) => !["schemaVersion", "footage", "candidateGitPath"].includes(key))) {
+    requiredString(proof[key], "PROOF_SCHEMA");
+    if (!existsSync(path.resolve(proof[key]))) reject("PROOF_FILE");
+  }
+  requiredString(proof.candidateGitPath, "PROOF_SCHEMA");
+  if (!Array.isArray(proof.footage) || proof.footage.length < 1) reject("PROOF_SCHEMA");
+  for (const item of proof.footage) {
+    const footage = exactKeys(item, ["alias", "path"], "PROOF_SCHEMA");
+    requiredString(footage.alias, "PROOF_SCHEMA");
+    requiredString(footage.path, "PROOF_SCHEMA");
+    if (!existsSync(path.resolve(footage.path))) reject("PROOF_FILE");
+  }
+  return { proof, sha256: digest(source.bytes) };
+}
+
+function normalizedPathSha256(file) {
+  const canonicalPath = realpathSync(file);
+  return digest(process.platform === "win32" ? canonicalPath.toLowerCase() : canonicalPath);
+}
+
+function readBound(file, pathSha256, sha256) {
+  const bytes = readFileSync(file);
+  if (normalizedPathSha256(file) !== pathSha256 || digest(bytes) !== sha256) reject("FROZEN_PROOF");
+  return bytes;
+}
+
+function equal(left, right) {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function verifyFrozenProof(proof) {
+  const contract = spawnSync(process.execPath, [
+    VALIDATOR, "contract", "--scenarios", proof.scenariosPath, "--rubric", proof.rubricPath,
+  ], { cwd: ROOT, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+  if (contract.status !== 0) reject("FROZEN_PROOF");
+  const releaseSource = readJson(proof.releaseManifestPath, "FROZEN_PROOF");
+  const release = exactKeys(releaseSource.value, RELEASE_KEYS, "FROZEN_PROOF");
+  let detached;
+  try { detached = readFileSync(proof.releaseDigestPath, "utf8").trim(); } catch { reject("FROZEN_PROOF"); }
+  if (path.resolve(proof.releaseDigestPath) !== `${path.resolve(proof.releaseManifestPath)}.sha256` ||
+    !SHA256.test(detached) || detached !== digest(releaseSource.bytes) || release.schemaVersion !== 1 || release.frozen !== true) {
+    reject("FROZEN_PROOF");
+  }
+  exactKeys(release.versions, VERSION_KEYS, "FROZEN_PROOF");
+  if (release.versions.node !== "22.23.1") reject("FROZEN_PROOF");
+  const rubric = readJson(proof.rubricPath, "FROZEN_PROOF").value;
+  if (release.versions.rubric !== rubric.rubricId) reject("FROZEN_PROOF");
+
+  const transactionSource = readJson(proof.freezeTransactionPath, "FROZEN_PROOF");
+  const transaction = exactKeys(transactionSource.value, FREEZE_TRANSACTION_KEYS, "FROZEN_PROOF");
+  if (transaction.schemaVersion !== 1 || transaction.status !== "published" ||
+    transaction.releaseId !== release.releaseId || transaction.sourceCommit !== release.sourceCommit ||
+    transaction.frozenAt !== release.frozenAt || transaction.frozenManifestSha256 !== detached ||
+    !/^[a-f0-9]{40}$/.test(transaction.sourceCommit) || !/^[a-f0-9]{40}$/.test(transaction.evidenceCommit)) reject("FROZEN_PROOF");
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", transaction.sourceCommit, transaction.evidenceCommit], { cwd: ROOT, stdio: "ignore" });
+  } catch { reject("FROZEN_PROOF"); }
+  if (path.isAbsolute(proof.candidateGitPath) || proof.candidateGitPath.split(/[\\/]/).includes("..")) reject("FROZEN_PROOF");
+  let candidateBytes;
+  try {
+    candidateBytes = Buffer.from(execFileSync("git", ["show", `${transaction.evidenceCommit}:${proof.candidateGitPath.replaceAll("\\", "/")}`], {
+      cwd: ROOT, maxBuffer: 4 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"],
+    }));
+  } catch { reject("FROZEN_PROOF"); }
+  if (digest(candidateBytes) !== transaction.candidateManifestSha256) reject("FROZEN_PROOF");
+  let candidate;
+  try { candidate = exactKeys(JSON.parse(candidateBytes.toString("utf8")), RELEASE_KEYS, "FROZEN_PROOF"); } catch { reject("FROZEN_PROOF"); }
+  const stableKeys = RELEASE_KEYS.filter((key) => !["frozen", "frozenAt"].includes(key));
+  if (candidate.frozen !== false || candidate.frozenAt !== null || stableKeys.some((key) => !equal(candidate[key], release[key]))) reject("FROZEN_PROOF");
+
+  const stagedCandidate = readFileSync(proof.stagedCandidatePath);
+  const stagedCandidateDigest = readFileSync(proof.stagedCandidateDigestPath, "utf8").trim();
+  const stagedFrozen = readFileSync(proof.stagedFrozenPath);
+  const stagedFrozenDigest = readFileSync(proof.stagedFrozenDigestPath, "utf8").trim();
+  const externalUat = readFileSync(proof.externalUatPath);
+  const stagedUat = readFileSync(proof.stagedUatPath);
+  if (!stagedCandidate.equals(candidateBytes) || stagedCandidateDigest !== transaction.candidateManifestSha256 ||
+    digest(stagedCandidate) !== stagedCandidateDigest || !stagedFrozen.equals(releaseSource.bytes) ||
+    stagedFrozenDigest !== detached || digest(stagedFrozen) !== stagedFrozenDigest ||
+    !externalUat.equals(stagedUat) || digest(externalUat) !== transaction.afterUatSha256) reject("FROZEN_PROOF");
+
+  readBound(proof.settingsPath, transaction.settingsPathSha256, transaction.settingsSha256);
+  readBound(proof.taskProofBeforePath, transaction.taskProofBeforePathSha256, transaction.taskProofBeforeSha256);
+  readBound(proof.taskProofAfterPath, transaction.taskProofAfterPathSha256, transaction.taskProofAfterSha256);
+  readBound(proof.candidateReadinessPath, transaction.candidateReadinessPathSha256, transaction.candidateReadinessSha256);
+  readBound(proof.tracePath, transaction.tracePathSha256, transaction.traceSha256);
+  const ci = readJson(proof.ciEvidencePath, "FROZEN_PROOF").value;
+  if (digest(Buffer.from(canonical(ci))) !== transaction.ciEvidenceSha256) reject("FROZEN_PROOF");
+  const footage = proof.footage.map((item) => {
+    const expected = transaction.footage.find((entry) => entry.alias === item.alias);
+    if (!expected) reject("FROZEN_PROOF");
+    readBound(item.path, expected.pathSha256, expected.sha256);
+    return expected;
+  }).sort((left, right) => left.alias.localeCompare(right, "en"));
+  if (!equal(footage, transaction.footage) || new Set(footage.map((entry) => entry.alias)).size !== footage.length) reject("FROZEN_PROOF");
+  const binding = Object.fromEntries(PHASE5_PROOF_KEYS.map((key) => [key, transaction[key]]));
+  if (digest(Buffer.from(canonical(binding))) !== transaction.proofBindingSha256) reject("FROZEN_PROOF");
+  const frozenReadiness = exactKeys(transaction.frozenReadiness, ["pathSha256", "sha256", "settingsSha256", "nodeExecutableSha256", "collectedAt"], "FROZEN_PROOF");
+  readBound(proof.frozenReadinessPath, frozenReadiness.pathSha256, frozenReadiness.sha256);
+  if (frozenReadiness.settingsSha256 !== transaction.settingsSha256 || frozenReadiness.nodeExecutableSha256 !== transaction.nodeExecutableSha256) reject("FROZEN_PROOF");
+  return { release, releaseBytes: releaseSource.bytes, releaseSha256: detached, transaction };
+}
+
+function requireCleanWorktree() {
+  const result = spawnSync("git", ["status", "--porcelain", "--untracked-files=normal"], { cwd: ROOT, encoding: "utf8" });
+  if (result.status !== 0 || result.stdout.trim() !== "") reject("DIRTY_WORKTREE");
+}
+
+function safeNewOutput(output) {
+  const resolved = path.resolve(output);
+  const root = `${realpathSync(ROOT)}${path.sep}`;
+  if (!resolved.startsWith(root) || existsSync(resolved)) reject("OUTPUT_PATH");
+  return resolved;
+}
+
+function issueDraft(proofFile, issuedAt, output) {
+  requireCleanWorktree();
+  const { proof } = parseFreezeProof(proofFile);
+  const frozen = verifyFrozenProof(proof);
+  const issuedTime = Date.parse(issuedAt);
+  const now = Date.now();
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(issuedAt) || !Number.isFinite(issuedTime) ||
+    issuedTime <= Date.parse(frozen.release.frozenAt) || issuedTime < now + 2 * 60_000 || issuedTime > now + 24 * 60 * 60_000) reject("WRONG_TIME");
+  let headTime;
+  try { headTime = Date.parse(execFileSync("git", ["show", "-s", "--format=%cI", "HEAD"], { cwd: ROOT, encoding: "utf8" }).trim()); }
+  catch { reject("WRONG_TIME"); }
+  if (!Number.isFinite(headTime) || headTime > issuedTime) reject("WRONG_TIME");
+  const draftSource = readJson(proof.scenariosPath, "FROZEN_PROOF");
+  const draft = draftSource.value;
+  const outputPath = safeNewOutput(output);
+  const issued = {
+    schemaVersion: "wedig.phase6.scenarios-issued.v1",
+    manifestId: draft.manifestId,
+    status: "issued",
+    createdAt: draft.createdAt,
+    draftSha256: digest(draftSource.bytes),
+    binding: {
+      state: "issued",
+      issuedAt,
+      releaseId: frozen.release.releaseId,
+      sourceCommit: frozen.release.sourceCommit,
+      evidenceCommit: frozen.transaction.evidenceCommit,
+      manifestSha256: frozen.releaseSha256,
+      frozenAt: frozen.release.frozenAt,
+      versions: frozen.release.versions,
+    },
+    attemptRegistry: draft.scenarios.map((scenario) => ({
+      scenarioId: scenario.id,
+      expectedAttemptIds: [`attempt-${scenario.id}-001`],
+    })),
+    baselineAttemptRegistry: draft.baselineArms.map((arm) => ({
+      baselineArmId: arm.id,
+      expectedAttemptIds: [`baseline-${arm.id.replace(/^BASE-|-MANUAL$/g, "").toLowerCase()}-attempt-001`],
+    })),
+    distribution: draft.distribution,
+    baselineArms: draft.baselineArms,
+    scenarios: draft.scenarios,
+  };
+  const archiveBytes = Buffer.from(canonical(issued));
+  const archiveSha256 = digest(archiveBytes);
+  const archiveName = `${archiveSha256}.json`;
+  const pointer = {
+    schemaVersion: "wedig.phase6.issued-pointer.v1",
+    sha256: archiveSha256,
+    archive: archiveName,
+  };
+  mkdirSync(outputPath, { recursive: false });
+  try {
+    writeNew(path.join(outputPath, archiveName), archiveBytes);
+    writeNew(path.join(outputPath, "current.json"), canonical(pointer));
+    return {
+      status: "ok",
+      mode: "issue-draft",
+      archive: safeRelative(path.join(outputPath, archiveName), "OUTPUT_PATH"),
+      pointer: safeRelative(path.join(outputPath, "current.json"), "OUTPUT_PATH"),
+      issuedAt,
+      commitBoundary: "Commit both files before issuedAt; do not start any observation before issuedAt.",
+      next: "Commit only the archive and current.json, then add issuedPath and issuedCommit to the full proof and run prepare.",
+    };
+  } catch (cause) {
+    rmSync(outputPath, { recursive: true, force: true });
+    throw cause;
+  }
 }
 
 function proofArgs(proof) {
@@ -643,7 +852,7 @@ function assemble(packetFile, proofFile, factsFile, output) {
 
 function parseCli(argv) {
   const [mode, ...rest] = argv;
-  if (!["prepare", "assemble"].includes(mode)) reject("USAGE");
+  if (!["issue-draft", "prepare", "assemble"].includes(mode)) reject("USAGE");
   const options = {};
   for (let index = 0; index < rest.length; index += 2) {
     const flag = rest[index];
@@ -651,16 +860,17 @@ function parseCli(argv) {
     if (!flag?.startsWith("--") || value === undefined || options[flag]) reject("USAGE");
     options[flag] = value;
   }
-  const expected = mode === "prepare" ? ["--proof", "--output"] : ["--packet", "--proof", "--facts", "--output"];
+  const expected = mode === "issue-draft" ? ["--proof", "--issued-at", "--output"] :
+    mode === "prepare" ? ["--proof", "--output"] : ["--packet", "--proof", "--facts", "--output"];
   if (Object.keys(options).length !== expected.length || expected.some((key) => !options[key])) reject("USAGE");
   return { mode, options };
 }
 
 try {
   const { mode, options } = parseCli(process.argv.slice(2));
-  const result = mode === "prepare"
-    ? prepare(options["--proof"], options["--output"])
-    : assemble(options["--packet"], options["--proof"], options["--facts"], options["--output"]);
+  const result = mode === "issue-draft" ? issueDraft(options["--proof"], options["--issued-at"], options["--output"]) :
+    mode === "prepare" ? prepare(options["--proof"], options["--output"]) :
+      assemble(options["--packet"], options["--proof"], options["--facts"], options["--output"]);
   process.stdout.write(`${JSON.stringify(result)}\n`);
 } catch (cause) {
   const code = cause instanceof ScorePackError ? cause.code : "INTERNAL";
