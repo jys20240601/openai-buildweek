@@ -8,6 +8,7 @@ permissions:
   contents: read
 
 env:
+  CI: "1"
   WEDIG_EXACT_NODE_VERSION: v22.23.1
 
 jobs:
