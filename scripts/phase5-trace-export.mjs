@@ -645,6 +645,7 @@ async function promotePair(outputRoot, jsonBytes, markdownBytes, validate) {
   if (path.dirname(stagePath) !== outputRoot || path.dirname(backupPath) !== outputRoot) fail("WRITE_FAILED");
   let priorMoved = false;
   let promoted = false;
+  let backupOwned = false;
   try {
     mkdirSync(stagePath, { recursive: false });
     writeDurable(path.join(stagePath, "trace.json"), jsonBytes);
@@ -664,21 +665,32 @@ async function promotePair(outputRoot, jsonBytes, markdownBytes, validate) {
     if (existsSync(targetPath)) {
       renameSync(targetPath, backupPath);
       priorMoved = true;
+      backupOwned = true;
     }
     renameSync(stagePath, targetPath);
     promoted = true;
     syncDirectory(outputRoot);
-    if (priorMoved) rmSync(backupPath, { recursive: true, force: false });
+    if (priorMoved) {
+      rmSync(backupPath, { recursive: true, force: false });
+      backupOwned = false;
+    }
   } catch (cause) {
     if (priorMoved && !promoted && !existsSync(targetPath) && existsSync(backupPath)) {
-      renameSync(backupPath, targetPath);
-      priorMoved = false;
+      try {
+        renameSync(backupPath, targetPath);
+        priorMoved = false;
+        backupOwned = false;
+      } catch {
+        // Preserve the exact backup if restoration itself is interrupted or unavailable.
+      }
     }
     if (cause instanceof TraceError) throw cause;
     fail("WRITE_FAILED");
   } finally {
     if (existsSync(stagePath)) rmSync(stagePath, { recursive: true, force: false });
-    if (existsSync(backupPath)) rmSync(backupPath, { recursive: true, force: false });
+    if (backupOwned && promoted && existsSync(backupPath)) {
+      rmSync(backupPath, { recursive: true, force: false });
+    }
   }
 }
 

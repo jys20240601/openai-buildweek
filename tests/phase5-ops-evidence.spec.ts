@@ -750,6 +750,13 @@ test("parallel chain exports are byte deterministic despite timing perturbation"
   const pairs = outputRoots.map(readPair);
   expect(pairs[1]).toEqual(pairs[0]);
   expect(pairs[2]).toEqual(pairs[0]);
+  await runExporter(databasePath, outputRoots[0], { PHASE5_TRACE_DELAY_MS: "10" });
+  expect(readPair(outputRoots[0])).toEqual(pairs[0]);
+  expect(readdirSync(outputRoots[0])).toEqual(["trace"]);
+  expect(readdirSync(path.join(outputRoots[0], "trace")).sort()).toEqual([
+    "trace.json",
+    "trace.md",
+  ]);
 });
 
 test("interrupted chain promotion preserves prior pair or no target", async () => {
