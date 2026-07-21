@@ -139,23 +139,30 @@ function initialRunState() {
 }
 
 function forceTreeKill(child) {
-  if (!child?.pid) return Promise.resolve();
+  if (!child?.pid) return Promise.resolve(false);
   if (process.platform !== "win32") {
-    child.kill("SIGKILL");
-    return Promise.resolve();
+    try { return Promise.resolve(child.kill("SIGKILL")); } catch { return Promise.resolve(false); }
   }
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (succeeded) => {
+      if (settled) return;
+      settled = true;
+      resolve(succeeded);
+    };
     const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
       windowsHide: true,
       stdio: "ignore",
     });
-    killer.once("error", () => resolve());
-    killer.once("close", () => resolve());
+    killer.once("error", () => finish(false));
+    killer.once("close", (code) => finish(code === 0));
   });
 }
 
+const childExited = (child) => child?.exitCode !== null && child?.exitCode !== undefined || child?.signalCode != null;
+
 function waitForClose(handle, graceMs) {
-  if (handle.closed || handle.child?.exitCode !== null) return Promise.resolve(true);
+  if (handle.closed || childExited(handle.child)) return Promise.resolve(true);
   return new Promise((resolve) => {
     const child = handle.child;
     const onClose = () => {
@@ -172,15 +179,23 @@ function waitForClose(handle, graceMs) {
 }
 
 export function stopCodex(handle, reason = "stopped") {
-  if (!handle || handle.closed || handle.child?.exitCode !== null) return Promise.resolve();
+  if (!handle || handle.closed || childExited(handle.child)) return Promise.resolve();
   if (handle.stopPromise) return handle.stopPromise;
   handle.stopReason ||= reason;
   handle.stopPromise = (async () => {
     handle.child.kill();
     const closed = await waitForClose(handle, handle.stopGraceMs ?? DEFAULT_STOP_GRACE_MS);
     if (!closed) {
-      await (handle.forceTreeKill || forceTreeKill)(handle.child);
-      await waitForClose(handle, 250);
+      try { await (handle.forceTreeKill || forceTreeKill)(handle.child); } catch {}
+      let forcedClosed = await waitForClose(handle, 250);
+      if (!forcedClosed) {
+        try { handle.child.kill("SIGKILL"); } catch {}
+        forcedClosed = await waitForClose(handle, 250);
+      }
+      if (!forcedClosed) {
+        handle.stopFailed = true;
+        handle.forceFinish?.(1);
+      }
     }
   })();
   return handle.stopPromise;
@@ -225,16 +240,18 @@ export async function runCodex({
     stopGraceMs,
     forceTreeKill,
     stopPromise: null,
+    stopFailed: false,
+    forceFinish: null,
   };
-  onSpawn?.(handle);
 
-  const finish = (exitCode) => {
+  const finish = (exitCode, childClosed = true) => {
     if (settled) return;
     settled = true;
-    handle.closed = true;
+    handle.closed = childClosed;
     clearTimeout(timer);
     let outcome = state.outcome;
-    if (handle.stopReason) outcome = "stopped";
+    if (handle.stopFailed) outcome = "connector-stop-failure";
+    else if (handle.stopReason) outcome = "stopped";
     else if (outcome !== "codex-login-failure" && exitCode !== 0 && state.eventCount === 0) outcome = "connector-startup-failure";
     else if (outcome === "pending") outcome = exitCode === 0 && state.turn === "completed" ? "completed" : "agent-failure";
     settle({
@@ -247,6 +264,8 @@ export async function runCodex({
       stopReason: handle.stopReason || null,
     });
   };
+  handle.forceFinish = (exitCode) => finish(exitCode, false);
+  onSpawn?.(handle);
 
   createInterface({ input: child.stdout }).on("line", (line) => {
     if (!line.trim()) return;

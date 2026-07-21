@@ -234,8 +234,14 @@ test("connector reducer counts completed MCP calls and ignores private reasoning
   expect(declined.declined).toContainEqual({ type: "command_execution", status: "declined" });
 
   const unknown = reduce("unknown-vocabulary.jsonl");
+  const reasoningEvent = fixtureEvents("unknown-vocabulary.jsonl").find((event) => {
+    const item = event.item;
+    return !!item && typeof item === "object" && (item as Record<string, unknown>).type === "reasoning_summary";
+  });
+  const privateReasoning = String((reasoningEvent?.item as Record<string, unknown> | undefined)?.text ?? "");
+  expect(privateReasoning.length).toBeGreaterThan(0);
   expect(unknown.turn).toBe("failed");
-  expect(JSON.stringify(unknown)).not.toContain("諛??곹깭瑜?");
+  expect(JSON.stringify(unknown)).not.toContain(privateReasoning);
   expect(unknown.messages).toHaveLength(1);
 
   const auth = reduce("auth-401.jsonl");
@@ -310,7 +316,7 @@ test("connector stop resolves once, is a no-op after close, and escalates only a
     child: fakeChild,
     closed: false,
     stopGraceMs: 25,
-    forceTreeKill: async () => { escalations += 1; fakeChild.emit("close", 1); },
+    forceTreeKill: async () => { escalations += 1; fakeChild.exitCode = 1; fakeChild.emit("close", 1); },
   };
   const startedAt = Date.now();
   await Promise.all([
@@ -321,4 +327,37 @@ test("connector stop resolves once, is a no-op after close, and escalates only a
   expect(killCalls).toBe(1);
   expect(escalations).toBe(1);
   expect(escalationHandle.stopReason).toBe("timeout");
+
+  let failedHandle: Record<string, unknown> | undefined;
+  let emergencyKill: ((signal?: NodeJS.Signals | number) => boolean) | undefined;
+  const failedRun = runCodex({
+    executable: fakeCodex,
+    cwd: process.cwd(),
+    prompt: "force stop failure",
+    mcpUrl: "https://wedig.dev/api/mcp",
+    token: "room-token",
+    timeoutMs: 5_000,
+    stopGraceMs: 5,
+    env: {
+      WEDIG_FAKE_CODEX_FIXTURE: fixture("success.jsonl"),
+      WEDIG_FAKE_CODEX_STREAM_DELAY_MS: "2000",
+      WEDIG_FAKE_CODEX_ARGV_LOG: argvLog,
+    },
+    onSpawn: (value) => {
+      failedHandle = value;
+      const child = value.child as { kill(signal?: NodeJS.Signals | number): boolean };
+      emergencyKill = child.kill.bind(child);
+      child.kill = () => true;
+      value.forceTreeKill = async () => false;
+    },
+  });
+  try {
+    await expect.poll(() => Boolean(failedHandle)).toBe(true);
+    await stopCodex(failedHandle!, "host-stop");
+    await expect(failedRun).resolves.toMatchObject({ outcome: "connector-stop-failure", stopReason: "host-stop" });
+    expect(failedHandle?.stopFailed).toBe(true);
+    expect(failedHandle?.closed).toBe(false);
+  } finally {
+    emergencyKill?.("SIGKILL");
+  }
 });

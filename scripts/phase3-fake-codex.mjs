@@ -98,10 +98,11 @@ function streamFixture() {
   process.stdout.write(text.slice(0, split));
   // A real delay, not two back-to-back writes: consecutive writes coalesce into one read and
   // the chunk-boundary case would silently stop being exercised.
+  const delayMs = Math.max(0, Number(env.WEDIG_FAKE_CODEX_STREAM_DELAY_MS ?? 25));
   setTimeout(() => {
     process.stdout.write(text.slice(split));
     finish();
-  }, 25);
+  }, delayMs);
 }
 
 async function readStdinToEnd() {
