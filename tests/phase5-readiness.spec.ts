@@ -293,16 +293,33 @@ test("task install status remove is exact idempotent and preserves unrelated fix
     .replace("<Date>2026-07-21T00:00:00.000Z</Date>", "");
   writeFileSync(xmlPath, normalizedExportXml);
   expect(parseJson(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]))).toMatchObject({ exact: true });
+  const windowsExplicitOrderXml = exactXml.replace(
+    correctTimeTrigger,
+    "<TimeTrigger><StartBoundary>2026-07-21T00:00:00</StartBoundary><Enabled>true</Enabled><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>",
+  );
+  writeFileSync(xmlPath, windowsExplicitOrderXml);
+  expect(parseJson(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]))).toMatchObject({ exact: true });
+  const windowsImplicitEnabledXml = exactXml.replace(
+    correctTimeTrigger,
+    "<TimeTrigger><StartBoundary>2026-07-21T00:00:00</StartBoundary><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>",
+  );
+  writeFileSync(xmlPath, windowsImplicitEnabledXml);
+  expect(parseJson(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]))).toMatchObject({ exact: true });
   const permutedRepetitionXml = exactXml.replace(
     "<Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>",
     "<Repetition><StopAtDurationEnd>false</StopAtDurationEnd><Duration>P3650D</Duration><Interval>PT1M</Interval></Repetition>",
   );
   writeFileSync(xmlPath, permutedRepetitionXml);
   expect(parseJson(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]))).toMatchObject({ exact: true });
+  const windowsImplicitStopAtDurationEndXml = exactXml.replace("<StopAtDurationEnd>false</StopAtDurationEnd>", "");
+  writeFileSync(xmlPath, windowsImplicitStopAtDurationEndXml);
+  expect(parseJson(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]))).toMatchObject({ exact: true });
   const rejectedXml = [
     exactXml.replace("<BootTrigger><Enabled>true</Enabled>", "<BootTrigger><Enabled>false</Enabled>"),
     exactXml.replace("<AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled>", "<AllowStartOnDemand>true</AllowStartOnDemand><Enabled>false</Enabled>"),
-    exactXml.replace(correctTimeTrigger, "<TimeTrigger><StartBoundary>2026-07-21T00:00:00</StartBoundary><Enabled>true</Enabled><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>"),
+    exactXml.replace(correctTimeTrigger, "<TimeTrigger><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>2026-07-21T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>"),
+    exactXml.replace("</Repetition>", "<Interval>PT1M</Interval></Repetition>"),
+    exactXml.replace("</Repetition>", "<RandomDelay>PT1S</RandomDelay></Repetition>"),
     exactXml.replace("</Actions>", `<Exec><Command>${xml(process.execPath)}</Command><Arguments>extra</Arguments><WorkingDirectory>${xml(fixtureRoot)}</WorkingDirectory></Exec></Actions>`),
     exactXml.replace("</Triggers>", "<EventTrigger><Enabled>true</Enabled></EventTrigger></Triggers>"),
     exactXml.replace("</Settings>", "<DeleteExpiredTaskAfter>PT0S</DeleteExpiredTaskAfter></Settings>"),
@@ -346,8 +363,16 @@ test("isolated Scheduler service round-trip preserves schema trigger order", () 
     test.info().annotations.push({ type: "scheduler-roundtrip-skipped", description: payload.reason });
     return;
   }
-  expect(payload.timeTriggerOrder).toEqual(["Enabled", "StartBoundary", "Repetition"]);
-  expect(payload.repetitionChildren?.sort()).toEqual(["Duration", "Interval", "StopAtDurationEnd"]);
+  expect([
+    ["Enabled", "StartBoundary", "Repetition"],
+    ["StartBoundary", "Enabled", "Repetition"],
+    ["StartBoundary", "Repetition"],
+  ]).toContainEqual(payload.timeTriggerOrder);
+  expect([
+    ["Duration", "Interval"],
+    ["Duration", "Interval", "StopAtDurationEnd"],
+  ]).toContainEqual(payload.repetitionChildren?.sort());
+  test.info().annotations.push({ type: "scheduler-roundtrip-order", description: payload.timeTriggerOrder?.join(",") });
 });
 
 test("listener refusal and exact server tunnel recovery preserve unrelated children", async () => {

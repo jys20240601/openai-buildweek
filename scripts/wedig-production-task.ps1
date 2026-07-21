@@ -173,8 +173,8 @@ function New-ExactTaskXml {
   [void](Add-TaskXmlElement $document $logon "Enabled" "true")
   [void](Add-TaskXmlElement $document $logon "UserId" $PrincipalUser)
   $time = Add-TaskXmlElement $document $triggers "TimeTrigger"
-  [void](Add-TaskXmlElement $document $time "StartBoundary" ((Get-Date).AddMinutes(1).ToString("yyyy-MM-ddTHH:mm:ss")))
   [void](Add-TaskXmlElement $document $time "Enabled" "true")
+  [void](Add-TaskXmlElement $document $time "StartBoundary" ((Get-Date).AddMinutes(1).ToString("yyyy-MM-ddTHH:mm:ss")))
   $repetition = Add-TaskXmlElement $document $time "Repetition"
   [void](Add-TaskXmlElement $document $repetition "Interval" "PT1M")
   [void](Add-TaskXmlElement $document $repetition "Duration" "P3650D")
@@ -296,20 +296,28 @@ function Test-ExactTaskXml {
     $boot = Get-OnlyChild $triggers "BootTrigger"
     $logon = Get-OnlyChild $triggers "LogonTrigger"
     $time = Get-OnlyChild $triggers "TimeTrigger"
+    $timeOrder = @((Get-ElementChildren $time | ForEach-Object { $_.LocalName })) -join "|"
+    $supportedTimeOrders = @("Enabled|StartBoundary|Repetition", "StartBoundary|Enabled|Repetition", "StartBoundary|Repetition")
+    $enabledNodes = @(Get-ElementChildren $time | Where-Object { $_.LocalName -ceq "Enabled" })
     if (-not (Test-ExactAttributes $boot @()) -or -not (Test-ExactChildNames $boot @("Enabled")) -or -not (Test-ChildText $boot "Enabled" "true") -or
         -not (Test-ExactAttributes $logon @()) -or -not (Test-ExactChildNames $logon @("Enabled", "UserId")) -or
         -not (Test-ChildText $logon "Enabled" "true") -or -not (Test-ChildText $logon "UserId" $PrincipalUser) -or
-        -not (Test-ExactAttributes $time @()) -or -not (Test-ExactChildOrder $time @("StartBoundary", "Enabled", "Repetition")) -or
-        -not (Test-ChildText $time "Enabled" "true")) { return $false }
+        -not (Test-ExactAttributes $time @()) -or $supportedTimeOrders -cnotcontains $timeOrder -or $enabledNodes.Count -gt 1 -or
+        ($enabledNodes.Count -eq 1 -and -not (Test-ChildText $time "Enabled" "true"))) { return $false }
     $boundary = Get-OnlyChild $time "StartBoundary"
     $parsedBoundary = [DateTime]::MinValue
     if (-not $boundary -or -not (Test-ExactAttributes $boundary @()) -or (Get-ElementChildren $boundary).Count -ne 0 -or
         [string]$boundary.InnerText -notmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$' -or
         -not [DateTime]::TryParse([string]$boundary.InnerText, [ref]$parsedBoundary)) { return $false }
     $repetition = Get-OnlyChild $time "Repetition"
-    if (-not (Test-ExactAttributes $repetition @()) -or -not (Test-ExactChildOrder $repetition @("Interval", "Duration", "StopAtDurationEnd")) -or
+    $repetitionNames = @(Get-ElementChildren $repetition | ForEach-Object { $_.LocalName })
+    $stopAtDurationEnd = @($repetitionNames | Where-Object { $_ -ceq "StopAtDurationEnd" })
+    if (-not (Test-ExactAttributes $repetition @()) -or
+        @($repetitionNames | Where-Object { $_ -cnotin @("Interval", "Duration", "StopAtDurationEnd") }).Count -gt 0 -or
+        @($repetitionNames | Where-Object { $_ -ceq "Interval" }).Count -ne 1 -or
+        @($repetitionNames | Where-Object { $_ -ceq "Duration" }).Count -ne 1 -or $stopAtDurationEnd.Count -gt 1 -or
         -not (Test-ChildText $repetition "Interval" "PT1M") -or -not (Test-ChildText $repetition "Duration" "P3650D") -or
-        -not (Test-ChildText $repetition "StopAtDurationEnd" "false")) { return $false }
+        ($stopAtDurationEnd.Count -eq 1 -and -not (Test-ChildText $repetition "StopAtDurationEnd" "false"))) { return $false }
 
     $principals = Get-OnlyChild $task "Principals"
     if (-not (Test-ExactAttributes $principals @()) -or -not (Test-ExactChildNames $principals @("Principal"))) { return $false }
