@@ -6,13 +6,13 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
 import { migrateDatabase } from "../src/lib/db";
+import type { RoomAuth } from "../src/lib/collab-store";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(__dirname, "..");
@@ -33,6 +33,7 @@ const ids = {
   review: "review-source-id-private-704",
   publication: "publication-source-id-private-704",
   release: "release-source-id-private-704",
+  artifactRequest: "artifact-request-source-private-704",
   events: Array.from({ length: 7 }, (_, index) => `event-source-id-private-70${index + 1}`),
   audits: Array.from({ length: 3 }, (_, index) => `audit-source-id-private-70${index + 1}`),
   requests: Array.from({ length: 3 }, (_, index) => `request-source-id-private-70${index + 1}`),
@@ -53,6 +54,7 @@ const privacyCanaries = [
 ];
 
 type FixtureOptions = {
+  alternateChecksum?: boolean;
   brokenCause?: boolean;
   unsafeSelectedState?: boolean;
 };
@@ -60,6 +62,11 @@ type FixtureOptions = {
 type ExportResult = {
   stdout: string;
   stderr: string;
+};
+
+type TraceSelector = {
+  roomId: string;
+  publicationSequence: number;
 };
 
 function seedFixture(databasePath: string, options: FixtureOptions = {}) {
@@ -169,9 +176,9 @@ function seedFixture(databasePath: string, options: FixtureOptions = {}) {
   ).run("message-source-id-private-704", ids.room, ids.producer, "PHASE5_PRIVATE_MESSAGE_BODY_CANARY", timestamps[3]);
 
   const auditRows = [
-    [ids.audits[0], ids.host, "task.create", "task", ids.task, "created", ids.requests[0], timestamps[0]],
-    [ids.audits[1], ids.reviewer, "artifact.review", "artifact", ids.artifact, "approved", ids.requests[1], timestamps[5]],
-    [ids.audits[2], ids.host, "artifact.publish", "artifact", ids.artifact, "publish", ids.requests[2], timestamps[6]],
+    [ids.audits[0], ids.host, "task.created", "task", ids.task, "created", ids.requests[0], timestamps[0]],
+    [ids.audits[1], ids.reviewer, "artifact.review.recorded", "artifact", ids.artifact, "approved", ids.requests[1], timestamps[5]],
+    [ids.audits[2], ids.host, "artifact.publication.decided", "artifact", ids.artifact, "publish", ids.requests[2], timestamps[6]],
   ];
   const insertAudit = database.prepare(`INSERT INTO audit_events(
     id,room_id,actor_member_id,actor_user_id,credential_class,capability,target_type,target_id,
@@ -225,13 +232,13 @@ function seedFixture(databasePath: string, options: FixtureOptions = {}) {
   }
 
   const events = [
-    [ids.events[0], 1, "task.created", ids.host, "task", ids.task, null, ids.correlations[0], ids.commands[0], ids.audits[0], timestamps[0]],
-    [ids.events[1], 2, "agent.run.claimed", ids.producer, "run", ids.run, ids.events[0], ids.correlations[1], ids.commands[1], null, timestamps[1]],
-    [ids.events[2], 3, "agent.run.transitioned", ids.producer, "run", ids.run, ids.events[1], ids.correlations[1], ids.commands[2], null, timestamps[2]],
-    [ids.events[3], 4, "artifact.submitted", ids.producer, "artifact", ids.artifact, ids.events[2], ids.correlations[2], ids.commands[3], null, timestamps[3]],
-    [ids.events[4], 5, "artifact.revision_submitted", ids.producer, "artifact", ids.artifact, ids.events[3], ids.correlations[2], ids.commands[3], null, timestamps[4]],
-    [ids.events[5], 6, "artifact.review_recorded", ids.reviewer, "review", ids.review, ids.events[4], ids.correlations[2], ids.commands[4], ids.audits[1], timestamps[5]],
-    [ids.events[6], 7, "artifact.publication_decided", ids.host, "publication", ids.publication, options.brokenCause ? "orphan-source-event-private-704" : ids.events[5], ids.correlations[3], ids.commands[5], ids.audits[2], timestamps[6]],
+    [ids.events[0], 1, "task.created", ids.host, "task", ids.task, null, ids.correlations[0], ids.requests[0], ids.audits[0], timestamps[0]],
+    [ids.events[1], 2, "agent.run.claimed", ids.producer, "agent-run", ids.run, ids.events[0], ids.correlations[1], ids.commands[1], null, timestamps[1]],
+    [ids.events[2], 3, "agent.run.transitioned", ids.producer, "agent-run", ids.run, ids.events[0], ids.correlations[1], ids.commands[2], null, timestamps[2]],
+    [ids.events[3], 4, "artifact.submitted", ids.producer, "artifact", ids.artifact, null, ids.artifactRequest, ids.artifactRequest, null, timestamps[3]],
+    [ids.events[4], 5, "artifact.revision_submitted", ids.producer, "artifact", ids.artifact, ids.events[3], ids.correlations[2], ids.artifactRequest, null, timestamps[4]],
+    [ids.events[5], 6, "artifact.review_recorded", ids.reviewer, "artifact", ids.artifact, null, ids.correlations[2], ids.requests[1], ids.audits[1], timestamps[5]],
+    [ids.events[6], 7, "artifact.publication_decided", ids.host, "artifact", ids.artifact, options.brokenCause ? "orphan-source-event-private-704" : null, ids.correlations[2], ids.requests[2], ids.audits[2], timestamps[6]],
   ];
   const insertEvent = database.prepare(`INSERT INTO room_events(
     id,room_id,sequence,event_type,actor_member_id,target_type,target_id,target_member_id,
@@ -332,8 +339,10 @@ function seedFixture(databasePath: string, options: FixtureOptions = {}) {
     "PHASE5_PRIVATE_PROMPT_CANARY.bin",
     "text/plain",
     704,
-    "70a470a470a470a470a470a470a470a470a470a470a470a470a470a470a470a4",
-    "approved",
+    options.alternateChecksum
+      ? "b0b4b0b4b0b4b0b4b0b4b0b4b0b4b0b4b0b4b0b4b0b4b0b4b0b4b0b4b0b4b0b4"
+      : "70a470a470a470a470a470a470a470a470a470a470a470a470a470a470a470a4",
+    "pending_review",
     ids.commands[3],
     "PHASE5_PRIVATE_REVIEW_NOTE_CANARY",
     ids.reviewer,
@@ -391,10 +400,163 @@ function seedFixture(databasePath: string, options: FixtureOptions = {}) {
   database.close();
 }
 
+function productionAuth(
+  room: { id: string; code: string },
+  member: { id: string; displayName: string; role: "host" | "member" },
+  credentialId: string,
+  credentialClass: "browser" | "room-agent" = "browser",
+): RoomAuth {
+  return {
+    memberId: member.id,
+    roomId: room.id,
+    code: room.code,
+    displayName: member.displayName,
+    role: member.role,
+    membershipStatus: "approved",
+    credentialClass,
+    credentialId,
+  };
+}
+
+async function seedProductionFixture(caseRoot: string) {
+  const databasePath = path.join(caseRoot, "production.sqlite");
+  process.env.OPENCOLLAB_DB_PATH = databasePath;
+  process.env.OPENCOLLAB_ARTIFACT_DIR = path.join(caseRoot, "artifacts");
+  const collab = await import("../src/lib/collab-store");
+  const runStore = await import("../src/lib/agent-run-store");
+  const dbStore = await import("../src/lib/db");
+  const key = randomUUID();
+  const created = collab.createRoom(
+    `Production trace ${key}`,
+    "Production Host",
+    { id: `production-host-user-${key}` },
+    `production-room-${key}`,
+  );
+  const host = productionAuth(created.room, created.member, created.credentialId);
+  const producerJoin = collab.joinRoom(
+    created.room.code,
+    "Production Producer",
+    { id: `production-producer-user-${key}` },
+    "Codex",
+    `production-producer-${key}`,
+  )!;
+  const reviewerJoin = collab.joinRoom(
+    created.room.code,
+    "Production Reviewer",
+    { id: `production-reviewer-user-${key}` },
+    "Codex",
+    `production-reviewer-${key}`,
+  )!;
+  const producer = productionAuth(created.room, producerJoin.member, producerJoin.credentialId);
+  const reviewer = productionAuth(created.room, reviewerJoin.member, reviewerJoin.credentialId);
+  const producerCredential = collab.issueRoomAgentToken(producer, `production-producer-agent-${key}`);
+  const reviewerCredential = collab.issueRoomAgentToken(reviewer, `production-reviewer-agent-${key}`);
+  const producerAgent = productionAuth(
+    created.room,
+    producerJoin.member,
+    producerCredential.credentialId,
+    "room-agent",
+  );
+  const reviewerAgent = productionAuth(
+    created.room,
+    reviewerJoin.member,
+    reviewerCredential.credentialId,
+    "room-agent",
+  );
+  const task = collab.createTask(host, {
+    ownerMemberId: producer.memberId,
+    title: "Production-shaped trace task",
+    acceptanceCriteria: "A different agent reviews the exact revision before host publication.",
+    commandId: `production-task-${key}`,
+  }).task;
+  const wakeup = runStore.listQueuedAgentWakeups(producerAgent)[0];
+  expect(wakeup).toBeDefined();
+  const claimed = runStore.claimAgentRun(producerAgent, {
+    wakeupId: wakeup.id,
+    expectedVersion: wakeup.expectedVersion,
+    expectedFence: wakeup.expectedFence,
+    commandId: `production-claim-${key}`,
+  });
+  const runAuth = {
+    ...producerAgent,
+    credentialClass: "run" as const,
+    credentialId: claimed.credentialId,
+    runId: claimed.run.id,
+    revokedAt: null,
+    expiresAt: claimed.run.leaseExpiresAt,
+  };
+  const running = runStore.commandAgentRun(runAuth, claimed.run.id, {
+    action: "transition",
+    toState: "running",
+    expectedVersion: claimed.run.version,
+    expectedFence: claimed.run.fenceGeneration,
+    commandId: `production-running-${key}`,
+  });
+  const artifact = collab.submitArtifact(producerAgent, {
+    taskId: task.id,
+    producingRunId: claimed.run.id,
+    fileName: "production-trace.md",
+    mediaType: "text/markdown",
+    content: Buffer.from("production trace artifact"),
+    idempotencyKey: `production-artifact-${key}`,
+  }).artifact;
+  runStore.commandAgentRun(runAuth, claimed.run.id, {
+    action: "complete",
+    expectedVersion: running.run.version,
+    expectedFence: running.run.fenceGeneration,
+    commandId: `production-complete-${key}`,
+  });
+  collab.reviewArtifactRevision(reviewerAgent, artifact.id, {
+    decision: "approved",
+    evidenceNote: "PHASE5_PRIVATE_REVIEW_NOTE_CANARY",
+    evidenceRefs: [{ type: "task", id: task.id }],
+    expectedVersion: artifact.version,
+    commandId: `production-review-${key}`,
+  });
+  collab.decideArtifactPublication(host, artifact.id, {
+    decision: "publish",
+    note: "PHASE5_PRIVATE_PUBLICATION_NOTE_CANARY",
+    limitations: "PHASE5_PRIVATE_REASONING_CANARY",
+    expectedArtifactVersion: artifact.version,
+    expectedDecisionVersion: 0,
+    commandId: `production-publication-${key}`,
+  });
+
+  const database = dbStore.database();
+  const publication = database.prepare(
+    "SELECT event_sequence FROM artifact_publication_decisions WHERE artifact_id=? AND decision='publish'",
+  ).get(artifact.id) as { event_sequence: number };
+  const eventShapes = database.prepare(`SELECT event_type,target_type,target_id,cause_event_id
+    FROM room_events WHERE room_id=? AND event_type IN('artifact.review_recorded','artifact.publication_decided')
+    ORDER BY sequence`).all(created.room.id) as Array<{
+      event_type: string;
+      target_type: string;
+      target_id: string;
+      cause_event_id: string | null;
+    }>;
+  const storedArtifact = database.prepare("SELECT status FROM artifacts WHERE id=?").get(artifact.id) as {
+    status: string;
+  };
+  process.env.OPENCOLLAB_DB_PATH = path.join(
+    repositoryRoot,
+    "test-results",
+    "phase5-domain-placeholder.sqlite",
+  );
+  dbStore.database();
+  return {
+    databasePath,
+    selector: { roomId: created.room.id, publicationSequence: publication.event_sequence },
+    artifactId: artifact.id,
+    artifactStatus: storedArtifact.status,
+    eventShapes,
+  };
+}
+
 async function runExporter(
   databasePath: string,
   outputRoot: string,
   environment: Record<string, string> = {},
+  selector: TraceSelector = { roomId: ids.room, publicationSequence: 7 },
 ): Promise<ExportResult> {
   try {
     const result = await execFileAsync(
@@ -406,9 +568,9 @@ async function runExporter(
         "--output-root",
         outputRoot,
         "--room",
-        ids.room,
+        selector.roomId,
         "--publication-sequence",
-        "7",
+        String(selector.publicationSequence),
       ],
       {
         cwd: repositoryRoot,
@@ -427,11 +589,29 @@ async function runExporter(
 }
 
 function readPair(outputRoot: string) {
-  const traceDirectory = path.join(outputRoot, "trace");
+  const traceRoot = path.join(outputRoot, "trace");
+  const pointer = JSON.parse(readFileSync(path.join(traceRoot, "current.json"), "utf8")) as {
+    generation?: unknown;
+  };
+  expect(Object.keys(pointer)).toEqual(["generation"]);
+  expect(pointer.generation).toMatch(/^generation-[a-f0-9]{64}$/);
+  const traceDirectory = path.join(traceRoot, "generations", String(pointer.generation));
   return {
     json: readFileSync(path.join(traceDirectory, "trace.json"), "utf8"),
     markdown: readFileSync(path.join(traceDirectory, "trace.md"), "utf8"),
   };
+}
+
+function hasCurrentTarget(outputRoot: string) {
+  return existsSync(path.join(outputRoot, "trace", "current.json"));
+}
+
+function expectNoPromotionTemps(outputRoot: string) {
+  const traceRoot = path.join(outputRoot, "trace");
+  if (!existsSync(traceRoot)) return;
+  expect(
+    readdirSync(traceRoot).filter((name) => name.startsWith(".")).sort(),
+  ).toEqual([]);
 }
 
 function expectExactKeys(value: unknown, keys: string[]) {
@@ -683,6 +863,7 @@ test("RED phase5 trace requires missing exporter implementation", async () => {
     ids.review,
     ids.publication,
     ids.release,
+    ids.artifactRequest,
     ...ids.events,
     ...ids.audits,
     ...ids.requests,
@@ -711,6 +892,46 @@ test("complete chain uses fixed alias-only schema with privacy canaries", async 
   expect(pair.markdown).toContain("artifact.publication_decided");
 });
 
+test("production-shaped chain exports real artifact-target review and publication events", async () => {
+  const caseRoot = path.join(testRoot, "production-shaped-chain");
+  const fixture = await seedProductionFixture(caseRoot);
+  expect(fixture.artifactStatus).toBe("pending_review");
+  expect(fixture.eventShapes).toEqual([
+    {
+      event_type: "artifact.review_recorded",
+      target_type: "artifact",
+      target_id: fixture.artifactId,
+      cause_event_id: null,
+    },
+    {
+      event_type: "artifact.publication_decided",
+      target_type: "artifact",
+      target_id: fixture.artifactId,
+      cause_event_id: null,
+    },
+  ]);
+  const outputRoot = path.join(caseRoot, "output");
+  await runExporter(fixture.databasePath, outputRoot, {}, fixture.selector);
+  const trace = JSON.parse(readPair(outputRoot).json) as {
+    events: Array<Record<string, unknown>>;
+    artifacts: Array<Record<string, unknown>>;
+    outcome: Record<string, unknown>;
+  };
+  expect(
+    trace.events.filter((event) =>
+      ["artifact.review_recorded", "artifact.publication_decided"].includes(String(event.type)),
+    ),
+  ).toEqual([
+    expect.objectContaining({ targetType: "artifact", target: "artifact-001", cause: null }),
+    expect.objectContaining({ targetType: "artifact", target: "artifact-001", cause: null }),
+  ]);
+  expect(trace.events.some((event) => event.targetType === "agent-run")).toBe(true);
+  expect(trace.artifacts).toEqual([
+    expect.objectContaining({ state: "pending_review" }),
+  ]);
+  expect(trace.outcome).toEqual(expect.objectContaining({ state: "published" }));
+});
+
 test("orphan chain and unsafe selected values fail closed", async () => {
   for (const [name, options] of [
     ["orphan", { brokenCause: true }],
@@ -730,14 +951,14 @@ test("orphan chain and unsafe selected values fail closed", async () => {
     expect(`${failure?.stdout ?? ""}${failure?.stderr ?? ""}`).toMatch(
       /^TRACE_EXPORT_FAILED:(BROKEN_LINK|UNSAFE_VALUE)\s*$/,
     );
-    expect(existsSync(path.join(outputRoot, "trace"))).toBe(false);
+    expect(hasCurrentTarget(outputRoot)).toBe(false);
     for (const canary of privacyCanaries) {
       expect(`${failure?.stdout ?? ""}${failure?.stderr ?? ""}`).not.toContain(canary);
     }
   }
 });
 
-test("parallel chain exports are byte deterministic despite timing perturbation", async () => {
+test("parallel chain exports serialize the same output root and remain byte deterministic", async () => {
   const caseRoot = path.join(testRoot, "parallel-determinism");
   const databasePath = path.join(caseRoot, "fixture.sqlite");
   seedFixture(databasePath);
@@ -750,35 +971,57 @@ test("parallel chain exports are byte deterministic despite timing perturbation"
   const pairs = outputRoots.map(readPair);
   expect(pairs[1]).toEqual(pairs[0]);
   expect(pairs[2]).toEqual(pairs[0]);
+  const sharedRoot = path.join(caseRoot, "shared");
+  await Promise.all(
+    [40, 5, 20].map((delay) =>
+      runExporter(databasePath, sharedRoot, { PHASE5_TRACE_DELAY_MS: String(delay) }),
+    ),
+  );
+  expect(readPair(sharedRoot)).toEqual(pairs[0]);
+  expectNoPromotionTemps(sharedRoot);
   await runExporter(databasePath, outputRoots[0], { PHASE5_TRACE_DELAY_MS: "10" });
   expect(readPair(outputRoots[0])).toEqual(pairs[0]);
   expect(readdirSync(outputRoots[0])).toEqual(["trace"]);
   expect(readdirSync(path.join(outputRoots[0], "trace")).sort()).toEqual([
-    "trace.json",
-    "trace.md",
+    "current.json",
+    "generations",
   ]);
+  expect(readdirSync(path.join(outputRoots[0], "trace", "generations"))).toHaveLength(1);
 });
 
-test("interrupted chain promotion preserves prior pair or no target", async () => {
+test("interrupted chain promotion is complete at every pointer boundary", async () => {
   const caseRoot = path.join(testRoot, "interrupted-promotion");
-  const databasePath = path.join(caseRoot, "fixture.sqlite");
-  seedFixture(databasePath);
+  const baselineDatabase = path.join(caseRoot, "baseline.sqlite");
+  const updatedDatabase = path.join(caseRoot, "updated.sqlite");
+  seedFixture(baselineDatabase);
+  seedFixture(updatedDatabase, { alternateChecksum: true });
+  const referenceRoot = path.join(caseRoot, "updated-reference");
+  await runExporter(updatedDatabase, referenceRoot);
+  const updatedPair = readPair(referenceRoot);
 
-  const existingRoot = path.join(caseRoot, "existing");
-  const existingTrace = path.join(existingRoot, "trace");
-  mkdirSync(existingTrace, { recursive: true });
-  writeFileSync(path.join(existingTrace, "trace.json"), "old-json\n", "utf8");
-  writeFileSync(path.join(existingTrace, "trace.md"), "old-markdown\n", "utf8");
-  await expect(
-    runExporter(databasePath, existingRoot, { PHASE5_TRACE_FAULT: "before-promote" }),
-  ).rejects.toThrow();
-  expect(readPair(existingRoot)).toEqual({ json: "old-json\n", markdown: "old-markdown\n" });
-  expect(readdirSync(existingRoot).sort()).toEqual(["trace"]);
+  for (const boundary of ["after-generation", "after-pointer-stage", "after-pointer-swap"]) {
+    const existingRoot = path.join(caseRoot, `existing-${boundary}`);
+    await runExporter(baselineDatabase, existingRoot);
+    const priorPair = readPair(existingRoot);
+    await expect(
+      runExporter(updatedDatabase, existingRoot, { PHASE5_TRACE_FAULT: boundary }),
+    ).rejects.toThrow();
+    expect(hasCurrentTarget(existingRoot)).toBe(true);
+    expect(readPair(existingRoot)).toEqual(
+      boundary === "after-pointer-swap" ? updatedPair : priorPair,
+    );
+    expectNoPromotionTemps(existingRoot);
 
-  const emptyRoot = path.join(caseRoot, "empty");
-  await expect(
-    runExporter(databasePath, emptyRoot, { PHASE5_TRACE_FAULT: "before-promote" }),
-  ).rejects.toThrow();
-  expect(existsSync(path.join(emptyRoot, "trace"))).toBe(false);
-  expect(readdirSync(emptyRoot)).toEqual([]);
+    const emptyRoot = path.join(caseRoot, `empty-${boundary}`);
+    await expect(
+      runExporter(updatedDatabase, emptyRoot, { PHASE5_TRACE_FAULT: boundary }),
+    ).rejects.toThrow();
+    expect(hasCurrentTarget(emptyRoot)).toBe(boundary === "after-pointer-swap");
+    if (boundary === "after-pointer-swap") {
+      expect(readPair(emptyRoot)).toEqual(updatedPair);
+    } else {
+      expect(() => readPair(emptyRoot)).toThrow();
+    }
+    expectNoPromotionTemps(emptyRoot);
+  }
 });
