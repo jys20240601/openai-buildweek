@@ -20,6 +20,8 @@ function dispatcherProvenance() {
     runId: "phase5-readiness-dispatcher-contract",
     suite: "readiness",
     spec: "tests/phase5-readiness.spec.ts",
+    grep: null,
+    grepInvert: null,
     origin: "http://127.0.0.1:49152",
     nodeVersion: process.version,
     playwrightVersion: "1.61.1",
