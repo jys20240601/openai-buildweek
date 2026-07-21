@@ -59,6 +59,7 @@ const JUDGE_FACT_KEYS = [
   "schemaVersion", "kind", "attemptId", "startedAt", "completedAt", "status", "identity",
   "steps", "evidence", "limitations",
 ];
+const REDUCED_SCOPE = "reduced-score-pack-not-final-10-plus-3";
 
 class ScorePackError extends Error {
   constructor(code) {
@@ -114,6 +115,20 @@ function containsPlaceholder(value) {
   if (Array.isArray(value)) return value.some(containsPlaceholder);
   if (value && typeof value === "object") return Object.values(value).some(containsPlaceholder);
   return false;
+}
+
+function completionClaim(value) {
+  if (typeof value !== "string") return false;
+  return /\b10\s*\+\s*3\b/i.test(value) ||
+    /\bphase\s*6\s+(?:is\s+)?(?:full|final|complete|completed)\b/i.test(value) ||
+    /\b(?:full|final|complete|completed)\s+(?:phase\s*6\s+)?(?:aggregate|evidence|score[- ]?pack|pack)\b/i.test(value);
+}
+
+function rejectOperatorCompletionClaims(kind, value) {
+  const statements = kind === "dossier"
+    ? (Array.isArray(value.claims) ? value.claims.map((claim) => claim?.statement) : [])
+    : (Array.isArray(value.limitations) ? value.limitations : []);
+  if (statements.some(completionClaim)) reject("COMPLETION_CLAIM");
 }
 
 function safeRelative(file, code) {
@@ -570,7 +585,7 @@ function prepare(proofFile, output) {
     writeNew(judgeFile, canonical(judgeTemplate()));
     const packet = {
       schemaVersion: "wedig.phase6.score-pack-operator.v1",
-      scope: "reduced-score-pack-not-final-10-plus-3",
+      scope: REDUCED_SCOPE,
       preparedAt: new Date().toISOString(),
       proofConfigSha256,
       scenarioIds: REDUCED_SCENARIOS,
@@ -607,7 +622,7 @@ function validatePacket(packetFile, proofSha256) {
   if (!SHA256.test(detached) || detached !== digest(source.bytes)) reject("PACKET_DIGEST");
   const packet = object(source.value, "PACKET_SCHEMA");
   if (packet.schemaVersion !== "wedig.phase6.score-pack-operator.v1" ||
-    packet.scope !== "reduced-score-pack-not-final-10-plus-3" ||
+    packet.scope !== REDUCED_SCOPE ||
     JSON.stringify(packet.scenarioIds) !== JSON.stringify(REDUCED_SCENARIOS) ||
     packet.proofConfigSha256 !== proofSha256) reject("PACKET_BINDING");
   for (const key of ["scenarios", "rubric", "issued", "release"]) {
@@ -632,6 +647,7 @@ function writeGenerated(root, name, value, created) {
 function assembleDossier(facts, packet, proof, output) {
   exactKeys(facts, DOSSIER_FACT_KEYS, "FACTS_SCHEMA");
   if (facts.schemaVersion !== "wedig.phase6.dossier-observations.v1" || facts.kind !== "dossier" || !REDUCED_SCENARIOS.includes(facts.scenarioId)) reject("FACTS_SCHEMA");
+  rejectOperatorCompletionClaims("dossier", facts);
   const attemptsInput = exactKeys(facts.attempts, ["records"], "ATTEMPT_FACTS");
   if (!Array.isArray(attemptsInput.records) || attemptsInput.records.length < 1) reject("ATTEMPT_FACTS");
   const issued = readJson(proof.issuedPath, "ISSUED_FILE").value;
@@ -811,6 +827,7 @@ function assembleDossier(facts, packet, proof, output) {
 function assembleJudge(facts, packet, proof, output) {
   exactKeys(facts, JUDGE_FACT_KEYS, "FACTS_SCHEMA");
   if (facts.schemaVersion !== "wedig.phase6.judge-observations.v1" || facts.kind !== "judge-attempt") reject("FACTS_SCHEMA");
+  rejectOperatorCompletionClaims("judge-attempt", facts);
   const start = Date.parse(facts.startedAt);
   const end = Date.parse(facts.completedAt);
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) reject("JUDGE_TIME");
@@ -865,9 +882,124 @@ function assemble(packetFile, proofFile, factsFile, output) {
   reject("FACTS_SCHEMA");
 }
 
+function detachedDescriptor(relativePath, code) {
+  const file = repoFile(relativePath, code);
+  const item = descriptor(file, code);
+  let detached;
+  try { detached = readFileSync(`${file}.sha256`, "utf8").trim(); } catch { reject(code); }
+  if (!SHA256.test(detached) || detached !== item.sha256) reject(code);
+  const digestItem = descriptor(`${file}.sha256`, code);
+  return {
+    ...item,
+    digestPath: digestItem.path,
+    digestSha256: digestItem.sha256,
+  };
+}
+
+function validateReducedManifest(value, packetSha256) {
+  const manifest = exactKeys(value, [
+    "schemaVersion", "scope", "status", "sealedAt", "operatorPacket", "proofConfigSha256",
+    "issuedContract", "counts", "dossiers", "judgeAttempt", "claimBoundary",
+  ], "REDUCED_MANIFEST");
+  if (manifest.schemaVersion !== "wedig.phase6.reduced-score-pack.v1" || manifest.scope !== REDUCED_SCOPE ||
+    manifest.status !== "sealed-reduced" || !Number.isFinite(Date.parse(manifest.sealedAt)) ||
+    manifest.operatorPacket.sha256 !== packetSha256 ||
+    !equal(manifest.counts, { dossiers: 5, judgeAttempts: 1 }) ||
+    !Array.isArray(manifest.dossiers) || manifest.dossiers.length !== 5 ||
+    !equal(manifest.dossiers.map((entry) => entry.scenarioId), REDUCED_SCENARIOS) ||
+    new Set(manifest.dossiers.map((entry) => entry.scenarioId)).size !== 5 ||
+    manifest.dossiers.some((entry) => entry.operatorPacketSha256 !== packetSha256) ||
+    manifest.judgeAttempt.operatorPacketSha256 !== packetSha256 || completionClaim(manifest.claimBoundary)) reject("REDUCED_MANIFEST");
+  return manifest;
+}
+
+function finalizePack(packetFile, proofFile, indexFile, output) {
+  const { proof, sha256: proofSha256 } = parseProof(proofFile);
+  const packet = validatePacket(packetFile, proofSha256);
+  validateIssued(proof);
+  const packetBytes = readFileSync(packetFile);
+  const packetSha256 = digest(packetBytes);
+  const index = exactKeys(readJson(indexFile, "PACK_INDEX").value, [
+    "schemaVersion", "scope", "packetSha256", "dossiers", "judgeAttempt",
+  ], "PACK_INDEX");
+  if (index.schemaVersion !== "wedig.phase6.reduced-pack-input.v1" || index.scope !== REDUCED_SCOPE ||
+    index.packetSha256 !== packetSha256 || !Array.isArray(index.dossiers) || index.dossiers.length !== 5) reject("PACK_SET");
+  const entries = index.dossiers.map((entry) => exactKeys(entry, ["scenarioId", "path"], "PACK_SET"));
+  if (new Set(entries.map((entry) => entry.scenarioId)).size !== 5 ||
+    !equal([...entries.map((entry) => entry.scenarioId)].sort(), [...REDUCED_SCENARIOS].sort())) reject("PACK_SET");
+  const byScenario = new Map(entries.map((entry) => [entry.scenarioId, entry]));
+  const dossierDescriptors = REDUCED_SCENARIOS.map((scenarioId) => {
+    const entry = byScenario.get(scenarioId);
+    const item = detachedDescriptor(entry.path, "OUTPUT_DIGEST");
+    const value = readJson(repoFile(entry.path, "OUTPUT_DIGEST"), "OUTPUT_DIGEST").value;
+    if (value.scenarioId !== scenarioId) reject("PACK_SET");
+    rejectOperatorCompletionClaims("dossier", value);
+    runValidator("dossier", ["--input", repoFile(entry.path, "OUTPUT_DIGEST")], proof, "DOSSIER_VALIDATION");
+    return {
+      scenarioId,
+      claimStatus: value.claimStatus,
+      attemptDenominator: value.attempts?.denominator,
+      operatorPacketSha256: packetSha256,
+      ...item,
+    };
+  });
+  const judgeEntry = exactKeys(index.judgeAttempt, ["attemptId", "path"], "PACK_SET");
+  const judgeDescriptor = detachedDescriptor(judgeEntry.path, "OUTPUT_DIGEST");
+  const judgeValue = readJson(repoFile(judgeEntry.path, "OUTPUT_DIGEST"), "OUTPUT_DIGEST").value;
+  if (judgeValue.attemptId !== judgeEntry.attemptId) reject("PACK_SET");
+  rejectOperatorCompletionClaims("judge-attempt", judgeValue);
+  runValidator("judge-attempt", [
+    "--input", repoFile(judgeEntry.path, "OUTPUT_DIGEST"),
+    "--attempt-digest", `${repoFile(judgeEntry.path, "OUTPUT_DIGEST")}.sha256`,
+  ], proof, "JUDGE_VALIDATION");
+  const packetDescriptor = descriptor(packetFile, "PACKET_BINDING");
+  const packetDigestDescriptor = descriptor(`${packetFile}.sha256`, "PACKET_BINDING");
+  const manifest = {
+    schemaVersion: "wedig.phase6.reduced-score-pack.v1",
+    scope: REDUCED_SCOPE,
+    status: "sealed-reduced",
+    sealedAt: new Date().toISOString(),
+    operatorPacket: {
+      ...packetDescriptor,
+      digestPath: packetDigestDescriptor.path,
+      digestSha256: packetDigestDescriptor.sha256,
+    },
+    proofConfigSha256: proofSha256,
+    issuedContract: {
+      ...packet.contracts.issued,
+      commit: proof.issuedCommit,
+    },
+    counts: { dossiers: 5, judgeAttempts: 1 },
+    dossiers: dossierDescriptors,
+    judgeAttempt: {
+      attemptId: judgeValue.attemptId,
+      status: judgeValue.status,
+      elapsedMs: judgeValue.elapsedMs,
+      operatorPacketSha256: packetSha256,
+      ...judgeDescriptor,
+    },
+    claimBoundary: "Five reduced-score-pack dossiers and one judge attempt were revalidated; this is not the complete Phase 6 ten-WeDig/three-baseline aggregate.",
+  };
+  validateReducedManifest(manifest, packetSha256);
+  const outputFile = path.resolve(output);
+  safeRelative(path.dirname(outputFile), "OUTPUT_PATH");
+  if (existsSync(outputFile) || existsSync(`${outputFile}.sha256`)) reject("OUTPUT_EXISTS");
+  const bytes = Buffer.from(canonical(manifest));
+  try {
+    writeNew(outputFile, bytes);
+    writeNew(`${outputFile}.sha256`, `${digest(bytes)}\n`);
+    validateReducedManifest(readJson(outputFile, "REDUCED_MANIFEST").value, packetSha256);
+    return { status: "ok", mode: "finalize", scope: REDUCED_SCOPE, output: safeRelative(outputFile, "OUTPUT_PATH"), sha256: digest(bytes) };
+  } catch (cause) {
+    rmSync(outputFile, { force: true });
+    rmSync(`${outputFile}.sha256`, { force: true });
+    throw cause;
+  }
+}
+
 function parseCli(argv) {
   const [mode, ...rest] = argv;
-  if (!["issue-draft", "prepare", "assemble"].includes(mode)) reject("USAGE");
+  if (!["issue-draft", "prepare", "assemble", "finalize"].includes(mode)) reject("USAGE");
   const options = {};
   for (let index = 0; index < rest.length; index += 2) {
     const flag = rest[index];
@@ -876,7 +1008,9 @@ function parseCli(argv) {
     options[flag] = value;
   }
   const expected = mode === "issue-draft" ? ["--proof", "--issued-at", "--output"] :
-    mode === "prepare" ? ["--proof", "--output"] : ["--packet", "--proof", "--facts", "--output"];
+    mode === "prepare" ? ["--proof", "--output"] :
+      mode === "assemble" ? ["--packet", "--proof", "--facts", "--output"] :
+        ["--packet", "--proof", "--index", "--output"];
   if (Object.keys(options).length !== expected.length || expected.some((key) => !options[key])) reject("USAGE");
   return { mode, options };
 }
@@ -885,7 +1019,8 @@ try {
   const { mode, options } = parseCli(process.argv.slice(2));
   const result = mode === "issue-draft" ? issueDraft(options["--proof"], options["--issued-at"], options["--output"]) :
     mode === "prepare" ? prepare(options["--proof"], options["--output"]) :
-      assemble(options["--packet"], options["--proof"], options["--facts"], options["--output"]);
+      mode === "assemble" ? assemble(options["--packet"], options["--proof"], options["--facts"], options["--output"]) :
+        finalizePack(options["--packet"], options["--proof"], options["--index"], options["--output"]);
   process.stdout.write(`${JSON.stringify(result)}\n`);
 } catch (cause) {
   const code = cause instanceof ScorePackError ? cause.code : "INTERNAL";

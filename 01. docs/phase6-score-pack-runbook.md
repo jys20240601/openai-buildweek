@@ -36,3 +36,13 @@ npm run phase6:score-pack -- assemble --packet evaluation/operator-packet/operat
 ```
 
 The assembler computes descriptors and derived ledger/timing fields, then invokes the unchanged `dossier` or `judge-attempt` validator. It refuses placeholders and never invents identities, attestations, observations, outcomes, or limitations.
+
+## 3. Seal the reduced pack
+
+Create a `wedig.phase6.reduced-pack-input.v1` index containing the operator-packet SHA-256, exactly the five required unique dossier paths, and exactly one standalone judge-attempt path. Then run:
+
+```powershell
+npm run phase6:score-pack -- finalize --packet evaluation/operator-packet/operator-packet.json --proof <full-proof.json> --index <reduced-pack-index.json> --output evaluation/reduced-score-pack.json
+```
+
+`finalize` verifies every detached digest and recursively runs the unchanged dossier and judge validators again. Missing, duplicate, substituted, or completion-claiming inputs fail closed. Only the resulting SHA-locked manifest may represent reduced-pack completion, and its immutable scope remains `reduced-score-pack-not-final-10-plus-3`.
