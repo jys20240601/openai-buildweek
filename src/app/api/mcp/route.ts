@@ -10,11 +10,13 @@ import { listAuditEvents } from "@/lib/audit-store";
 import { readRoomEventRange } from "@/lib/room-event-store";
 import { RUN_STATES,authenticateAgentRunRequest,claimAgentRun,commandAgentRun,listAgentRuns,rekeyAgentRunAuthority } from "@/lib/agent-run-store";
 import { MAX_TOOL_ACTIONS_PER_COMMAND } from "@/lib/agent-router";
+import { endConnectorSession,listRoomAgents,reportConnectorSession } from "@/lib/connector-session-store";
 
 const result=(data:Record<string,unknown>)=>({content:[{type:"text" as const,text:JSON.stringify(data)}],structuredContent:data});
 const failure=(text:string,errorCode?:string)=>{const data=errorCode?{error:text,errorCode}:undefined;return{content:[{type:"text" as const,text:data?JSON.stringify(data):text}],structuredContent:data,isError:true};};
 const commandFailure=(error:unknown,text:string)=>{const message=error instanceof Error?error.message:"";const code=message==="FORBIDDEN"?"FORBIDDEN":message==="IDEMPOTENCY_CONFLICT"?"CONFLICT":["STALE_VERSION","INVALID_TRANSITION","DEPENDENCY_BLOCKED","TASK_GATE_BLOCKED","DEPENDENCY_CYCLE","INVALID_DEPENDENCY","INVALID_INPUT"].includes(message)?message:"REQUEST_FAILED";return failure(text,code);};
 const runCommandFailure=(error:unknown,text:string)=>{const message=error instanceof Error?error.message:"",code=message==="IDEMPOTENCY_CONFLICT"?"CONFLICT":message==="FENCE_MISMATCH"?"STALE_FENCE":["WAKEUP_NOT_FOUND","RUN_NOT_FOUND"].includes(message)?"NOT_FOUND":message==="WAKEUP_UNAVAILABLE"?"CLAIM_CONFLICT":["UNAUTHORIZED","FORBIDDEN","STALE_VERSION","INVALID_TRANSITION","LEASE_EXPIRED","CLAIM_COMMAND_MISMATCH","RECOVERY_LIMIT","BUDGET_EXHAUSTED","INVALID_INPUT"].includes(message)?message:"REQUEST_FAILED";return failure(text,code);};
+const connectorCommandFailure=(error:unknown,text:string)=>{const message=error instanceof Error?error.message:"",code=message==="IDEMPOTENCY_CONFLICT"?"CONFLICT":message==="UNSUPPORTED_CONNECTOR"?"UNSUPPORTED_CONNECTOR":message==="CURSOR_AHEAD"?"CURSOR_AHEAD":message==="CONNECTOR_SESSION_NOT_FOUND"?"NOT_FOUND":["FORBIDDEN","INVALID_INPUT"].includes(message)?message:"REQUEST_FAILED";return failure(text,code);};
 const READ={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
 const WRITE={readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false};
 const encodingDamaged=(input:Record<string,unknown>)=>{const text=Object.values(input).filter(value=>typeof value==="string").join(" "),marks=(text.match(/\?/g)||[]).length;return marks>=6&&marks/text.length>.12;};
@@ -51,7 +53,16 @@ function createServer(context:McpRequestContext){
   server.registerTool("list_agent_runs",{description:"List bounded agent-run projections visible to this room member.",inputSchema:z.object({limit:z.number().int().min(1).max(100).default(100)}),annotations:READ},({limit})=>{
     try{return result({runs:listAgentRuns(auth,limit)});}catch(error){return runCommandFailure(error,"Run list rejected");}
   });
+  server.registerTool("list_room_agents",{description:"List server-verified resident-agent identities visible to this room member.",inputSchema:z.object({}).strict(),annotations:READ},()=>{
+    try{return result({agents:listRoomAgents(auth)});}catch(error){return connectorCommandFailure(error,"Connector identity list rejected");}
+  });
   if(auth.credentialClass==="room-agent"){
+    server.registerTool("report_connector_session",{description:"Report this connector's bounded runtime and boolean preflight identity.",inputSchema:z.object({connectorVersion:z.string().trim().min(1).max(40),runtimeName:z.string().trim().min(1).max(80),runtimeVersion:z.string().trim().min(1).max(40),codexAvailable:z.boolean(),nodeSupported:z.boolean(),loginPresent:z.boolean(),commandId:z.string().trim().min(1).max(400)}).strict(),annotations:{...WRITE,idempotentHint:true}},input=>{
+      try{return result(reportConnectorSession(auth,input));}catch(error){return connectorCommandFailure(error,"Connector report rejected");}
+    });
+    server.registerTool("end_connector_session",{description:"End this connector's own session.",inputSchema:z.object({commandId:z.string().trim().min(1).max(400)}).strict(),annotations:{...WRITE,destructiveHint:true,idempotentHint:true}},({commandId})=>{
+      try{return result(endConnectorSession(auth,commandId));}catch(error){return connectorCommandFailure(error,"Connector end rejected");}
+    });
     server.registerTool("claim_agent_run",{description:"Claim one queued wakeup with optimistic version and fence checks.",inputSchema:z.object({wakeupId:z.string().uuid(),expectedVersion:z.number().int().min(0),expectedFence:z.number().int().min(0),commandId:z.string().trim().min(1).max(400)}),annotations:{...WRITE,idempotentHint:true}},input=>{
       try{return result(claimAgentRun(auth,input));}catch(error){return runCommandFailure(error,"Run claim rejected");}
     });

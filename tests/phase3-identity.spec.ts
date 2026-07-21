@@ -79,7 +79,8 @@ async function mcpResult(response: Awaited<ReturnType<typeof mcp>>) {
   const raw = await response.text();
   const data = raw.split(/\r?\n/).find((line) => line.startsWith("data: "));
   expect(data).toBeTruthy();
-  return JSON.parse(data!.slice(6)).result as { structuredContent?: Record<string, unknown>; isError?: boolean };
+  const rpc = JSON.parse(data!.slice(6)) as { result?: { structuredContent?: Record<string, unknown>; isError?: boolean }; error?: unknown };
+  return rpc.result ?? { structuredContent: { error: rpc.error }, isError: true };
 }
 
 test("AGNT-08 runtime identity is verified only by the closed server allowlist", async () => {
@@ -91,16 +92,16 @@ test("AGNT-08 runtime identity is verified only by the closed server allowlist",
     expect(await accepted.json()).toMatchObject({ session: { runtimeVerified: true, runtime: { name: "codex", version: "0.144.6" } } });
 
     for (const [index, runtime] of [
-      { runtimeName: "unknown-runtime-C:\\private", runtimeVersion: "9.9.9" },
-      { runtimeName: "openai-codex", runtimeVersion: "0.144.6" },
-      { runtimeName: "codex", runtimeVersion: "0.143.0" },
+      { input: { runtimeName: "unknown-runtime-C:\\private", runtimeVersion: "9.9.9" }, forbidden: "unknown-runtime-C:\\private" },
+      { input: { runtimeName: "openai-codex", runtimeVersion: "0.144.6" }, forbidden: "openai-codex" },
+      { input: { runtimeName: "codex", runtimeVersion: "0.143.0" }, forbidden: "0.143.0" },
     ].entries()) {
-      const rejected = await report(room.api, room.code, agent.token, `runtime-unverified-${index}`, runtime);
+      const rejected = await report(room.api, room.code, agent.token, `runtime-unverified-${index}`, runtime.input);
       expect(rejected).toBeOK();
       expect(await rejected.json()).toMatchObject({ session: { runtimeVerified: false, runtime: null } });
       const projection = await agents(room.api, room.code, room.token);
       expect(projection.find((item) => item.memberId === room.memberId)).toMatchObject({ runtimeVerified: false, runtime: null, claimedLabel: "Codex" });
-      expect(JSON.stringify(projection)).not.toContain(String(runtime.runtimeName));
+      expect(JSON.stringify(projection)).not.toContain(runtime.forbidden);
     }
 
     const unsupported = await report(room.api, room.code, agent.token, "connector-old", { connectorVersion: "0.9.0" });
@@ -195,7 +196,7 @@ test("connector handshake is idempotent and REST MCP share receipts projections 
     const database = new DatabaseSync(databasePath);
     try {
       expect(database.prepare("SELECT COUNT(*) count FROM connector_sessions WHERE credential_id=?").get(agent.credentialId)).toMatchObject({ count: 1 });
-      expect(database.prepare("SELECT COUNT(*) count FROM room_events WHERE command_id=? AND event_type LIKE 'connector.%'").get("parity-report")).toMatchObject({ count: 2 });
+      expect(database.prepare("SELECT COUNT(*) count FROM room_events WHERE room_id=(SELECT id FROM rooms WHERE code=?) AND command_id=? AND event_type LIKE 'connector.%'").get(room.code, "parity-report")).toMatchObject({ count: 2 });
     } finally {
       database.close();
     }

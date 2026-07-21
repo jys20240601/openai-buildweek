@@ -73,6 +73,9 @@ export function caught(error:unknown){
   if(message==="LEASE_EXPIRED")return fail("Run lease has expired",409,"LEASE_EXPIRED");
   if(message==="RECOVERY_LIMIT")return fail("Run authority recovery limit reached",409,"RECOVERY_LIMIT");
   if(message==="BUDGET_EXHAUSTED")return fail("Run causal budget is exhausted",409,"BUDGET_EXHAUSTED");
+  if(message==="UNSUPPORTED_CONNECTOR")return fail("Connector version is not supported",409,"UNSUPPORTED_CONNECTOR");
+  if(message==="CURSOR_AHEAD")return fail("Connector cursor is ahead of the room",409,"CURSOR_AHEAD");
+  if(message==="CONNECTOR_SESSION_NOT_FOUND")return fail("Connector session not found",404,"NOT_FOUND");
   if(message==="INVALID_DEPENDENCY")return fail("Invalid task dependency",400,"INVALID_DEPENDENCY");
   if(["INVALID_INPUT","INVALID_JSON","INVALID_MEMBER","INVALID_FILENAME","INVALID_PATH","INVALID_ARTIFACT","INVALID_CREDENTIAL","INVALID_COMMAND_ID"].includes(message))return fail("Invalid input",400);
   return fail("Request failed",500);
