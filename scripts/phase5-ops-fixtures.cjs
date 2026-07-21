@@ -36,6 +36,8 @@ function pathsFor(suite) {
     distPath: path.join(testRoot, `${runId}-next`),
     outputPath: path.join(testRoot, `${runId}-playwright`),
     reportPath: path.join(testRoot, `${runId}-report.json`),
+    inventoryOutputPath: path.join(testRoot, `${runId}-inventory-playwright`),
+    inventoryPath: path.join(testRoot, `${runId}-inventory.json`),
     configPath: path.join(testRoot, `${runId}-playwright.config.ts`),
   };
   Object.values(paths).filter((value) => typeof value === "string" && path.isAbsolute(value)).forEach(assertInsideTestRoot);
@@ -89,6 +91,7 @@ function validateProvenance(suite, provenance) {
   const definition = SUITES[suite];
   if (!provenance || typeof provenance !== "object" || provenance.schemaVersion !== 1 || provenance.suite !== suite ||
       provenance.spec !== definition.spec || provenance.nodeVersion !== process.version ||
+      provenance.grep !== (definition.grep ?? null) || provenance.grepInvert !== null ||
       typeof provenance.runId !== "string" || !provenance.runId.startsWith(`phase5-${suite}-`) ||
       typeof provenance.secret !== "string" || provenance.secret.length < 32 ||
       typeof provenance.playwrightVersion !== "string" || !/^\d+\.\d+\.\d+$/.test(provenance.playwrightVersion) ||
@@ -105,34 +108,8 @@ function validateProvenance(suite, provenance) {
   if (origin.protocol !== "http:" || origin.hostname !== "127.0.0.1" || !origin.port || origin.pathname !== "/") fail("invalid-report-provenance");
 }
 
-function collectReportTests(suites, expectedFile, output = []) {
-  if (!Array.isArray(suites)) fail("invalid-report-suites");
-  for (const suite of suites) {
-    if (!suite || typeof suite !== "object" || Array.isArray(suite)) fail("invalid-report-suite");
-    if (suite.file !== undefined && suite.file !== expectedFile) fail("report-spec-mismatch");
-    if (suite.specs !== undefined) {
-      if (!Array.isArray(suite.specs)) fail("invalid-report-specs");
-      for (const spec of suite.specs) {
-        if (!spec || typeof spec !== "object" || spec.file !== expectedFile) fail("report-spec-mismatch");
-        if (spec.ok !== true || !Array.isArray(spec.tests) || spec.tests.length !== 1) fail("report-test-failed");
-        const test = spec.tests[0];
-        if (!test || test.projectId !== "chromium" || test.projectName !== "chromium" || test.expectedStatus !== "passed" ||
-            test.status !== "expected" || !Array.isArray(test.results) || test.results.length !== 1) fail("report-test-provenance-mismatch");
-        const result = test.results[0];
-        if (!result || result.status !== "passed" || result.retry !== 0 || result.error ||
-            (Array.isArray(result.errors) && result.errors.length > 0)) fail("report-test-failed");
-        output.push(test);
-      }
-    }
-    if (suite.suites !== undefined) collectReportTests(suite.suites, expectedFile, output);
-  }
-  return output;
-}
-
-function validateReport(suite, reportPath, provenance) {
-  if (!SUITES[suite]) fail("unknown-phase5-suite");
-  validateProvenance(suite, provenance);
-  if (!existsSync(reportPath)) fail("missing-json-report");
+function reportJson(reportPath, missingCode) {
+  if (!existsSync(reportPath)) fail(missingCode);
   let report;
   try {
     report = JSON.parse(readFileSync(reportPath, "utf8"));
@@ -141,33 +118,111 @@ function validateReport(suite, reportPath, provenance) {
   }
   if (!report || typeof report !== "object" || Array.isArray(report) ||
       JSON.stringify(Object.keys(report).sort()) !== JSON.stringify(["config", "errors", "stats", "suites"])) fail("invalid-json-report");
+  return report;
+}
+
+function exactConfig(suite, report, provenance, expectedOutputPath, listMode) {
+  if (!Array.isArray(report.errors) || report.errors.length !== 0) fail("report-errors");
+  const config = report.config;
+  const expectedMetadata = signedMetadata(provenance);
+  const exactReporter = JSON.stringify(config?.reporter) === JSON.stringify([["line"], ["json"]]);
+  const exactGrep = config?.grep && typeof config.grep === "object" && !Array.isArray(config.grep) && Object.keys(config.grep).length === 0;
+  if (!config || typeof config !== "object" || !samePath(config.configFile, provenance.configPath) ||
+      !samePath(config.rootDir, provenance.rootDir) || config.version !== provenance.playwrightVersion || config.webServer !== null) {
+    fail("report-config-provenance-mismatch");
+  }
+  if (config.workers !== 1 || config.forbidOnly !== true || !exactGrep || config.grepInvert !== null || config.maxFailures !== 0 ||
+      config.shard !== null || !exactReporter) fail("report-config-mismatch");
+  if (!exactMetadata(config.metadata, expectedMetadata, !listMode)) fail("report-config-metadata-mismatch");
+  if (!Array.isArray(config.argv) || !config.argv.includes(provenance.spec) || !config.argv.includes("--project=chromium") ||
+      !config.argv.includes("--workers=1") || !config.argv.includes("--reporter=line,json") ||
+      config.argv.includes("--list") !== listMode || config.argv.some((entry) => entry === "--grep-invert" || entry.startsWith?.("--grep-invert=")) ||
+      config.argv.filter((entry) => typeof entry === "string" && /(?:^|[\\/])[^\\/]+\.spec\.ts$/.test(entry)).some((entry) => portable(entry) !== provenance.spec)) {
+    fail("report-config-argv-mismatch");
+  }
+  if (!Array.isArray(config.projects) || config.projects.length !== 1) fail("report-project-mismatch");
+  const project = config.projects[0];
+  if (project?.id !== "chromium" || project?.name !== "chromium") fail("report-project-mismatch");
+  if (!samePath(project.testDir, provenance.rootDir) || !samePath(project.outputDir, expectedOutputPath)) fail("report-project-path-mismatch");
+  if (project.retries !== 0 || project.repeatEach !== 1) fail("report-config-mismatch");
+  if (!exactMetadata(project.metadata, expectedMetadata, false)) fail("report-project-provenance-mismatch");
+}
+
+function collectReportEntries(suites, expectedFile, requireResults, output = []) {
+  if (!Array.isArray(suites)) fail("invalid-report-suites");
+  for (const suite of suites) {
+    if (!suite || typeof suite !== "object" || Array.isArray(suite)) fail("invalid-report-suite");
+    if (suite.file !== undefined && suite.file !== expectedFile) fail("report-spec-mismatch");
+    if (suite.specs !== undefined) {
+      if (!Array.isArray(suite.specs)) fail("invalid-report-specs");
+      for (const spec of suite.specs) {
+        if (!spec || typeof spec !== "object" || spec.file !== expectedFile) fail("report-spec-mismatch");
+        if (typeof spec.id !== "string" || spec.id.length < 1 || !Number.isInteger(spec.line) || spec.line < 1 ||
+            typeof spec.title !== "string" || spec.title.length < 1 || !Array.isArray(spec.tests) || spec.tests.length !== 1) fail("invalid-report-spec");
+        const test = spec.tests[0];
+        if (!test || test.projectId !== "chromium" || test.projectName !== "chromium") fail("report-test-provenance-mismatch");
+        if (requireResults) {
+          if (spec.ok !== true || test.expectedStatus !== "passed" || test.status !== "expected" ||
+              !Array.isArray(test.results) || test.results.length !== 1) fail("report-test-failed");
+          const result = test.results[0];
+          if (!result || result.status !== "passed" || result.retry !== 0 || result.error ||
+              (Array.isArray(result.errors) && result.errors.length > 0)) fail("report-test-failed");
+        }
+        output.push({ specId: spec.id, file: spec.file, line: spec.line, title: spec.title, project: test.projectName });
+      }
+    }
+    if (suite.suites !== undefined) collectReportEntries(suite.suites, expectedFile, requireResults, output);
+  }
+  return output;
+}
+
+function inventoryKey(entry) {
+  return JSON.stringify([entry.specId, entry.file, entry.line, entry.title, entry.project]);
+}
+
+function exactInventory(value, expectedFile, duplicateCode) {
+  if (!Array.isArray(value) || value.length < 1) fail("missing-report-spec");
+  const keys = value.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) ||
+        JSON.stringify(Object.keys(entry).sort()) !== JSON.stringify(["file", "line", "project", "specId", "title"]) ||
+        typeof entry.specId !== "string" || entry.specId.length < 1 || entry.file !== expectedFile ||
+        !Number.isInteger(entry.line) || entry.line < 1 || typeof entry.title !== "string" || entry.title.length < 1 || entry.project !== "chromium") {
+      fail("invalid-report-inventory");
+    }
+    return inventoryKey(entry);
+  });
+  if (new Set(keys).size !== keys.length) fail(duplicateCode);
+  return keys.sort();
+}
+
+function captureInventory(suite, inventoryPath, provenance, expectedOutputPath) {
+  if (!SUITES[suite]) fail("unknown-phase5-suite");
+  validateProvenance(suite, provenance);
+  const report = reportJson(inventoryPath, "missing-inventory-report");
+  exactConfig(suite, report, provenance, expectedOutputPath, true);
+  const expectedFile = portable(path.relative(provenance.rootDir, path.join(root, SUITES[suite].spec)));
+  const inventory = collectReportEntries(report.suites, expectedFile, false);
+  exactInventory(inventory, expectedFile, "duplicate-inventory-test");
+  return inventory;
+}
+
+function validateReport(suite, reportPath, provenance, inventory) {
+  if (!SUITES[suite]) fail("unknown-phase5-suite");
+  validateProvenance(suite, provenance);
+  const report = reportJson(reportPath, "missing-json-report");
   const names = ["expected", "skipped", "unexpected", "flaky"];
   const counts = Object.fromEntries(names.map((name) => [name, report.stats?.[name]]));
   if (!Number.isInteger(counts.expected) || counts.expected < 1 || counts.skipped !== 0 || counts.unexpected !== 0 || counts.flaky !== 0) {
     fail("non-passing-test-counts");
   }
-  if (!Array.isArray(report.errors) || report.errors.length !== 0) fail("report-errors");
-
-  const config = report.config;
-  const expectedMetadata = signedMetadata(provenance);
-  if (!config || typeof config !== "object" || !samePath(config.configFile, provenance.configPath) ||
-      !samePath(config.rootDir, provenance.rootDir) || config.version !== provenance.playwrightVersion || config.webServer !== null ||
-      !exactMetadata(config.metadata, expectedMetadata, true) ||
-      !Array.isArray(config.argv) || !config.argv.includes(provenance.spec) || !config.argv.includes("--project=chromium") ||
-      !config.argv.includes("--workers=1") || !config.argv.includes("--reporter=line,json") ||
-      config.argv.filter((entry) => typeof entry === "string" && /(?:^|[\\/])[^\\/]+\.spec\.ts$/.test(entry)).some((entry) => portable(entry) !== provenance.spec)) {
-    fail("report-provenance-mismatch");
-  }
-  if (!Array.isArray(config.projects) || config.projects.length !== 1) fail("report-project-mismatch");
-  const project = config.projects[0];
-  if (project?.id !== "chromium" || project?.name !== "chromium") fail("report-project-mismatch");
-  if (!samePath(project.testDir, provenance.rootDir) || !samePath(project.outputDir, provenance.outputPath)) fail("report-project-path-mismatch");
-  if (!exactMetadata(project.metadata, expectedMetadata, false)) fail("report-project-provenance-mismatch");
-
+  exactConfig(suite, report, provenance, provenance.outputPath, false);
   const expectedFile = portable(path.relative(provenance.rootDir, path.join(root, SUITES[suite].spec)));
-  const tests = collectReportTests(report.suites, expectedFile);
+  const tests = collectReportEntries(report.suites, expectedFile, true);
   if (tests.length === 0) fail("missing-report-spec");
   if (tests.length !== counts.expected) fail("report-test-count-mismatch");
+  const expectedKeys = exactInventory(inventory, expectedFile, "duplicate-inventory-test");
+  const actualKeys = exactInventory(tests, expectedFile, "duplicate-report-test");
+  if (JSON.stringify(actualKeys) !== JSON.stringify(expectedKeys)) fail("report-inventory-mismatch");
   if (process.env.WEDIG_REQUIRE_SCHEDULER_PROOF === "1" && containsAnnotation(report, "scheduler-roundtrip-skipped")) {
     fail("scheduler-proof-skipped");
   }
@@ -245,6 +300,18 @@ export default defineConfig({
 });
 `;
   writeFileSync(paths.configPath, source, "utf8");
+}
+
+async function settleCleanup(actions) {
+  const failures = [];
+  for (const action of actions) {
+    try {
+      await action.run();
+    } catch {
+      failures.push(action.label);
+    }
+  }
+  if (failures.length) throw new Error(`phase5-cleanup-failed:${failures.join(",")}`);
 }
 
 function stopTree(child) {
@@ -325,6 +392,8 @@ async function runSuite(suite, extraArgs = []) {
       runId: paths.runId,
       suite,
       spec: definition.spec,
+      grep: definition.grep ?? null,
+      grepInvert: null,
       origin,
       nodeVersion: process.version,
       playwrightVersion: require("@playwright/test/package.json").version,
@@ -337,23 +406,37 @@ async function runSuite(suite, extraArgs = []) {
     };
     writePlaywrightConfig(paths, definition, signedMetadata(provenance), origin);
     const cli = path.join(root, "node_modules", "@playwright", "test", "cli.js");
-    const args = [cli, "test", definition.spec, "--config", paths.configPath, "--project=chromium", "--workers=1",
-      `--output=${path.relative(root, paths.outputPath).split(path.sep).join("/")}`, "--reporter=line,json"];
+    const commonArgs = [cli, "test", definition.spec, "--config", paths.configPath, "--project=chromium", "--workers=1"];
+    const inventoryArgs = [...commonArgs, `--output=${portable(path.relative(root, paths.inventoryOutputPath))}`, "--list", "--reporter=line,json"];
+    const inventoryResult = spawnSync(process.execPath, inventoryArgs, {
+      cwd: root,
+      env: { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: paths.inventoryPath },
+      stdio: "inherit",
+      timeout: 120_000,
+    });
+    if (inventoryResult.status !== 0) fail("phase5-inventory-failed");
+    const inventory = captureInventory(suite, paths.inventoryPath, provenance, paths.inventoryOutputPath);
+    const args = [...commonArgs, `--output=${portable(path.relative(root, paths.outputPath))}`, "--reporter=line,json"];
     const result = spawnSync(process.execPath, args, { cwd: root, env, stdio: "inherit", timeout: 600_000 });
     const finalHealth = await waitForServer(origin, server);
     if (JSON.stringify(finalHealth) !== JSON.stringify(serverHealth)) fail("fixture-server-provenance-drift");
-    const summary = validateReport(suite, paths.reportPath, provenance);
+    const summary = validateReport(suite, paths.reportPath, provenance, inventory);
     if (result.status !== 0) fail("phase5-suite-failed");
     process.stdout.write(`${JSON.stringify(summary)}\n`);
   } finally {
-    await stopChild(server);
-    restoreMetadata(metadata);
-    const cleanupTargets = [paths.databasePath, `${paths.databasePath}-wal`, `${paths.databasePath}-shm`, paths.artifactPath, paths.distPath];
-    if (process.env.WEDIG_KEEP_PHASE5_REPORT !== "1") cleanupTargets.push(paths.outputPath, paths.reportPath, paths.configPath);
-    for (const target of cleanupTargets) {
-      assertInsideTestRoot(target);
-      rmSync(target, { recursive: true, force: true });
-    }
+    const cleanupTargets = [paths.databasePath, `${paths.databasePath}-wal`, `${paths.databasePath}-shm`, paths.artifactPath, paths.distPath,
+      paths.outputPath, paths.reportPath, paths.inventoryOutputPath, paths.inventoryPath, paths.configPath];
+    await settleCleanup([
+      { label: "stop-server", run: () => stopChild(server) },
+      ...metadata.map((snapshot) => ({ label: `restore-${path.basename(snapshot.target)}`, run: () => restoreMetadata([snapshot]) })),
+      ...cleanupTargets.map((target) => ({
+        label: `remove-${path.basename(target)}`,
+        run: () => {
+          assertInsideTestRoot(target);
+          rmSync(target, { recursive: true, force: true });
+        },
+      })),
+    ]);
   }
 }
 
@@ -379,4 +462,4 @@ if (require.main === module) main().catch((error) => {
   process.exitCode = 1;
 });
 
-module.exports = { GROUPS, SUITES, pathsFor, validateReport };
+module.exports = { GROUPS, SUITES, captureInventory, pathsFor, settleCleanup, validateReport };
