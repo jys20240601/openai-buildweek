@@ -37,6 +37,7 @@ function initRepository() {
   copyFileSync(controllerPath, path.join(cwd, "scripts", "phase5-release.mjs"));
   for (const name of ["phase5-ops-fixtures.cjs", "classroom-status.ps1", "wedig-production-task.ps1", "phase5-external-uat.mjs", "wedig-scheduler-roundtrip.ps1", "phase5-backup-restore.mjs", "phase5-trace-export.mjs", "phase5-load.mjs"])
     writeFileSync(path.join(cwd, "scripts", name), `fixture ${name}\n`, "utf8");
+  writeFileSync(path.join(cwd, "scripts", "phase5-external-uat.mjs"), "if (process.argv[2] !== 'validate-candidate') process.exitCode = 1;\n", "utf8");
   writeJson(path.join(cwd, "package.json"), { name: "fixture", version: "1.0.0" });
   mkdirSync(path.join(cwd, ".github", "workflows"), { recursive: true });
   writeFileSync(path.join(cwd, ".github", "workflows", "ci.yml"), "name: CI\n", "utf8");
@@ -113,6 +114,8 @@ test("controller separates source/evidence commits and requires exact Windows No
   const bad = path.join(cwd, "bad.json");
   writeJson(bad, evidence(sourceCommit, { runner: { os: "Linux", architecture: "X64" } }));
   assert.notEqual(controller(cwd, "verify-ci-evidence", "--source-commit", sourceCommit, "--input", bad).status, 0);
+  rmSync(download, { recursive: true, force: true });
+  rmSync(bad, { force: true });
 
   git(cwd, "add", "-f", "release/wedig-release.json", "release/wedig-release.json.sha256", evidenceRelative);
   git(cwd, "commit", "-m", "fixture evidence");
@@ -120,6 +123,39 @@ test("controller separates source/evidence commits and requires exact Windows No
   const record = controller(cwd, "record-evidence-commit", "--evidence-commit", evidenceCommit);
   assert.equal(record.status, 0, record.stderr || record.stdout);
   assert.deepEqual(JSON.parse(record.stdout), { sourceCommit, evidenceCommit });
+
+  const uat = path.join(cwd, evidenceRelative.replace("05-CI-EVIDENCE.json", "05-EXTERNAL-UAT.md"));
+  writeJson(uat, {
+    candidate: { manifestSha256: createHash("sha256").update(bytes).digest("hex"), frozenManifestSha256: null },
+    timing: { endedAt: "2026-07-22T00:10:00.000Z", rebootEndedAt: "2026-07-22T00:20:00.000Z" },
+  });
+  const settings = path.join(fixtureRoot, `${randomUUID()}-settings.json`);
+  const readiness = path.join(fixtureRoot, `${randomUUID()}-readiness.json`);
+  writeJson(settings, { external: true });
+  writeJson(readiness, {
+    mode: "candidate",
+    releaseId: manifest.releaseId,
+    observedAt: new Date().toISOString(),
+    ready: true,
+    rows: ["application", "database", "artifactStorage", "connectorCompatibility", "publicOrigin"].map((key) => ({ key, state: "ready" })),
+  });
+  const freezeArgs = ["--input", uat, "--manifest-sha256", `${manifestPath}.sha256`, "--candidate-readiness", readiness, "--SettingsPath", settings, "--frozen-at"];
+  const tooEarly = controller(cwd, "freeze", ...freezeArgs, "2026-07-22T00:15:00.000Z");
+  assert.notEqual(tooEarly.status, 0);
+  assert.match(tooEarly.stderr, /freeze-before-uat/);
+  assert.equal(JSON.parse(readFileSync(manifestPath, "utf8")).frozen, false);
+  assert.equal(JSON.parse(readFileSync(uat, "utf8")).candidate.frozenManifestSha256, null);
+  const candidateReadiness = JSON.parse(readFileSync(readiness, "utf8"));
+  writeJson(readiness, { ...candidateReadiness, mode: "frozen" });
+  const wrongMode = controller(cwd, "freeze", ...freezeArgs, "2026-07-22T00:20:00.000Z");
+  assert.notEqual(wrongMode.status, 0);
+  assert.match(wrongMode.stderr, /candidate-readiness-invalid/);
+  assert.equal(JSON.parse(readFileSync(manifestPath, "utf8")).frozen, false);
+  writeJson(readiness, candidateReadiness);
+  const frozen = controller(cwd, "freeze", ...freezeArgs, "2026-07-22T00:20:00.000Z");
+  assert.equal(frozen.status, 0, frozen.stderr || frozen.stdout);
+  assert.equal(JSON.parse(readFileSync(manifestPath, "utf8")).frozen, true);
+  assert.match(JSON.parse(readFileSync(uat, "utf8")).candidate.frozenManifestSha256, /^[a-f0-9]{64}$/);
 });
 
 test("package graph and candidate-only Windows CI contain every release blocker", () => {
