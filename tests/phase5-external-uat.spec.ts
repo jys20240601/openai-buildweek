@@ -415,14 +415,81 @@ function exportedTrace(checksum = "a".repeat(64)) {
   };
 }
 
-function webmFixture() {
+function ebmlSize(value: number) {
+  for (let width = 1; width <= 4; width += 1) {
+    if (value >= (2 ** (7 * width)) - 1) continue;
+    const bytes = Buffer.alloc(width);
+    let remaining = value;
+    for (let index = width - 1; index >= 0; index -= 1) {
+      bytes[index] = remaining & 0xff;
+      remaining = Math.floor(remaining / 256);
+    }
+    bytes[0] |= 1 << (8 - width);
+    return bytes;
+  }
+  throw new Error("Fixture EBML payload is too large");
+}
+
+function ebmlElement(id: string, payload: Buffer) {
+  return Buffer.concat([Buffer.from(id, "hex"), ebmlSize(payload.length), payload]);
+}
+
+function webmFixture(durationSeconds = 720) {
+  const duration = Buffer.alloc(8);
+  duration.writeDoubleBE(durationSeconds * 1_000, 0);
+  const header = ebmlElement("1a45dfa3", Buffer.concat([
+    ebmlElement("4286", Buffer.from([1])),
+    ebmlElement("42f7", Buffer.from([1])),
+    ebmlElement("42f2", Buffer.from([4])),
+    ebmlElement("42f3", Buffer.from([8])),
+    ebmlElement("4282", Buffer.from("webm", "ascii")),
+    ebmlElement("4287", Buffer.from([4])),
+    ebmlElement("4285", Buffer.from([2])),
+  ]));
+  const info = ebmlElement("1549a966", Buffer.concat([
+    ebmlElement("2ad7b1", Buffer.from([0x0f, 0x42, 0x40])),
+    ebmlElement("4489", duration),
+  ]));
+  const tracks = ebmlElement("1654ae6b", ebmlElement("ae", Buffer.concat([
+    ebmlElement("d7", Buffer.from([1])),
+    ebmlElement("73c5", Buffer.from([1])),
+    ebmlElement("83", Buffer.from([1])),
+    ebmlElement("86", Buffer.from("V_VP9", "ascii")),
+  ])));
+  const cluster = ebmlElement("1f43b675", Buffer.concat([
+    ebmlElement("e7", Buffer.from([0])),
+    ebmlElement("a3", Buffer.from([0x81, 0, 0, 0x80, 0])),
+  ]));
+  return Buffer.concat([header, ebmlElement("18538067", Buffer.concat([info, tracks, cluster]))]);
+}
+
+function fakeWebmFixture() {
   return Buffer.concat([
     Buffer.from("1a45dfa39f4286810142f7810142f2810442f381084282847765626d42878102428581021853806701ffffffffffffff", "hex"),
     Buffer.alloc(96, 0x2a),
   ]);
 }
 
-function mp4Fixture() {
+function mp4Box(type: string, payload: Buffer) {
+  const header = Buffer.alloc(8);
+  header.writeUInt32BE(payload.length + header.length, 0);
+  header.write(type, 4, 4, "ascii");
+  return Buffer.concat([header, payload]);
+}
+
+function mp4Fixture(durationSeconds = 720) {
+  const ftyp = mp4Box("ftyp", Buffer.from("isom\0\0\0\0isommp42", "binary"));
+  const mvhd = Buffer.alloc(100);
+  mvhd.writeUInt32BE(1_000, 12);
+  mvhd.writeUInt32BE(Math.round(durationSeconds * 1_000), 16);
+  mvhd.writeUInt32BE(0x00010000, 20);
+  mvhd.writeUInt16BE(0x0100, 24);
+  mvhd.writeUInt32BE(1, 96);
+  const moov = mp4Box("moov", Buffer.concat([mp4Box("mvhd", mvhd), mp4Box("trak", Buffer.alloc(16))]));
+  return Buffer.concat([ftyp, moov, mp4Box("mdat", Buffer.alloc(64, 0x2a))]);
+}
+
+function fakeMp4Fixture() {
   return Buffer.concat([
     Buffer.from("000000186674797069736f6d0000000069736f6d6d703432", "hex"),
     Buffer.from("000000306d646174", "hex"),
@@ -981,6 +1048,35 @@ test("phase5 validator rejects forged trace exports and fake media containers", 
   expect(privateResult.status, "trace containing a raw path unexpectedly passed").not.toBe(0);
   expect(`${privateResult.stdout}${privateResult.stderr}`).not.toContain(testInfo.outputDir);
 
+  const backdatedTrace = JSON.parse(JSON.stringify(exportedTrace()).replaceAll("2026-07-21", "2020-07-21"));
+  writeFileSync(proof.tracePath!, `${JSON.stringify(backdatedTrace, null, 2)}\n`);
+  expect(validator(testInfo, externalEvidence(proof), proof).status,
+    "trace outside the UAT clock-skew window unexpectedly passed").not.toBe(0);
+
+  const orphanReviewReceipt = exportedTrace();
+  orphanReviewReceipt.reviews[0].receipt = "receipt-001";
+  writeFileSync(proof.tracePath!, `${JSON.stringify(orphanReviewReceipt, null, 2)}\n`);
+  expect(validator(testInfo, externalEvidence(proof), proof).status,
+    "review linked to another command receipt unexpectedly passed").not.toBe(0);
+
+  const orphanPublicationReceipt = exportedTrace();
+  orphanPublicationReceipt.publications[0].receipt = "receipt-001";
+  writeFileSync(proof.tracePath!, `${JSON.stringify(orphanPublicationReceipt, null, 2)}\n`);
+  expect(validator(testInfo, externalEvidence(proof), proof).status,
+    "publication linked to another command receipt unexpectedly passed").not.toBe(0);
+
+  for (const unsafeTrace of [
+    Object.assign(exportedTrace(), { actors: exportedTrace().actors.map((actor, index) =>
+      index === 1 ? { ...actor, role: "alice" } : actor) }),
+    Object.assign(exportedTrace(), { receipts: exportedTrace().receipts.map((receipt, index) =>
+      index === 0 ? { ...receipt, capability: "alice" } : receipt) }),
+  ]) {
+    writeFileSync(proof.tracePath!, `${JSON.stringify(unsafeTrace, null, 2)}\n`);
+    const result = validator(testInfo, externalEvidence(proof), proof);
+    expect(result.status, "non-enumerated trace role or capability unexpectedly passed").not.toBe(0);
+    expect(`${result.stdout}${result.stderr}`).not.toContain("alice");
+  }
+
   writeFileSync(proof.tracePath!, validTrace);
   writeFileSync(proof.footagePaths![0].path, "plain text renamed to webm\n", "utf8");
   expect(validator(testInfo, externalEvidence(proof), proof).status,
@@ -996,6 +1092,20 @@ test("phase5 validator rejects forged trace exports and fake media containers", 
   expect(validator(testInfo, externalEvidence(disguisedProof), disguisedProof).status,
     "WebM bytes with an unsupported extension unexpectedly passed").not.toBe(0);
 
+  writeFileSync(proof.footagePaths![0].path, fakeWebmFixture());
+  expect(validator(testInfo, externalEvidence(proof), proof).status,
+    "144-byte WebM marker fixture without duration unexpectedly passed").not.toBe(0);
+
+  writeFileSync(proof.footagePaths![0].path, webmFixture(0.5));
+  expect(validator(testInfo, externalEvidence(proof), proof).status,
+    "sub-second WebM evidence unexpectedly passed").not.toBe(0);
+
+  writeFileSync(proof.footagePaths![0].path, validFootage);
+  const outOfDurationEvidence = externalEvidence(proof);
+  outOfDurationEvidence.footage.references[0].timestamps[0].endSeconds = 900;
+  expect(validator(testInfo, outOfDurationEvidence, proof).status,
+    "timestamp beyond the parsed WebM duration unexpectedly passed").not.toBe(0);
+
   const mp4Path = testInfo.outputPath("recording-proof.mp4");
   writeFileSync(mp4Path, mp4Fixture());
   const mp4Proof = {
@@ -1005,6 +1115,15 @@ test("phase5 validator rejects forged trace exports and fake media containers", 
   const acceptedMp4 = validator(testInfo, externalEvidence(mp4Proof), mp4Proof);
   expect(acceptedMp4.status, acceptedMp4.stderr || acceptedMp4.stdout).toBe(0);
   expect(acceptedMp4.stdout).not.toContain(mp4Path);
+
+  writeFileSync(mp4Path, fakeMp4Fixture());
+  expect(validator(testInfo, externalEvidence(mp4Proof), mp4Proof).status,
+    "MP4 marker fixture without movie duration unexpectedly passed").not.toBe(0);
+
+  writeFileSync(mp4Path, mp4Fixture(30));
+  const outOfMp4DurationEvidence = externalEvidence(mp4Proof);
+  expect(validator(testInfo, outOfMp4DurationEvidence, mp4Proof).status,
+    "timestamp beyond the parsed MP4 duration unexpectedly passed").not.toBe(0);
 });
 
 test("phase5 evidence privacy contract distinguishes rehearsal from external proof", async ({}, testInfo) => {

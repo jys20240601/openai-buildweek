@@ -113,6 +113,30 @@ const TRACE_TARGET_PREFIX = new Map([
   ["agent-run", "run"],
   ["artifact", "artifact"],
 ]);
+const TRACE_ROLES = new Set(["host", "member"]);
+const TRACE_CAPABILITIES = new Set([
+  "task.create", "task.write",
+  "run.claim", "run.rekey", "run.transition",
+  "agent.run.claim", "agent.run.renew", "agent.run.transition", "agent.run.release", "agent.run.cancel", "agent.run.retry",
+  "artifact.submit", "artifact.write", "artifact.review", "artifact.publish",
+]);
+const TRACE_EVENT_CAPABILITIES = new Map([
+  ["task.created", new Set(["task.create", "task.write"])],
+  ["agent.run.claimed", new Set(["run.claim", "agent.run.claim"])],
+  ["agent.run.rekeyed", new Set(["run.rekey"])],
+  ["agent.run.renewed", new Set(["agent.run.renew"])],
+  ["agent.run.transitioned", new Set(["run.transition", "agent.run.transition"])],
+  ["agent.run.released", new Set(["agent.run.release"])],
+  ["agent.run.cancelled", new Set(["agent.run.cancel"])],
+  ["agent.run.retried", new Set(["agent.run.retry"])],
+  ["artifact.submitted", new Set(["artifact.submit", "artifact.write"])],
+  ["artifact.revision_submitted", new Set(["artifact.submit", "artifact.write"])],
+  ["artifact.review_recorded", new Set(["artifact.review"])],
+  ["artifact.publication_decided", new Set(["artifact.publish"])],
+]);
+const TRACE_CLOCK_SKEW_MS = 60_000;
+const MIN_FOOTAGE_DURATION_SECONDS = 1;
+const FOOTAGE_DURATION_TOLERANCE_SECONDS = 0.5;
 
 const MARKDOWN_PREFIX = `# Phase 5 External UAT Evidence
 
@@ -131,7 +155,9 @@ const MARKDOWN_PREFIX = `# Phase 5 External UAT Evidence
 
 \`validate\` requires \`--manifest\`, \`--manifest-sha256\`, \`--trace-file\`, and one \`--footage-file alias=path\` per footage reference. The validator hashes those files; file paths are never emitted.
 
-The trace file must be the alias-only \`wedig.phase5.trace.v1\` JSON exported by \`phase5-trace-export\`. Its task/run/artifact/review/publication chain and final checksum must match this evidence. Each footage path must end in \`.webm\` or \`.mp4\` and contain the corresponding EBML/WebM or ISO BMFF \`ftyp\` container structure, not renamed text or JSON.
+The trace file must be the alias-only \`wedig.phase5.trace.v1\` JSON exported by \`phase5-trace-export\`. Its event window must fall within the recorded UAT window with at most 60 seconds of clock skew. Actor roles are limited to \`host\` and \`member\`. Allowed receipt capabilities are \`task.create\`, \`task.write\`, \`run.claim\`, \`run.rekey\`, \`run.transition\`, \`agent.run.claim\`, \`agent.run.renew\`, \`agent.run.transition\`, \`agent.run.release\`, \`agent.run.cancel\`, \`agent.run.retry\`, \`artifact.submit\`, \`artifact.write\`, \`artifact.review\`, and \`artifact.publish\`. Review and publication rows must bind the same actor, artifact, receipt, event, audit, timestamp, and decision chain, and the final checksum must match this evidence.
+
+Each footage path must end in \`.webm\` or \`.mp4\` and contain parseable duration metadata plus a media track/block (WebM) or track/media-data boxes (MP4), not renamed text, JSON, or marker-only bytes. Parsed duration must be at least one second, and every declared timestamp must fit inside it with at most 0.5 seconds of container-rounding tolerance.
 
 \`validate-rehearsal\` accepts only the manifest inputs. Machine/fresh-GitHub, trace, and footage proof must remain explicitly pending and not claimable; rehearsal never closes OPS-05.
 
@@ -344,7 +370,7 @@ function traceTimestamp(value) {
   return parsed;
 }
 
-function validateTraceExport(trace, expectedChecksum, expectedRevision) {
+function validateTraceExport(trace, expectedChecksum, expectedRevision, uatStartedAt, uatEndedAt) {
   exact(trace, EXPORTED_TRACE_KEYS, "trace-schema");
   if (trace.schemaVersion !== EXPORTED_TRACE_SCHEMA) reject("trace-schema");
 
@@ -355,18 +381,22 @@ function validateTraceExport(trace, expectedChecksum, expectedRevision) {
   const lastSequence = integer(window.lastSequence, firstSequence, "trace-schema");
   const firstTimestamp = traceTimestamp(window.firstTimestamp);
   const lastTimestamp = traceTimestamp(window.lastTimestamp);
-  if (lastTimestamp < firstTimestamp) reject("trace-chain");
+  const minimumTimestamp = Date.parse(uatStartedAt) - TRACE_CLOCK_SKEW_MS;
+  const maximumTimestamp = Date.parse(uatEndedAt) + TRACE_CLOCK_SKEW_MS;
+  if (lastTimestamp < firstTimestamp || firstTimestamp < minimumTimestamp || lastTimestamp > maximumTimestamp) reject("trace-timing");
 
   const collections = Object.fromEntries(Object.keys(EXPORTED_TRACE_SHAPES).map((name) => [name, exportedRows(trace, name)]));
   const aliases = Object.fromEntries(Object.entries(collections).map(([name, rows]) => [name, new Set(rows.map((row) => row.alias))]));
   const allAliases = new Set(Object.values(aliases).flatMap((values) => [...values]));
   if (allAliases.size !== Object.values(collections).reduce((sum, rows) => sum + rows.length, 0)) reject("trace-schema");
 
-  for (const actor of collections.actors) text(actor.role, IDENTIFIER, "trace-schema");
+  for (const actor of collections.actors) {
+    if (!TRACE_ROLES.has(actor.role)) reject("trace-schema");
+  }
   if (collections.actors.filter((actor) => actor.role === "host").length !== 1) reject("trace-chain");
   for (const request of collections.requests) traceTimestamp(request.timestamp);
   for (const receipt of collections.receipts) {
-    text(receipt.capability, IDENTIFIER, "trace-schema");
+    if (!TRACE_CAPABILITIES.has(receipt.capability)) reject("trace-schema");
     const start = integer(receipt.firstSequence, 1, "trace-schema");
     const end = integer(receipt.lastSequence, start, "trace-schema");
     if (start < firstSequence || end > lastSequence) reject("trace-chain");
@@ -404,6 +434,8 @@ function validateTraceExport(trace, expectedChecksum, expectedRevision) {
     if (cause !== null && (!eventByAlias.has(cause) || eventByAlias.get(cause).sequence >= sequence)) reject("trace-chain");
     const receipt = collections.receipts.find((row) => row.alias === receiptAlias);
     if (!receipt || sequence < receipt.firstSequence || sequence > receipt.lastSequence) reject("trace-chain");
+    const allowedCapabilities = TRACE_EVENT_CAPABILITIES.get(event.type);
+    if (!allowedCapabilities?.has(receipt.capability)) reject("trace-chain");
     eventByAlias.set(event.alias, event);
     previousSequence = sequence;
     previousTimestamp = timestamp;
@@ -450,7 +482,13 @@ function validateTraceExport(trace, expectedChecksum, expectedRevision) {
     integer(review.version, 1, "trace-schema");
     integer(review.sequence, firstSequence, "trace-schema");
     traceTimestamp(review.timestamp);
-    if (review.reviewer === review.producer) reject("trace-chain");
+    const reviewedArtifact = collections.artifacts.find((row) => row.alias === review.artifact);
+    const reviewEvent = collections.events.find((event) => event.type === "artifact.review_recorded" &&
+      event.sequence === review.sequence && event.actor === review.reviewer && event.target === review.artifact);
+    const reviewReceipt = collections.receipts.find((receipt) => receipt.alias === review.receipt);
+    if (review.reviewer === review.producer || reviewedArtifact?.producer !== review.producer ||
+      reviewEvent?.receipt !== review.receipt || reviewEvent?.timestamp !== review.timestamp ||
+      reviewReceipt?.timestamp !== review.timestamp) reject("trace-chain");
   }
   for (const publication of collections.publications) {
     requireTraceAlias(publication.artifact, aliases.artifacts);
@@ -460,6 +498,12 @@ function validateTraceExport(trace, expectedChecksum, expectedRevision) {
     integer(publication.version, 1, "trace-schema");
     integer(publication.sequence, firstSequence, "trace-schema");
     traceTimestamp(publication.timestamp);
+    const publicationEvent = collections.events.find((event) => event.type === "artifact.publication_decided" &&
+      event.sequence === publication.sequence && event.actor === publication.host && event.target === publication.artifact);
+    const publicationReceipt = collections.receipts.find((receipt) => receipt.alias === publication.receipt);
+    if (collections.actors.find((actor) => actor.alias === publication.host)?.role !== "host" ||
+      publicationEvent?.receipt !== publication.receipt || publicationEvent?.timestamp !== publication.timestamp ||
+      publicationReceipt?.timestamp !== publication.timestamp) reject("trace-chain");
   }
 
   const outcome = record(trace.outcome, "trace-schema");
@@ -497,49 +541,245 @@ function validateTraceExport(trace, expectedChecksum, expectedRevision) {
     !run || !task || run.state !== "done" || task.state !== "done" || run.actor !== artifact.producer ||
     task.assignee !== artifact.producer || taskCreated.actor !== task.creator || runClaimed.actor !== run.actor || runDone.actor !== run.actor ||
     revisionSubmitted.actor !== artifact.producer || reviewRecorded.actor !== review.reviewer || publicationDecided.actor !== publication.host ||
+    task.receipt !== taskCreated.receipt || artifact.receipt !== revisionSubmitted.receipt ||
+    review.receipt !== reviewRecorded.receipt || publication.receipt !== publicationDecided.receipt ||
     taskCreated.target !== artifact.task || runClaimed.target !== artifact.run || runDone.target !== artifact.run ||
     revisionSubmitted.target !== artifact.alias || reviewRecorded.target !== artifact.alias || publicationDecided.target !== artifact.alias ||
     runClaimed.correlation !== runDone.correlation || revisionSubmitted.correlation !== reviewRecorded.correlation ||
     revisionSubmitted.correlation !== publicationDecided.correlation ||
     !(taskCreated.sequence < runClaimed.sequence && runClaimed.sequence < runDone.sequence && runDone.sequence < revisionSubmitted.sequence &&
       revisionSubmitted.sequence < reviewRecorded.sequence && reviewRecorded.sequence === review.sequence &&
-      publicationDecided.sequence === publication.sequence)) reject("trace-chain");
+      publicationDecided.sequence === publication.sequence) ||
+    reviewRecorded.timestamp !== review.timestamp || publicationDecided.timestamp !== publication.timestamp) reject("trace-chain");
+
+  const linkedAudit = (event, actor, target, action) => {
+    if (event.audit === null) reject("trace-chain");
+    const audit = collections.audits.find((row) => row.alias === event.audit);
+    if (!audit || audit.actor !== actor || audit.targetType !== "artifact" || audit.target !== target ||
+      audit.timestamp !== event.timestamp || !action.has(audit.action)) reject("trace-chain");
+  };
+  linkedAudit(reviewRecorded, review.reviewer, review.artifact, new Set(["artifact.review", "artifact.review.recorded"]));
+  linkedAudit(publicationDecided, publication.host, publication.artifact, new Set(["artifact.publish", "artifact.publication.decided"]));
 }
 
-function traceProofFact(path, expectedChecksum, expectedRevision) {
+function traceProofFact(path, expectedChecksum, expectedRevision, uatStartedAt, uatEndedAt) {
   const bytes = readBounded(path, 256 * 1024 * 1024, "trace-proof-input");
   const trace = parseJson(bytes.toString("utf8"), "trace-proof-input");
-  validateTraceExport(trace, expectedChecksum, expectedRevision);
+  validateTraceExport(trace, expectedChecksum, expectedRevision, uatStartedAt, uatEndedAt);
   return { sha256: createHash("sha256").update(bytes).digest("hex"), byteSize: bytes.length };
+}
+
+function readAt(descriptor, offset, length, limit) {
+  if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 1 || offset + length > limit) reject("footage-container");
+  const bytes = Buffer.alloc(length);
+  let total = 0;
+  while (total < length) {
+    const count = readSync(descriptor, bytes, total, length - total, offset + total);
+    if (count < 1) reject("footage-container");
+    total += count;
+  }
+  return bytes;
+}
+
+function mp4BoxAt(descriptor, offset, limit) {
+  const header = readAt(descriptor, offset, 8, limit);
+  const type = header.toString("ascii", 4, 8);
+  if (!/^[\x20-\x7e]{4}$/.test(type)) reject("footage-container");
+  let byteSize = header.readUInt32BE(0);
+  let headerSize = 8;
+  if (byteSize === 1) {
+    const largeSize = readAt(descriptor, offset + 8, 8, limit).readBigUInt64BE(0);
+    if (largeSize > BigInt(Number.MAX_SAFE_INTEGER)) reject("footage-container");
+    byteSize = Number(largeSize);
+    headerSize = 16;
+  } else if (byteSize === 0) {
+    byteSize = limit - offset;
+  }
+  if (byteSize < headerSize || offset + byteSize > limit) reject("footage-container");
+  return { type, dataStart: offset + headerSize, end: offset + byteSize };
+}
+
+function scanMp4Boxes(descriptor, start, end, callback) {
+  let offset = start;
+  for (let count = 0; offset < end && count < 100_000; count += 1) {
+    const box = mp4BoxAt(descriptor, offset, end);
+    callback(box);
+    if (box.end <= offset) reject("footage-container");
+    offset = box.end;
+  }
+  if (offset !== end) reject("footage-container");
+}
+
+function mp4MovieDuration(descriptor, fileSize) {
+  let ftyp = false;
+  let mdat = false;
+  let durationSeconds = null;
+  let track = false;
+  scanMp4Boxes(descriptor, 0, fileSize, (box) => {
+    if (box.type === "ftyp") {
+      const payload = readAt(descriptor, box.dataStart, 8, box.end);
+      if (!/^[\x20-\x7e]{4}$/.test(payload.toString("ascii", 0, 4))) reject("footage-container");
+      ftyp = true;
+    } else if (box.type === "mdat") {
+      if (box.end <= box.dataStart) reject("footage-container");
+      mdat = true;
+    } else if (box.type === "moov") {
+      scanMp4Boxes(descriptor, box.dataStart, box.end, (child) => {
+        if (child.type === "trak") track = true;
+        if (child.type !== "mvhd") return;
+        const bytes = readAt(descriptor, child.dataStart, Math.min(32, child.end - child.dataStart), child.end);
+        let timescale;
+        let duration;
+        if (bytes[0] === 0 && bytes.length >= 20) {
+          timescale = bytes.readUInt32BE(12);
+          duration = BigInt(bytes.readUInt32BE(16));
+        } else if (bytes[0] === 1 && bytes.length >= 32) {
+          timescale = bytes.readUInt32BE(20);
+          duration = bytes.readBigUInt64BE(24);
+        } else {
+          reject("footage-container");
+        }
+        if (!timescale || duration < 1n || duration > BigInt(Number.MAX_SAFE_INTEGER)) reject("footage-duration");
+        durationSeconds = Number(duration) / timescale;
+      });
+    }
+  });
+  if (!ftyp || !mdat || !track || durationSeconds === null) reject("footage-container");
+  return durationSeconds;
+}
+
+function ebmlVintAt(descriptor, offset, limit, identifier = false) {
+  const first = readAt(descriptor, offset, 1, limit)[0];
+  let width = 1;
+  let marker = 0x80;
+  while (width <= (identifier ? 4 : 8) && !(first & marker)) {
+    width += 1;
+    marker >>= 1;
+  }
+  if (width > (identifier ? 4 : 8)) reject("footage-container");
+  const bytes = readAt(descriptor, offset, width, limit);
+  let value = BigInt(identifier ? bytes[0] : bytes[0] & (marker - 1));
+  for (let index = 1; index < bytes.length; index += 1) value = (value << 8n) | BigInt(bytes[index]);
+  if (!identifier && value === (1n << BigInt(7 * width)) - 1n) return { value: null, next: offset + width };
+  if (value > BigInt(Number.MAX_SAFE_INTEGER)) reject("footage-container");
+  return { value: Number(value), next: offset + width };
+}
+
+function ebmlElementAt(descriptor, offset, limit) {
+  const id = ebmlVintAt(descriptor, offset, limit, true);
+  const size = ebmlVintAt(descriptor, id.next, limit);
+  const dataStart = size.next;
+  const end = size.value === null ? limit : dataStart + size.value;
+  if (end < dataStart || end > limit) reject("footage-container");
+  return { id: id.value, dataStart, end, unknownSize: size.value === null };
+}
+
+function scanEbmlElements(descriptor, start, end, callback, maximum = 100_000) {
+  let offset = start;
+  for (let count = 0; offset < end && count < maximum; count += 1) {
+    const element = ebmlElementAt(descriptor, offset, end);
+    callback(element);
+    if (element.end <= offset) reject("footage-container");
+    offset = element.end;
+  }
+  if (offset !== end) reject("footage-container");
+}
+
+function ebmlUnsigned(descriptor, element) {
+  const length = element.end - element.dataStart;
+  if (length < 1 || length > 8) reject("footage-container");
+  const bytes = readAt(descriptor, element.dataStart, length, element.end);
+  let value = 0n;
+  for (const byte of bytes) value = (value << 8n) | BigInt(byte);
+  if (value > BigInt(Number.MAX_SAFE_INTEGER)) reject("footage-container");
+  return Number(value);
+}
+
+function webmDuration(descriptor, fileSize) {
+  let header = null;
+  let segment = null;
+  scanEbmlElements(descriptor, 0, fileSize, (element) => {
+    if (element.id === 0x1a45dfa3) header = element;
+    if (element.id === 0x18538067) segment = element;
+  }, 32);
+  if (!header || !segment) reject("footage-container");
+  let docType = null;
+  scanEbmlElements(descriptor, header.dataStart, header.end, (element) => {
+    if (element.id === 0x4282) {
+      const length = element.end - element.dataStart;
+      if (length < 1 || length > 16) reject("footage-container");
+      docType = readAt(descriptor, element.dataStart, length, element.end).toString("ascii");
+    }
+  }, 32);
+  if (docType !== "webm") reject("footage-container");
+
+  let durationSeconds = null;
+  let validTrack = false;
+  let mediaBlock = false;
+  scanEbmlElements(descriptor, segment.dataStart, segment.end, (element) => {
+    if (element.id === 0x1549a966) {
+      let timecodeScale = 1_000_000;
+      let duration = null;
+      scanEbmlElements(descriptor, element.dataStart, element.end, (child) => {
+        if (child.id === 0x2ad7b1) timecodeScale = ebmlUnsigned(descriptor, child);
+        if (child.id === 0x4489) {
+          const length = child.end - child.dataStart;
+          const bytes = readAt(descriptor, child.dataStart, length, child.end);
+          if (length === 4) duration = bytes.readFloatBE(0);
+          else if (length === 8) duration = bytes.readDoubleBE(0);
+          else reject("footage-container");
+        }
+      }, 128);
+      if (!Number.isFinite(duration) || duration <= 0 || !timecodeScale) reject("footage-duration");
+      durationSeconds = duration * timecodeScale / 1_000_000_000;
+    } else if (element.id === 0x1654ae6b) {
+      scanEbmlElements(descriptor, element.dataStart, element.end, (entry) => {
+        if (entry.id !== 0xae) return;
+        let trackType = null;
+        let codec = null;
+        scanEbmlElements(descriptor, entry.dataStart, entry.end, (child) => {
+          if (child.id === 0x83) trackType = ebmlUnsigned(descriptor, child);
+          if (child.id === 0x86) {
+            const length = child.end - child.dataStart;
+            if (length < 1 || length > 80) reject("footage-container");
+            codec = readAt(descriptor, child.dataStart, length, child.end).toString("ascii");
+          }
+        }, 128);
+        if ((trackType === 1 || trackType === 2) && /^[AV]_[A-Z0-9_/-]{2,79}$/.test(codec || "")) validTrack = true;
+      }, 128);
+    } else if (element.id === 0x1f43b675) {
+      scanEbmlElements(descriptor, element.dataStart, element.end, (child) => {
+        if (child.id === 0xa3 && child.end - child.dataStart >= 5) mediaBlock = true;
+        if (child.id === 0xa0) {
+          scanEbmlElements(descriptor, child.dataStart, child.end, (block) => {
+            if (block.id === 0xa1 && block.end - block.dataStart >= 5) mediaBlock = true;
+          }, 128);
+        }
+      }, 10_000);
+    }
+  });
+  if (durationSeconds === null || !validTrack || !mediaBlock) reject("footage-container");
+  return durationSeconds;
 }
 
 function validateFootageContainer(path, fact) {
   if (fact.byteSize < 64) reject("footage-container");
-  const extension = extname(path).toLowerCase();
-  const prefix = fact.prefix;
-  if (extension === ".webm") {
-    const ebml = Buffer.from([0x1a, 0x45, 0xdf, 0xa3]);
-    const docType = Buffer.from([0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d]);
-    const segment = Buffer.from([0x18, 0x53, 0x80, 0x67]);
-    if (!prefix.subarray(0, 4).equals(ebml) || prefix.indexOf(docType) < 4 || prefix.indexOf(segment) < 4) reject("footage-container");
-    return;
+  let descriptor;
+  let durationSeconds;
+  try {
+    descriptor = openSync(path, "r");
+    const extension = extname(path).toLowerCase();
+    if (extension === ".webm") durationSeconds = webmDuration(descriptor, fact.byteSize);
+    else if (extension === ".mp4") durationSeconds = mp4MovieDuration(descriptor, fact.byteSize);
+    else reject("footage-container");
+  } catch (error) {
+    if (error instanceof Error && /^[a-z0-9-]+$/.test(error.message)) throw error;
+    reject("footage-container");
+  } finally {
+    if (descriptor !== undefined) try { closeSync(descriptor); } catch {}
   }
-  if (extension === ".mp4") {
-    if (prefix.length < 24 || prefix.toString("ascii", 4, 8) !== "ftyp") reject("footage-container");
-    const ftypSize = prefix.readUInt32BE(0);
-    if (ftypSize < 16 || ftypSize > fact.byteSize || ftypSize > prefix.length || !/^[\x20-\x7e]{4}$/.test(prefix.toString("ascii", 8, 12))) reject("footage-container");
-    let offset = ftypSize, mediaBox = false;
-    while (offset + 8 <= prefix.length) {
-      const size = prefix.readUInt32BE(offset);
-      const type = prefix.toString("ascii", offset + 4, offset + 8);
-      if (size < 8 || offset + size > fact.byteSize) break;
-      if (type === "moov" || type === "mdat") { mediaBox = true; break; }
-      offset += size;
-    }
-    if (!mediaBox) reject("footage-container");
-    return;
-  }
-  reject("footage-container");
+  if (!Number.isFinite(durationSeconds) || durationSeconds < MIN_FOOTAGE_DURATION_SECONDS || durationSeconds > 24 * 60 * 60) reject("footage-duration");
+  return durationSeconds;
 }
 
 function parseManifest(manifestPath, digestPath, command) {
@@ -717,7 +957,7 @@ function validate(raw, command, proofInputs) {
     text(trace.sha256, SHA256, "trace-sha256");
     integer(trace.byteSize, 1, "trace-byte-size");
     if (!proofInputs.tracePath) reject("trace-proof-input");
-    const actualTrace = traceProofFact(proofInputs.tracePath, result.artifactSha256, result.artifactRevision);
+    const actualTrace = traceProofFact(proofInputs.tracePath, result.artifactSha256, result.artifactRevision, startedAt, endedAt);
     if (actualTrace.sha256 !== trace.sha256 || actualTrace.byteSize !== trace.byteSize) reject("trace-proof-mismatch");
     if (footage.proofStatus !== "verified" || boolean(footage.claimable, "footage-claimable") !== true || footage.references.length < 1) reject("footage-incomplete");
     if (proofInputs.footage.size !== footage.references.length) reject("footage-proof-input");
@@ -731,7 +971,7 @@ function validate(raw, command, proofInputs) {
       if (!proofPath) reject("footage-proof-input");
       const actualFootage = proofFileFact(proofPath, 20 * 1024 * 1024 * 1024, "footage-proof-input");
       if (actualFootage.sha256 !== reference.sha256 || actualFootage.byteSize !== reference.byteSize) reject("footage-proof-mismatch");
-      validateFootageContainer(proofPath, actualFootage);
+      const durationSeconds = validateFootageContainer(proofPath, actualFootage);
       if (!Array.isArray(reference.timestamps) || reference.timestamps.length < 1 || reference.timestamps.length > 40) reject("footage-timestamps");
       for (const timestampValue of reference.timestamps) {
         const timestamp = record(timestampValue, "footage-timestamp");
@@ -739,7 +979,7 @@ function validate(raw, command, proofInputs) {
         text(timestamp.label, LABEL, "footage-label");
         const startSeconds = integer(timestamp.startSeconds, 0, "footage-start");
         const endSeconds = integer(timestamp.endSeconds, 1, "footage-end");
-        if (endSeconds <= startSeconds) reject("footage-range");
+        if (endSeconds <= startSeconds || endSeconds > durationSeconds + FOOTAGE_DURATION_TOLERANCE_SECONDS) reject("footage-range");
       }
     }
   } else {
