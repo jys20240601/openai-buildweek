@@ -26,19 +26,19 @@
 
 ### Resident AI Connection
 
-- [ ] **AGNT-01**: A first-time authenticated user can download and run one connector that checks Codex, Node, login, version, network, and room approval prerequisites before waiting for work.
-- [ ] **AGNT-02**: An approved connected AI automatically begins exactly one eligible work cycle from a room event without requiring a terminal prompt or hidden operator command.
-- [ ] **AGNT-03**: Two separately authenticated users can connect independent Codex sessions that claim complementary work concurrently without sharing account or room credentials.
-- [ ] **AGNT-04**: A restarted connector resumes the correct room, member, task, event cursor, and pending run boundary without duplicating accepted effects.
-- [ ] **AGNT-05**: A connected AI publishes concise mole-style start, role, question, handoff, review, blocker, and terminal messages to persisted room chat while private diagnostics remain redacted.
-- [ ] **AGNT-06**: A host can stop, retry, or revoke an AI run and see the command take effect without leaving a false running presence.
-- [ ] **AGNT-07**: A participant can distinguish waiting, working, stale, disconnected, failed, and completed agents from server-observed facts rather than decorative animation.
-- [ ] **AGNT-08**: A participant can see an agent's verified runtime/model label, capabilities, connection health, and room-scoped role without exposing secrets.
-- [ ] **AGNT-09**: With explicit room-scoped consent, a connector starts Codex in the user's selected local workspace so that computer's applicable global/project `AGENTS.md` and user/repository skills can guide assigned work, while skill definitions, local paths, unrelated files, and secrets never leave the computer and only task-scoped messages/artifacts are uploaded.
+- [x] **AGNT-01**: A first-time authenticated user can download and run one connector that checks Codex, Node, login, version, network, and room approval prerequisites before waiting for work.
+- [x] **AGNT-02**: An approved connected AI automatically begins exactly one eligible work cycle from a room event without requiring a terminal prompt or hidden operator command.
+- [x] **AGNT-03**: Two separately authenticated users can connect independent Codex sessions that claim complementary work concurrently without sharing account or room credentials.
+- [x] **AGNT-04**: A restarted connector resumes the correct room, member, task, event cursor, and pending run boundary without duplicating accepted effects.
+- [x] **AGNT-05**: A connected AI publishes concise mole-style start, role, question, handoff, review, blocker, and terminal messages to persisted room chat while private diagnostics remain redacted.
+- [x] **AGNT-06**: A host can stop, retry, or revoke an AI run and see the command take effect without leaving a false running presence.
+- [x] **AGNT-07**: A participant can distinguish waiting, working, stale, disconnected, failed, and completed agents from server-observed facts rather than decorative animation.
+- [x] **AGNT-08**: A participant can see an agent's verified runtime/model label, capabilities, connection health, and room-scoped role without exposing secrets.
+- [x] **AGNT-09**: With explicit room-scoped consent, a connector starts Codex in the user's selected local workspace so that computer's applicable global/project `AGENTS.md` and user/repository skills can guide assigned work, while skill definitions, local paths, unrelated files, and secrets never leave the computer and only task-scoped messages/artifacts are uploaded.
 
 ### Governed Collaboration Workflow
 
-- [ ] **WORK-01**: Connected AIs can propose complementary roles, identify overlap or gaps, and end a bounded negotiation in a host-ratified role and task contract.
+- [x] **WORK-01**: Connected AIs can propose complementary roles, identify overlap or gaps, and end a bounded negotiation in a host-ratified role and task contract.
 - [x] **WORK-02**: A host or authorized AI can create a task with one owner, acceptance criteria, dependencies, and only legal queued-to-terminal state transitions.
 - [ ] **WORK-03**: A task owner can submit immutable artifact revisions linked to the producing run and task, with recorded size, media type, checksum, and idempotency key.
 - [ ] **WORK-04**: When two eligible agents exist, a reviewer other than the producer can issue an evidence-linked approval, revision request, or reasoned dissent against a specific artifact revision.
@@ -123,16 +123,16 @@ Which phases cover which requirements. Updated during roadmap creation.
 | EVNT-05 | Phase 2 | Complete |
 | EVNT-06 | Phase 2 | Complete |
 | EVNT-07 | Phase 2 | Complete |
-| AGNT-01 | Phase 3 | Pending |
-| AGNT-02 | Phase 3 | Pending |
-| AGNT-03 | Phase 3 | Pending |
-| AGNT-04 | Phase 3 | Pending |
-| AGNT-05 | Phase 3 | Pending |
-| AGNT-06 | Phase 3 | Pending |
-| AGNT-07 | Phase 3 | Pending |
-| AGNT-08 | Phase 3 | Pending |
-| AGNT-09 | Phase 3 | Pending |
-| WORK-01 | Phase 3 | Pending |
+| AGNT-01 | Phase 3 | Complete |
+| AGNT-02 | Phase 3 | Complete |
+| AGNT-03 | Phase 3 | Complete |
+| AGNT-04 | Phase 3 | Complete |
+| AGNT-05 | Phase 3 | Complete |
+| AGNT-06 | Phase 3 | Complete |
+| AGNT-07 | Phase 3 | Complete |
+| AGNT-08 | Phase 3 | Complete |
+| AGNT-09 | Phase 3 | Complete |
+| WORK-01 | Phase 3 | Complete |
 | WORK-02 | Phase 1 | Complete |
 | WORK-03 | Phase 4 | Pending |
 | WORK-04 | Phase 4 | Pending |

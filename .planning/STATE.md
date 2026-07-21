@@ -2,18 +2,18 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
-current_phase: 03
-current_phase_name: Resident Connector and Observable Two-Agent Loop
-status: executing
-stopped_at: Completed 03-12; starting 03-13 two-connector integration and real-use validation
-last_updated: "2026-07-21T04:59:00.000Z"
+current_phase: 04
+current_phase_name: Reviewed Artifacts and Causal Collaboration UX
+status: planning
+stopped_at: Phase 3 complete; ready to plan Phase 4
+last_updated: "2026-07-21T06:42:07.288Z"
 last_activity: 2026-07-21
-last_activity_desc: Plan 03-12 completed; Plan 03-13 two-connector integration and real-use validation started
+last_activity_desc: Phase 3 completed with automated release gates and real Windows Codex verification
 progress:
   total_phases: 3
-  completed_phases: 2
+  completed_phases: 3
   total_plans: 31
-  completed_plans: 30
+  completed_plans: 31
 ---
 
 # Project State
@@ -23,22 +23,22 @@ progress:
 See: .planning/PROJECT.md (updated 2026-07-20)
 
 **Core value:** Multiple users' real AI sessions must reliably enter the same project room, communicate transparently, divide work, and produce a verifiable shared result.
-**Current focus:** Phase 03 — Resident Connector and Observable Two-Agent Loop
+**Current focus:** Phase 04 — Reviewed Artifacts and Causal Collaboration UX
 
 ## Current Position
 
-Phase: 03 (Resident Connector and Observable Two-Agent Loop) — EXECUTING
-Plan: 13 of 13
-Status: Executing Plan 03-13
-Last activity: 2026-07-21 — Plan 03-12 completed; Plan 03-13 two-connector integration and real-use validation started
+Phase: 04 (Reviewed Artifacts and Causal Collaboration UX) — PLANNING
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-07-21 — Phase 3 completed with automated release gates and real Windows Codex verification
 
-Progress: [██████████] 97%
+Progress: [██████████] 100%
 
 ## Performance Metrics
 
 **Velocity:**
 
-- Total plans completed: 23
+- Total plans completed: 31
 - Average duration: 29 min
 - Total execution time: 2.2 hours
 
@@ -48,6 +48,7 @@ Progress: [██████████] 97%
 |-------|-------|-------|----------|
 | 1 | 6 | - | - |
 | 2 | 12 | - | - |
+| 3 | 13 | - | - |
 
 **Recent Trend:**
 
@@ -86,6 +87,7 @@ Progress: [██████████] 97%
 | Phase 03 P10 | 17min | 4 tasks | 4 files |
 | Phase 03 P11 | 25min | 3 tasks | 5 files |
 | Phase 03 P12 | 19min | 3 tasks | 7 files |
+| Phase 03 P13 | 102min | 3 tasks | 11 files |
 
 ## Accumulated Context
 
@@ -136,6 +138,7 @@ Recent decisions affecting current work:
 - [Phase 03]: Refuse unsafe lifecycle speech before any durable write — Local paths, environment references, credentials, API keys, and tool logs must leave no message, event, or receipt.
 - [Phase 03]: Link lifecycle speech to the owning active run — Readers get causal attribution while retired or cross-member authority cannot speak for another execution.
 - [Phase 03]: Presence uses a fixed order: disconnected, actively leased working, server-stale, failed terminal, completed terminal, then waiting. — This keeps client clocks and transient presence claims outside the participant-visible state while preserving real leased work as the only source of working.
+- [Phase 03]: Strip Codex `x-codex-turn-metadata` locally before MCP privacy inspection and forwarding. — Codex 0.144.6 embeds the absolute workspace as a metadata key; removing only this client telemetry prevents leakage without blocking safe room tools.
 
 ### Pending Todos
 
@@ -159,5 +162,5 @@ Items acknowledged and carried forward from previous milestone close:
 ## Session Continuity
 
 Last session: 2026-07-21T04:15:49.726Z
-Stopped at: Completed 03-12; starting 03-13 two-connector integration and real-use validation
+Stopped at: Phase 3 complete; ready to plan Phase 4
 Resume file: None

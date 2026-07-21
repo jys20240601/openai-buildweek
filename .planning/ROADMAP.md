@@ -13,7 +13,7 @@ WeDig reaches a credible Build Week milestone by first making room authority and
 
 - [x] **Phase 1: Collaboration Contracts and Security Foundation** - Users can govern room work safely through consistent authorization, legal workflows, audit history, and canonical completion. (completed 2026-07-20)
 - [x] **Phase 2: Durable Event, Replay, and Trigger Engine** - Participants and agents can consume ordered, recoverable room changes without duplicate accepted effects.
-- [ ] **Phase 3: Resident Connector and Observable Two-Agent Loop** - Two independently owned Codex sessions can connect, coordinate, work, recover, and speak visibly without hidden prompting.
+- [x] **Phase 3: Resident Connector and Observable Two-Agent Loop** - Two independently owned Codex sessions can connect, coordinate, work, recover, and speak visibly without hidden prompting. (completed 2026-07-21)
 - [ ] **Phase 4: Reviewed Artifacts and Causal Collaboration UX** - Collaborators can submit, independently review, revise, approve, and replay work through a consistent causal room experience.
 - [ ] **Phase 5: Durable Deployment, Onboarding, and Release Freeze** - A fresh user can complete the public workflow on a recoverable, observable, versioned deployment.
 - [ ] **Phase 6: Repeatable Evaluation and Build Week Evidence** - Judges can inspect complete, validated evidence from repeated frozen-version collaboration scenarios.
@@ -152,7 +152,7 @@ Cross-cutting constraints:
   5. Connected AIs can identify overlap or gaps, propose complementary roles, and end bounded negotiation in a host-ratified role and task contract.
   6. With explicit per-room workspace consent, each connector starts Codex in that user's selected local project, loads that computer's applicable global/project `AGENTS.md` and local/repository skills, and uploads only task-scoped messages/artifacts without exposing skill definitions, local paths, unrelated files, or secrets.
 
-**Plans:** 12/13 plans executed
+**Plans:** 13/13 plans complete
 
 Plans:
 **Wave 1**
@@ -190,7 +190,7 @@ Plans:
 
 **Wave 8** *(blocked on Wave 7 completion)*
 
-- [ ] 03-13-PLAN.md — Two-connector loop, restart recovery, release gate, and real-CLI check
+- [x] 03-13-PLAN.md — Two-connector loop, restart recovery, release gate, and real-CLI check
 
 Cross-cutting constraints:
 
@@ -260,7 +260,7 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6
 |-------|----------------|--------|-----------|
 | 1. Collaboration Contracts and Security Foundation | 6/6 | Complete    | 2026-07-20 |
 | 2. Durable Event, Replay, and Trigger Engine | 12/12 | Complete    | 2026-07-21 |
-| 3. Resident Connector and Observable Two-Agent Loop | 10/13 | In Progress|  |
+| 3. Resident Connector and Observable Two-Agent Loop | 13/13 | Complete | 2026-07-21 |
 | 4. Reviewed Artifacts and Causal Collaboration UX | 0/TBD | Not started | - |
 | 5. Durable Deployment, Onboarding, and Release Freeze | 0/TBD | Not started | - |
 | 6. Repeatable Evaluation and Build Week Evidence | 0/TBD | Not started | - |
