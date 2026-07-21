@@ -38,7 +38,8 @@ export function createPhase6Fixture({
 
   const provenancePath = "tests/fixtures/phase6/provenance/wedig-release.json";
   const evidenceCommit = execFileSync("git", ["log", "-1", "--format=%H", "--", provenancePath], { cwd: root, encoding: "utf8" }).trim();
-  const provenance = JSON.parse(execFileSync("git", ["show", `${evidenceCommit}:${provenancePath}`], { cwd: root, encoding: "utf8" })) as Json;
+  const provenanceBytes = Buffer.from(execFileSync("git", ["show", `${evidenceCommit}:${provenancePath}`], { cwd: root }));
+  const provenance = JSON.parse(provenanceBytes.toString("utf8")) as Json;
   const sourceCommit = provenance.sourceCommit as string;
   const versions = {
     app: "1.0.0",
@@ -68,15 +69,35 @@ export function createPhase6Fixture({
   const releasePath = path.join(outputRoot, "wedig-release.json");
   writeFileSync(releasePath, releaseBytes);
   const releaseSha256 = digest(releaseBytes);
-  const releaseDigestPath = path.join(outputRoot, "wedig-release.sha256");
+  const releaseDigestPath = path.join(outputRoot, "wedig-release.json.sha256");
   writeFileSync(releaseDigestPath, `${releaseSha256}\n`);
+  const freezeRoot = path.join(outputRoot, "phase5-freeze");
+  mkdirSync(freezeRoot, { recursive: true });
+  const candidateSha256 = digest(provenanceBytes);
+  writeFileSync(path.join(freezeRoot, "candidate.json"), provenanceBytes);
+  writeFileSync(path.join(freezeRoot, "candidate.json.sha256"), `${candidateSha256}\n`);
+  writeFileSync(path.join(freezeRoot, "frozen.json"), releaseBytes);
+  writeFileSync(path.join(freezeRoot, "frozen.json.sha256"), `${releaseSha256}\n`);
+  const freezeTransactionPath = path.join(freezeRoot, "transaction.json");
+  writeFileSync(freezeTransactionPath, `${JSON.stringify({
+    schemaVersion: 1,
+    status: "published",
+    sourceCommit,
+    evidenceCommit,
+    releaseId: "release-phase5-001",
+    candidateManifestSha256: candidateSha256,
+    frozenManifestSha256: releaseSha256,
+    beforeUatSha256: "a".repeat(64),
+    afterUatSha256: "b".repeat(64),
+    frozenAt: "2026-07-22T00:00:00.000Z",
+  }, null, 2)}\n`);
 
   const draftBytes = readFileSync(scenariosPath);
   const rubricBytes = readFileSync(rubricPath);
   const draft = JSON.parse(draftBytes.toString("utf8")) as Json;
   const binding = {
     state: "issued",
-    issuedAt: "2026-07-22T01:00:00.000Z",
+    issuedAt: "2026-07-22T00:00:30.000Z",
     releaseId: "release-phase5-001",
     sourceCommit,
     evidenceCommit,
@@ -244,6 +265,7 @@ export function createPhase6Fixture({
     issuedSha256,
     releasePath,
     releaseDigestPath,
+    freezeTransactionPath,
     releaseSha256,
     sourceCommit,
     evidenceCommit,
