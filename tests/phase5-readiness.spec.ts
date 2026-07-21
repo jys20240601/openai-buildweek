@@ -16,6 +16,7 @@ import { expect, test } from "@playwright/test";
 
 const root = process.cwd();
 const lifecyclePath = path.join(root, "scripts", "wedig-production-task.ps1");
+const schedulerRoundTripPath = path.join(root, "scripts", "wedig-scheduler-roundtrip.ps1");
 const ensurePath = path.join(root, "scripts", "start-wedig-production.ps1");
 const readinessPath = path.join(root, "scripts", "classroom-status.ps1");
 const isWindows = process.platform === "win32";
@@ -57,7 +58,7 @@ function exactTaskXml(input: {
   <Triggers>
     <BootTrigger><Enabled>true</Enabled></BootTrigger>
     <LogonTrigger><Enabled>true</Enabled><UserId>${xml(input.principalUser)}</UserId></LogonTrigger>
-    <TimeTrigger><StartBoundary>2026-07-21T00:00:00</StartBoundary><Enabled>true</Enabled><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>
+    <TimeTrigger><Enabled>true</Enabled><StartBoundary>2026-07-21T00:00:00</StartBoundary><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>
   </Triggers>
   <Principals><Principal id="Author"><UserId>${xml(input.principalUser)}</UserId><LogonType>Password</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
@@ -283,7 +284,7 @@ test("task install status remove is exact idempotent and preserves unrelated fix
     port: 43128,
   });
   const xmlCommon = [...taskArguments, "-FixtureTaskXmlPath", xmlPath, "-Json"];
-  const correctTimeTrigger = "<TimeTrigger><StartBoundary>2026-07-21T00:00:00</StartBoundary><Enabled>true</Enabled><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>";
+  const correctTimeTrigger = "<TimeTrigger><Enabled>true</Enabled><StartBoundary>2026-07-21T00:00:00</StartBoundary><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>";
   expect(exactXml).toContain(correctTimeTrigger);
   writeFileSync(xmlPath, exactXml);
   expect(parseJson(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]))).toMatchObject({ exact: true });
@@ -292,10 +293,16 @@ test("task install status remove is exact idempotent and preserves unrelated fix
     .replace("<Date>2026-07-21T00:00:00.000Z</Date>", "");
   writeFileSync(xmlPath, normalizedExportXml);
   expect(parseJson(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]))).toMatchObject({ exact: true });
+  const permutedRepetitionXml = exactXml.replace(
+    "<Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>",
+    "<Repetition><StopAtDurationEnd>false</StopAtDurationEnd><Duration>P3650D</Duration><Interval>PT1M</Interval></Repetition>",
+  );
+  writeFileSync(xmlPath, permutedRepetitionXml);
+  expect(parseJson(runPowerShell(lifecyclePath, ["-Mode", "Status", ...xmlCommon]))).toMatchObject({ exact: true });
   const rejectedXml = [
     exactXml.replace("<BootTrigger><Enabled>true</Enabled>", "<BootTrigger><Enabled>false</Enabled>"),
     exactXml.replace("<AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled>", "<AllowStartOnDemand>true</AllowStartOnDemand><Enabled>false</Enabled>"),
-    exactXml.replace(correctTimeTrigger, "<TimeTrigger><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>2026-07-21T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>"),
+    exactXml.replace(correctTimeTrigger, "<TimeTrigger><StartBoundary>2026-07-21T00:00:00</StartBoundary><Enabled>true</Enabled><Repetition><Interval>PT1M</Interval><Duration>P3650D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>"),
     exactXml.replace("</Actions>", `<Exec><Command>${xml(process.execPath)}</Command><Arguments>extra</Arguments><WorkingDirectory>${xml(fixtureRoot)}</WorkingDirectory></Exec></Actions>`),
     exactXml.replace("</Triggers>", "<EventTrigger><Enabled>true</Enabled></EventTrigger></Triggers>"),
     exactXml.replace("</Settings>", "<DeleteExpiredTaskAfter>PT0S</DeleteExpiredTaskAfter></Settings>"),
@@ -316,6 +323,31 @@ test("task install status remove is exact idempotent and preserves unrelated fix
   const finalState = JSON.parse(readFileSync(statePath, "utf8")) as { tasks: Record<string, unknown> };
   expect(finalState.tasks[taskName]).toBeUndefined();
   expect(finalState.tasks.unrelated).toEqual({ marker: "preserve" });
+});
+
+test("isolated Scheduler service round-trip preserves schema trigger order", () => {
+  expect(existsSync(schedulerRoundTripPath), "PHASE5_SCHEDULER_ROUNDTRIP_HELPER_MISSING").toBe(true);
+  if (!isWindows) return;
+  const id = randomUUID();
+  const result = runPowerShell(schedulerRoundTripPath, [
+    "-TaskPath", `\\WeDig-Phase5-Fixture-${id}\\`,
+    "-TaskName", `RoundTrip-${id}`,
+    "-Json",
+  ]);
+  expect(result.status, result.stderr || result.stdout).toBe(0);
+  const payload = JSON.parse(result.stdout.trim()) as {
+    status: "passed" | "skipped";
+    reason?: string;
+    timeTriggerOrder?: string[];
+    repetitionChildren?: string[];
+  };
+  if (payload.status === "skipped") {
+    expect(payload.reason).toMatch(/^Task Scheduler (permission|service) unavailable$/);
+    test.info().annotations.push({ type: "scheduler-roundtrip-skipped", description: payload.reason });
+    return;
+  }
+  expect(payload.timeTriggerOrder).toEqual(["Enabled", "StartBoundary", "Repetition"]);
+  expect(payload.repetitionChildren?.sort()).toEqual(["Duration", "Interval", "StopAtDurationEnd"]);
 });
 
 test("listener refusal and exact server tunnel recovery preserve unrelated children", async () => {
