@@ -357,6 +357,71 @@ function writeCandidate(manifestPath: string, digestPath: string, manifest: Retu
   } satisfies CandidateEvidence;
 }
 
+function exportedTrace(checksum = "a".repeat(64)) {
+  const times = Array.from({ length: 7 }, (_, index) => `2026-07-21T10:0${index}:00.000Z`);
+  return {
+    schemaVersion: "wedig.phase5.trace.v1",
+    window: {
+      publicationSequence: 7,
+      firstSequence: 1,
+      lastSequence: 7,
+      firstTimestamp: times[0],
+      lastTimestamp: times[6],
+    },
+    actors: [
+      { alias: "actor-001", role: "host" },
+      { alias: "actor-002", role: "member" },
+      { alias: "actor-003", role: "member" },
+    ],
+    requests: [
+      { alias: "request-001", timestamp: times[0] },
+      { alias: "request-002", timestamp: times[5] },
+      { alias: "request-003", timestamp: times[6] },
+    ],
+    receipts: [
+      { alias: "receipt-001", capability: "task.create", firstSequence: 1, lastSequence: 1, timestamp: times[0] },
+      { alias: "receipt-002", capability: "run.claim", firstSequence: 2, lastSequence: 2, timestamp: times[1] },
+      { alias: "receipt-003", capability: "run.transition", firstSequence: 3, lastSequence: 3, timestamp: times[2] },
+      { alias: "receipt-004", capability: "artifact.submit", firstSequence: 4, lastSequence: 5, timestamp: times[3] },
+      { alias: "receipt-005", capability: "artifact.review", firstSequence: 6, lastSequence: 6, timestamp: times[5] },
+      { alias: "receipt-006", capability: "artifact.publish", firstSequence: 7, lastSequence: 7, timestamp: times[6] },
+    ],
+    correlations: [
+      { alias: "correlation-001" },
+      { alias: "correlation-002" },
+      { alias: "correlation-003" },
+    ],
+    audits: [
+      { alias: "audit-001", request: "request-001", actor: "actor-001", action: "task.create", targetType: "task", target: "task-001", outcome: "accepted", sequence: 1, timestamp: times[0] },
+      { alias: "audit-002", request: "request-002", actor: "actor-003", action: "artifact.review", targetType: "artifact", target: "artifact-001", outcome: "accepted", sequence: 6, timestamp: times[5] },
+      { alias: "audit-003", request: "request-003", actor: "actor-001", action: "artifact.publish", targetType: "artifact", target: "artifact-001", outcome: "accepted", sequence: 7, timestamp: times[6] },
+    ],
+    events: [
+      { alias: "event-001", type: "task.created", sequence: 1, timestamp: times[0], actor: "actor-001", targetType: "task", target: "task-001", cause: null, correlation: "correlation-001", receipt: "receipt-001", audit: "audit-001" },
+      { alias: "event-002", type: "agent.run.claimed", sequence: 2, timestamp: times[1], actor: "actor-002", targetType: "agent-run", target: "run-001", cause: "event-001", correlation: "correlation-002", receipt: "receipt-002", audit: null },
+      { alias: "event-003", type: "agent.run.transitioned", sequence: 3, timestamp: times[2], actor: "actor-002", targetType: "agent-run", target: "run-001", cause: "event-001", correlation: "correlation-002", receipt: "receipt-003", audit: null },
+      { alias: "event-004", type: "artifact.submitted", sequence: 4, timestamp: times[3], actor: "actor-002", targetType: "artifact", target: "artifact-001", cause: null, correlation: "correlation-003", receipt: "receipt-004", audit: null },
+      { alias: "event-005", type: "artifact.revision_submitted", sequence: 5, timestamp: times[4], actor: "actor-002", targetType: "artifact", target: "artifact-001", cause: "event-004", correlation: "correlation-003", receipt: "receipt-004", audit: null },
+      { alias: "event-006", type: "artifact.review_recorded", sequence: 6, timestamp: times[5], actor: "actor-003", targetType: "artifact", target: "artifact-001", cause: null, correlation: "correlation-003", receipt: "receipt-005", audit: "audit-002" },
+      { alias: "event-007", type: "artifact.publication_decided", sequence: 7, timestamp: times[6], actor: "actor-001", targetType: "artifact", target: "artifact-001", cause: null, correlation: "correlation-003", receipt: "receipt-006", audit: "audit-003" },
+    ],
+    runs: [{ alias: "run-001", actor: "actor-002", task: "task-001", trigger: "event-001", cause: "event-001", state: "done", version: 2, timestamp: times[1], outcomeTimestamp: times[2] }],
+    tasks: [{ alias: "task-001", assignee: "actor-002", creator: "actor-001", receipt: "receipt-001", state: "done", version: 2, timestamp: times[2] }],
+    lineages: [{ alias: "lineage-001" }],
+    artifacts: [{ alias: "artifact-001", producer: "actor-002", task: "task-001", run: "run-001", lineage: "lineage-001", receipt: "receipt-004", revision: 1, version: 1, state: "pending_review", checksum, timestamp: times[4] }],
+    reviews: [{ alias: "review-001", artifact: "artifact-001", reviewer: "actor-003", producer: "actor-002", receipt: "receipt-005", decision: "approved", version: 1, sequence: 6, timestamp: times[5] }],
+    publications: [{ alias: "publication-001", artifact: "artifact-001", host: "actor-001", receipt: "receipt-006", decision: "publish", version: 1, sequence: 7, timestamp: times[6] }],
+    outcome: { state: "published", artifact: "artifact-001", publication: "publication-001", checksum, sequence: 7, timestamp: times[6] },
+  };
+}
+
+function webmFixture() {
+  return Buffer.concat([
+    Buffer.from("1a45dfa39f4286810142f7810142f2810442f381084282847765626d42878102428581021853806701ffffffffffffff", "hex"),
+    Buffer.alloc(96, 0x2a),
+  ]);
+}
+
 function candidateManifest(): ValidatorProof & { cleanup: () => void; readinessPath: string } {
   const manifestPath = path.resolve(process.env.WEDIG_RELEASE_MANIFEST_PATH || "release/wedig-release.json");
   const digestPath = `${manifestPath}.sha256`;
@@ -426,8 +491,8 @@ function externalProof(testInfo: TestInfo, frozenAt = "2026-07-21T10:16:00.000Z"
   const candidate = { ...preFreeze, frozenManifestSha256: frozen.manifestSha256 };
   const tracePath = path.join(directory, "trace-proof.json");
   const footagePath = path.join(directory, "recording-proof.webm");
-  writeFileSync(tracePath, `${JSON.stringify({ export: "passed", correlation: "complete" })}\n`, "utf8");
-  writeFileSync(footagePath, Buffer.from("phase5-external-footage-proof"));
+  writeFileSync(tracePath, `${JSON.stringify(exportedTrace(), null, 2)}\n`, "utf8");
+  writeFileSync(footagePath, webmFixture());
   return {
     candidate,
     manifestPath,
@@ -878,6 +943,50 @@ test("phase5 validator rejects every named evidence and privacy failure", async 
     raw.replace('"token"', '"\\u0074oken"'));
   expect(escapedKey.status, "decoded Unicode key unexpectedly passed").not.toBe(0);
   expect(escapedKey.stderr).toContain("forbidden-private-material");
+});
+
+test("phase5 validator rejects forged trace exports and fake media containers", async ({}, testInfo) => {
+  if (!existsSync(validatorPath)) return;
+  const proof = externalProof(testInfo);
+  const validTrace = readFileSync(proof.tracePath!);
+  const validFootage = readFileSync(proof.footagePaths![0].path);
+
+  writeFileSync(proof.tracePath!, `${JSON.stringify({ export: "passed", correlation: "complete" })}\n`);
+  const fakeTrace = validator(testInfo, externalEvidence(proof), proof);
+  expect(fakeTrace.status, "self-asserted trace JSON unexpectedly passed").not.toBe(0);
+
+  const brokenChain = exportedTrace();
+  brokenChain.reviews[0].reviewer = brokenChain.reviews[0].producer;
+  writeFileSync(proof.tracePath!, `${JSON.stringify(brokenChain, null, 2)}\n`);
+  expect(validator(testInfo, externalEvidence(proof), proof).status,
+    "self-review trace chain unexpectedly passed").not.toBe(0);
+
+  const mismatchedArtifact = exportedTrace("b".repeat(64));
+  writeFileSync(proof.tracePath!, `${JSON.stringify(mismatchedArtifact, null, 2)}\n`);
+  expect(validator(testInfo, externalEvidence(proof), proof).status,
+    "trace checksum unrelated to the release artifact unexpectedly passed").not.toBe(0);
+
+  const privateTrace = exportedTrace();
+  privateTrace.actors[1].role = `${testInfo.outputDir}\\private-identity`;
+  writeFileSync(proof.tracePath!, `${JSON.stringify(privateTrace, null, 2)}\n`);
+  const privateResult = validator(testInfo, externalEvidence(proof), proof);
+  expect(privateResult.status, "trace containing a raw path unexpectedly passed").not.toBe(0);
+  expect(`${privateResult.stdout}${privateResult.stderr}`).not.toContain(testInfo.outputDir);
+
+  writeFileSync(proof.tracePath!, validTrace);
+  writeFileSync(proof.footagePaths![0].path, "plain text renamed to webm\n", "utf8");
+  expect(validator(testInfo, externalEvidence(proof), proof).status,
+    "plain text with a WebM extension unexpectedly passed").not.toBe(0);
+
+  writeFileSync(proof.footagePaths![0].path, validFootage);
+  const disguisedPath = testInfo.outputPath("recording-proof.txt");
+  writeFileSync(disguisedPath, validFootage);
+  const disguisedProof = {
+    ...proof,
+    footagePaths: [{ fileAlias: "recording-01", path: disguisedPath }],
+  };
+  expect(validator(testInfo, externalEvidence(disguisedProof), disguisedProof).status,
+    "WebM bytes with an unsupported extension unexpectedly passed").not.toBe(0);
 });
 
 test("phase5 evidence privacy contract distinguishes rehearsal from external proof", async ({}, testInfo) => {
