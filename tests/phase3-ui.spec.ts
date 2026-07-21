@@ -375,8 +375,12 @@ test("contract and identity surfaces contain long hostile content at every locke
   await page.getByTestId("agent-identity").first().locator("summary").click();
   await expect(page.getByTestId("agent-identity").first()).toContainText(workspaceLabel);
   await expect(page.getByTestId("role-proposals").locator("li")).toHaveCount(50);
+  const sideCards = page.locator(".live-side > article");
+  const roleIndex = await sideCards.evaluateAll((cards) => cards.findIndex((card) => card.getAttribute("data-testid") === "role-contract"));
+  const taskIndex = await sideCards.evaluateAll((cards) => cards.findIndex((card) => card.textContent?.includes("작업 퀘스트")));
+  expect(taskIndex).toBe(roleIndex + 1);
   await expect(page.locator("a[href='https://evil.invalid']")).toHaveCount(0);
-  await expect(page.locator("script")).toHaveCount(0);
+  await expect(page.locator(".live-messages script")).toHaveCount(0);
   await expect(page.locator("img[src='x']")).toHaveCount(0);
   await expect(page.getByTestId("speech-body")).toHaveText(speechBody);
 

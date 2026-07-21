@@ -237,6 +237,7 @@ test("participants receive no host diagnostics shell and no foreign run rows", a
   await expect(monitor.getByTestId("run-diagnostics")).toHaveCount(0);
   await expect(page.getByText("진단 정보")).toHaveCount(0);
   await expect(page.getByTestId("audit-panel")).toHaveCount(0);
+  await expect(monitor.getByRole("button", { name: /AI 작업 중단|실행 다시 시도|연결 권한 해제/ })).toHaveCount(0);
   const html = String(await monitor.innerHTML());
   for (const leak of ["fenceGeneration", "cursor", "receipt", "wakeupId"]) expect(html).not.toContain(leak);
   await expect(monitor).toContainText("진행 중 1");

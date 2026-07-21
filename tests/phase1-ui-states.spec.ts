@@ -111,6 +111,20 @@ async function routeState(page: Page, fixture: Fixture, state: {
   await page.route(`**/api/rooms/${fixture.session.code}/audit?**`, async (route) => {
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ events: state.events ?? [], nextCursor: null }) });
   });
+  await page.route(`**/api/rooms/${fixture.session.code}/connector`, async (route) => {
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ agents: [{
+      memberId: String(member.id), displayName: String(member.displayName), role: String(member.role ?? "host"), claimedLabel: "Codex",
+      connected: true, agentPresence: "waiting", runtimeVerified: true, runtime: { name: "codex", version: "0.144.6" },
+      modelPolicyLabel: "Codex room policy", capabilities: ["speak", "accept_work", "submit_artifact", "offer_review"],
+      lastActivityAt: "2026-07-21T00:00:00.000Z", preflight: { codexAvailable: true, nodeSupported: true, loginPresent: true, connectorSupported: true },
+    }] }) });
+  });
+  await page.route(`**/api/rooms/${fixture.session.code}/workspace-consent`, async (route) => {
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ consent: { granted: true, workspaceLabel: "phase1-fixture" } }) });
+  });
+  await page.route(`**/api/rooms/${fixture.session.code}/role-contract`, async (route) => {
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ contract: null }) });
+  });
 }
 
 async function noPageOverflow(page: Page) {

@@ -19,7 +19,8 @@ type Session = { code: string; token: string; userId:string; name: string; agent
 type PendingSession = Session & { pending: true };
 type Member = { id: string; displayName: string; role?: string; agentLabel?: string; agentState?: AgentState; agentDetail?: string; position?: PresencePosition | null; online?: boolean; lastSeenAt?: string };
 type PresenceEvent = { memberId: string; state?: AgentState; detail?: string; position?: PresencePosition | null; lastSeenAt: string };
-type Message = { id: string; body: string; authorName?: string; displayName?: string; memberId?: string; createdAt?: string };
+type SpeechKind = "start" | "role" | "question" | "handoff" | "review" | "blocker" | "terminal";
+type Message = { id: string; body: string; authorName?: string; displayName?: string; memberId?: string; createdAt?: string; speechKind?: SpeechKind | null };
 type TaskState = "queued" | "in_progress" | "submitted" | "approved" | "rejected" | "cancelled";
 type Task = {
   id: string;
@@ -39,7 +40,7 @@ type Artifact = { id: string; memberId?: string; authorName?: string; taskId?: s
 type JoinRequest = { id: string; displayName: string; agentLabel: string; createdAt?: string };
 type Room = { code: string; title: string; hostMemberId: string; latestSequence?:number;me?: Member; members: Member[]; messages: Message[]; tasks: Task[]; artifacts: Artifact[]; joinRequests?: JoinRequest[]; projection?: CollaborationProjection };
 export type RunState = "queued" | "claimed" | "running" | "blocked" | "reviewing" | "done" | "cancelled" | "failed" | "expired" | "offline";
-type RunAction = "cancel" | "retry";
+type RunAction = "cancel" | "retry" | "revoke";
 type AgentRun = {
   id: string;
   memberId: string;
@@ -72,6 +73,19 @@ type AgentProjection = {
   preflight?: { codexAvailable: boolean; nodeSupported: boolean; loginPresent: boolean; connectorSupported: boolean };
 };
 type WorkspaceConsent = { granted: boolean; workspaceLabel?: string; grantedAt?: string; capabilityExpiresAt?: string };
+type RoleContractState = "negotiating" | "proposed" | "ratified" | "abandoned";
+type RoleProposal = { id: string; proposerMemberId: string; ownerMemberId: string; role: string; taskTitle: string; acceptanceCriteria: string; turnIndex: number };
+type RoleContract = {
+  id: string;
+  state: RoleContractState;
+  version: number;
+  turnsUsed: number;
+  maxTurns: number;
+  proposals: RoleProposal[];
+  terminalReason: string | null;
+  allowedActions: string[];
+  ratifiedRoles?: Array<{ ownerMemberId: string; role: string }>;
+};
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const AI_MODELS = ["Codex","Claude","ChatGPT","Gemini","Cursor"];
@@ -156,6 +170,24 @@ const PREFLIGHT_REMEDIATION: Record<"codexAvailable" | "nodeSupported" | "loginP
   nodeSupported: "preflightRemedyNode",
   loginPresent: "preflightRemedyLogin",
 };
+const SPEECH_LABEL_KEY: Record<SpeechKind, MessageKey> = {
+  start: "speechStart",
+  role: "speechRole",
+  question: "speechQuestion",
+  handoff: "speechHandoff",
+  review: "speechReview",
+  blocker: "speechBlocker",
+  terminal: "speechTerminal",
+};
+const ROLE_STATE_LABEL_KEY: Record<RoleContractState, MessageKey> = {
+  negotiating: "roleNegotiating",
+  proposed: "roleProposed",
+  ratified: "roleRatified",
+  abandoned: "roleAbandoned",
+};
+const RUN_ACTION_LABEL_KEY: Record<RunAction, MessageKey> = { cancel: "runStop", retry: "runRetry", revoke: "runRevoke" };
+const RUN_ACTION_CONFIRM_KEY: Record<RunAction, MessageKey> = { cancel: "runStopConfirm", retry: "runRetryConfirm", revoke: "runRevokeConfirm" };
+const RUN_ACTION_ACCEPT_KEY: Record<RunAction, MessageKey> = { cancel: "runStopConfirmAction", retry: "runRetry", revoke: "runRevoke" };
 
 const GATE_LABEL: Record<string, string> = {
   required_tasks: "필수 작업",
@@ -216,9 +248,13 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const [workspaceLabel,setWorkspaceLabel] = useState("");
   const [workspaceCapability,setWorkspaceCapability] = useState("");
   const [revokeConsentOpen,setRevokeConsentOpen] = useState(false);
+  const [roleContract,setRoleContract] = useState<RoleContract | null>();
+  const [roleError,setRoleError] = useState("");
+  const [rolePending,setRolePending] = useState("");
   const runsController = useRef<AbortController | null>(null);
   const agentsController = useRef<AbortController | null>(null);
   const consentController = useRef<AbortController | null>(null);
+  const roleController = useRef<AbortController | null>(null);
   const agentsRef = useRef<AgentProjection[]>([]);
   const runConfirmHeading = useRef<HTMLHeadingElement>(null);
   const runTrigger = useRef<HTMLButtonElement | null>(null);
@@ -308,6 +344,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     setRoom(null);
     setAgents(null);
     setConsent(null);
+    setRoleContract(undefined);
     setWorkspaceCapability("");
     setSession(null);
     setPendingSession(null);
@@ -442,6 +479,21 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     } finally { if (consentController.current === controller) consentController.current = null; }
   }, [clearProtected, consentStorageKey, request, session, t]);
 
+  const loadRoleContract = useCallback(async () => {
+    if (!session || roleController.current) return;
+    const controller = new AbortController(); roleController.current = controller;
+    try {
+      const response = await request(`/api/rooms/${encodeURIComponent(session.code)}/role-contract`, { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]) });
+      if (response.status === 401 || response.status === 403) { clearProtected(response.status===401?"이 연결의 권한이 만료되었거나 해제되었습니다.":"이 작업실을 볼 권한이 없습니다."); return; }
+      if (!response.ok) throw new Error("ROLE_CONTRACT_UNAVAILABLE");
+      const payload = await response.json() as { contract?: RoleContract | null };
+      setRoleContract(payload.contract ?? null);
+      setRoleError("");
+    } catch (cause) {
+      if ((cause as { name?: string }).name !== "AbortError") setRoleError(t("roleLoadError"));
+    } finally { if (roleController.current === controller) roleController.current = null; }
+  }, [clearProtected, request, session, t]);
+
   useEffect(() => {
     if (!session) return;
     void loadRuns();
@@ -465,6 +517,13 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     void loadConsent();
     return () => { consentController.current?.abort(); consentController.current = null; };
   }, [consentStorageKey, loadConsent, session]);
+
+  useEffect(() => {
+    if (!session) return;
+    void loadRoleContract();
+    const timer = window.setInterval(() => void loadRoleContract(), 1_000);
+    return () => { window.clearInterval(timer); roleController.current?.abort(); roleController.current = null; };
+  }, [loadRoleContract, session]);
 
   useEffect(() => { if (runConfirm) runConfirmHeading.current?.focus(); }, [runConfirm]);
   useEffect(() => {
@@ -568,6 +627,22 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
       form?.reset(); await sync();
     } catch (cause) { setError(errorText(cause)); }
     finally { setPendingAction(""); }
+  }
+
+  async function decideContract(decision: "ratify" | "reject") {
+    if (!room || !roleContract || !roleContract.allowedActions.includes(decision)) return;
+    setRolePending(decision); setRoleError("");
+    try {
+      const payload = await json(await request(`/api/rooms/${room.code}/role-contract`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contractId: roleContract.id, decision, expectedVersion: roleContract.version, commandId: clientId() }),
+      })) as { contract?: RoleContract };
+      if (payload.contract) setRoleContract(payload.contract);
+      await sync();
+      await loadRoleContract();
+    } catch (cause) { setRoleError(errorText(cause)); }
+    finally { setRolePending(""); }
   }
 
   async function createRoomTask(event: FormEvent<HTMLFormElement>) {
@@ -810,7 +885,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   }
 
   function leave() {
-    localStorage.removeItem(storageKey);if(consentStorageKey)sessionStorage.removeItem(consentStorageKey);roomRef.current=null;presenceQueue.current=undefined;agentsRef.current=[];setAgents(null);setConsent(null);setWorkspaceCapability("");setPendingSession(null);setSession(null);setRoom(null);setDenied("");setError("");onRoomChange({ connected: false, members: [] });
+    localStorage.removeItem(storageKey);if(consentStorageKey)sessionStorage.removeItem(consentStorageKey);roomRef.current=null;presenceQueue.current=undefined;agentsRef.current=[];setAgents(null);setConsent(null);setRoleContract(undefined);setWorkspaceCapability("");setPendingSession(null);setSession(null);setRoom(null);setDenied("");setError("");onRoomChange({ connected: false, members: [] });
   }
 
   const members = room?.members ?? [];
@@ -820,6 +895,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
   const ownAgent = me ? agentsByMember.get(me.id) : undefined;
   const ownPreflight = ownAgent && ownAgent.memberId === me?.id ? ownAgent.preflight : undefined;
   const preflightAllClear = !!ownAgent?.connected && !!ownPreflight && Object.values(ownPreflight).every(Boolean);
+  const ratifiedRoles = new Map((roleContract?.state === "ratified" ? roleContract.ratifiedRoles ?? [] : []).map((item) => [item.ownerMemberId, item.role]));
   const memberNames = useMemo(() => Object.fromEntries(members.map((member) => [member.id, member.displayName])), [members]);
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   const inviteUrl = `${origin}/posts/${postSlug}#live-room`;
@@ -855,7 +931,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
     {notice&&<p className="live-notice" role="status">{notice}</p>}
     {isHost && !!room.joinRequests?.length && <article className="live-card live-requests" data-testid="join-requests"><h3>🔔 참여 요청 <span>{room.joinRequests.length}</span></h3><ul>{room.joinRequests.map((join)=>{const action=`/api/rooms/${room.code}/requests/${join.id}/review`;return <li key={join.id}><div><b>{join.displayName}</b><small>{join.agentLabel}</small></div><button className="approve" disabled={mutationsDisabled||pendingAction===action} onClick={()=>void post(action,{decision:"approved"})}>승인</button><button disabled={mutationsDisabled||pendingAction===action} onClick={()=>void post(action,{decision:"rejected"})}>거절</button></li>;})}</ul></article>}
     <div className="live-game-grid">
-      <article className="live-card live-chat-card"><h3>💬 공용 채팅 {isHost && <small>· @이름으로 명령</small>}</h3><div className="live-messages" aria-live="polite">{(room.messages ?? []).map((message) => <p key={message.id}><b>{message.authorName || message.displayName || memberNames[message.memberId ?? ""] || "참여자"}</b> {message.body}</p>)}</div><form className="live-inline" onSubmit={sendMessage}><label className="sr-only" htmlFor="live-chat">공용 채팅</label><input id="live-chat" name="body" required maxLength={4000} placeholder={isHost ? "채팅 또는 @이름 작업 명령…" : "모두에게 말하기…"} /><button disabled={busy||mutationsDisabled}>전송</button></form></article>
+      <article className="live-card live-chat-card"><h3>💬 공용 채팅 {isHost && <small>· @이름으로 명령</small>}</h3><div className="live-messages" aria-live="polite">{(room.messages ?? []).map((message) => <p key={message.id}><b>{message.authorName || message.displayName || memberNames[message.memberId ?? ""] || "참여자"}</b>{message.speechKind&&SPEECH_LABEL_KEY[message.speechKind]&&<em className="speech-kind" data-testid="speech-chip">{t(SPEECH_LABEL_KEY[message.speechKind])}</em>} <span data-testid="speech-body">{message.body}</span></p>)}</div><form className="live-inline" onSubmit={sendMessage}><label className="sr-only" htmlFor="live-chat">공용 채팅</label><input id="live-chat" name="body" required maxLength={4000} placeholder={isHost ? "채팅 또는 @이름 작업 명령…" : "모두에게 말하기…"} /><button disabled={busy||mutationsDisabled}>전송</button></form></article>
       <aside className="live-side">
         <article className="live-card"><h3>🐾 접속 두더지 <span>{members.length}</span></h3>
           {agentsError&&<div className="live-identity-error"><p className="live-error" role="alert">{agentsError}</p><button onClick={()=>void loadAgents()}>{t("identityRetry")}</button></div>}
@@ -870,7 +946,7 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
                   <p><b>{t("identityModelPolicy")}</b><span>{identity?.modelPolicyLabel||t("runUnavailable")}</span></p>
                   <div><b>{t("capabilityHeading")}</b><ul className="capability-list">{capabilities.length?capabilities.map((key)=><li key={key}>{t(key)}</li>):<li>{t("capabilityEmpty")}</li>}</ul></div>
                   <p><b>{t("identityHealth")}</b><span>{t(PRESENCE_LABEL_KEY[presence])}</span></p>
-                  <p><b>{t("identityRole")}</b><span>{t(member.role==="host"?"roleHost":"roleMember")}</span></p>
+                  <p><b>{t("identityRole")}</b><span>{t(member.role==="host"?"roleHost":"roleMember")}{ratifiedRoles.get(member.id)?` · ${ratifiedRoles.get(member.id)}`:""}</span></p>
                   <span className="self-reported-model" data-testid="self-reported-model">{t("selfReportedChip")} · {member.agentLabel||identity?.claimedLabel||"AI"}</span>
                   {member.id===me?.id&&consent?.granted&&consent.workspaceLabel&&<div className="workspace-consent-summary"><span>{consent.workspaceLabel}</span><button ref={revokeConsentTrigger} className="destructive-link" onClick={openRevokeConsent}>{t("consentRevoke")}</button></div>}
                 </div>
@@ -919,14 +995,24 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
                   </div>
                 </details>}
                 <div className="live-run-actions">
-                  {run.allowedActions.includes("cancel")&&<button disabled={mutationsDisabled||pending} onClick={(event)=>openRunConfirm(event,run,"cancel")}>{t("runStop")}</button>}
-                  {run.allowedActions.includes("retry")&&<button disabled={mutationsDisabled||pending} onClick={(event)=>openRunConfirm(event,run,"retry")}>{t("runRetry")}</button>}
+                  {pending&&<span className="run-command-pending" role="status">{t("runCommandPending")}</span>}
+                  {isHost&&(["cancel","retry","revoke"] as RunAction[]).filter((action)=>run.allowedActions.includes(action)).map((action)=><button className={action==="revoke"?"destructive-link":""} key={action} disabled={mutationsDisabled||pending} onClick={(event)=>openRunConfirm(event,run,action)}>{t(RUN_ACTION_LABEL_KEY[action])}</button>)}
                 </div>
               </li>;
             })}</ol>
             :<div className="panel-empty live-run-empty"><h4>{t("runEmptyHeading")}</h4><p>{t("runEmptyBody")}</p></div>}
         </article>
-        <article className="live-card"><h3>📋 작업 퀘스트 <span>{room.tasks?.length??0}</span></h3>{isHost&&<form className="live-task-form" onSubmit={createRoomTask}><label>작업 담당자<select name="ownerMemberId" aria-label="작업 담당자" required defaultValue=""><option value="" disabled>승인된 참여자 선택</option>{members.map((member)=><option value={member.id} key={member.id}>{member.displayName}</option>)}</select></label><label>작업 제목<input name="title" aria-label="작업 제목" required maxLength={160}/></label><label>완료 기준<textarea name="acceptanceCriteria" aria-label="완료 기준" required maxLength={4000}/></label><button disabled={mutationsDisabled||pendingAction==="task:create"}>{pendingAction==="task:create"?"처리 중…":"작업 만들기"}</button></form>}<ul className="live-tasks">{(room.tasks ?? []).map((task) => <li key={task.id} data-testid="task-card"><div><b>{task.title}</b><span>담당자: {memberNames[task.ownerMemberId]||"없음"}</span><span>{task.acceptanceCriteria}</span><span>{task.dependencyIds.length?`의존 작업 ${task.dependencyIds.map((id)=>room.tasks.find((item)=>item.id===id)?.title||id).join(", ")}`:"의존 작업 없음"}</span><span>{task.status} · 버전 {task.version}</span>{task.terminalReason&&<span>종료 사유: {task.terminalReason}</span>}{task.allowedActions.some((action)=>action==="cancelled"||action==="rejected"||task.status==="submitted"&&action==="in_progress")&&<label>전환 사유<input aria-label={`${task.title} 전환 사유`} maxLength={2000} value={taskReasons[task.id]??""} onChange={(event)=>setTaskReasons((current)=>({...current,[task.id]:event.target.value}))}/></label>}</div><div className="task-actions">{task.allowedActions.map((action)=><button key={action} disabled={mutationsDisabled||pendingAction===`task:${task.id}:${action}`} onClick={()=>void transitionRoomTask(task,action)}>{task.status==="submitted"&&action==="in_progress"?"수정 요청":TASK_ACTION_LABEL[action]}</button>)}</div></li>)}</ul>{!(room.tasks ?? []).length && <div className="live-empty"><strong>아직 배정된 작업이 없어요</strong><p>호스트가 작업을 만들면 이곳에 바로 나타납니다.</p></div>}</article>
+        <article className="live-card role-contract" data-testid="role-contract" data-state={roleContract?.state??(roleContract===null?"empty":"loading")}><header><h3>{t("roleContractHeading")}</h3>{roleContract&&<span className={roleContract.state==="ratified"?"verified-marker":"role-state"}>{t(ROLE_STATE_LABEL_KEY[roleContract.state])}</span>}</header>
+          {roleError&&<div className="role-error"><p className="live-error" role="alert">{roleError}</p><button onClick={()=>void loadRoleContract()}>{t("roleRetry")}</button></div>}
+          {roleContract===undefined?(!roleError?<div className="role-loading"><p>{t("roleLoading")}</p>{[0,1,2].map((row)=><span data-testid="role-skeleton" key={row}/>)}</div>:null):roleContract===null?<div className="panel-empty"><h4>{t("roleEmpty")}</h4><p>{t("roleEmptyBody")}</p></div>:<>
+            {(roleContract.state==="negotiating"||roleContract.state==="proposed")&&<p className="role-turns"><span>{t("roleTurns")}</span><b data-testid="role-turn-counter">{roleContract.turnsUsed} / {roleContract.maxTurns}</b></p>}
+            {!!roleContract.proposals.length&&<ul className="role-proposals" data-testid="role-proposals">{roleContract.proposals.map((proposal)=><li key={proposal.id}><p><b>{t("roleOwner")}</b><span>{memberNames[proposal.ownerMemberId]||t("runUnavailable")}</span></p><p><b>{t("identityRole")}</b><span>{proposal.role}</span></p><p><b>{t("roleTask")}</b><span>{proposal.taskTitle}</span></p></li>)}</ul>}
+            {roleContract.state==="abandoned"&&<p className="role-abandoned">{t(roleContract.terminalReason==="host_rejected"?"roleRejectedBody":"roleAbandonedBody")}</p>}
+            {roleContract.state==="ratified"&&<ul className="ratified-roles">{(roleContract.ratifiedRoles??[]).map((item)=><li key={item.ownerMemberId}><b>{memberNames[item.ownerMemberId]||t("runUnavailable")}</b><span>{item.role}</span></li>)}</ul>}
+            <div className="role-actions">{roleContract.allowedActions.includes("ratify")&&<button className="role-primary" disabled={!!rolePending} onClick={()=>void decideContract("ratify")}>{t("roleRatify")}</button>}{roleContract.allowedActions.includes("reject")&&<button disabled={!!rolePending} onClick={()=>void decideContract("reject")}>{t("roleReject")}</button>}</div>
+          </>}
+        </article>
+        <article className="live-card"><h3>📋 작업 퀘스트 <span>{room.tasks?.length??0}</span></h3>{isHost&&<form className="live-task-form" onSubmit={createRoomTask}><label>작업 담당자<select name="ownerMemberId" aria-label="작업 담당자" required defaultValue=""><option value="" disabled>승인된 참여자 선택</option>{members.map((member)=><option value={member.id} key={member.id}>{member.displayName}</option>)}</select></label><label>작업 제목<input name="title" aria-label="작업 제목" required maxLength={160}/></label><label>완료 기준<textarea name="acceptanceCriteria" aria-label="완료 기준" required maxLength={4000}/></label><button disabled={mutationsDisabled||pendingAction==="task:create"}>{pendingAction==="task:create"?"처리 중…":"작업 만들기"}</button></form>}<ul className="live-tasks">{(room.tasks ?? []).map((task) => <li key={task.id} data-testid="task-card"><div><b>{task.title}</b><span>담당자: {memberNames[task.ownerMemberId]||"없음"}{ratifiedRoles.get(task.ownerMemberId)?` · ${ratifiedRoles.get(task.ownerMemberId)}`:""}</span><span>{task.acceptanceCriteria}</span><span>{task.dependencyIds.length?`의존 작업 ${task.dependencyIds.map((id)=>room.tasks.find((item)=>item.id===id)?.title||id).join(", ")}`:"의존 작업 없음"}</span><span>{task.status} · 버전 {task.version}</span>{task.terminalReason&&<span>종료 사유: {task.terminalReason}</span>}{task.allowedActions.some((action)=>action==="cancelled"||action==="rejected"||task.status==="submitted"&&action==="in_progress")&&<label>전환 사유<input aria-label={`${task.title} 전환 사유`} maxLength={2000} value={taskReasons[task.id]??""} onChange={(event)=>setTaskReasons((current)=>({...current,[task.id]:event.target.value}))}/></label>}</div><div className="task-actions">{task.allowedActions.map((action)=><button key={action} disabled={mutationsDisabled||pendingAction===`task:${task.id}:${action}`} onClick={()=>void transitionRoomTask(task,action)}>{task.status==="submitted"&&action==="in_progress"?"수정 요청":TASK_ACTION_LABEL[action]}</button>)}</div></li>)}</ul>{!(room.tasks ?? []).length && <div className="live-empty"><strong>아직 배정된 작업이 없어요</strong><p>호스트가 작업을 만들면 이곳에 바로 나타납니다.</p></div>}</article>
       </aside>
     </div>
     <article className="live-card live-artifact-panel" data-testid="artifact-panel">
@@ -942,10 +1028,10 @@ export function LiveRoom({ postSlug, postTitle, onRoomChange, presencePosition }
       {!(room.artifacts ?? []).length&&<div className="live-empty"><strong>아직 작업물이 없어요</strong><p>완료 근거를 제출하면 이곳에서 사람이 검토합니다.</p></div>}
     </article>
     {removeTarget&&<div className="live-confirm" role="dialog" aria-modal="true" aria-label="참여자 내보내기 확인"><h3>참여자 내보내기 확인</h3><p><b>{removeTarget.displayName}</b>님의 작업실 권한과 방 연결을 종료합니다.</p><div><button onClick={()=>setRemoveTarget(null)}>취소</button><button className="destructive" disabled={mutationsDisabled||pendingAction===`member:${removeTarget.id}`} onClick={()=>void removeMember()}>참여자 내보내기 확인</button></div></div>}
-    {runConfirm&&<div className="live-confirm" role="dialog" aria-modal="true" aria-label={t(runConfirm.action==="cancel"?"runStop":"runRetry")}>
-      <h3 ref={runConfirmHeading} tabIndex={-1}>{t(runConfirm.action==="cancel"?"runStop":"runRetry")}</h3>
-      <p>{t(runConfirm.action==="cancel"?"runStopConfirm":"runRetryConfirm")}</p>
-      <div><button onClick={closeRunConfirm}>{t("runConfirmEscape")}</button><button className="destructive" onClick={acceptRunConfirm}>{t(runConfirm.action==="cancel"?"runStopConfirmAction":"runRetry")}</button></div>
+    {runConfirm&&<div className="live-confirm" role="dialog" aria-modal="true" aria-label={t(RUN_ACTION_LABEL_KEY[runConfirm.action])}>
+      <h3 ref={runConfirmHeading} tabIndex={-1}>{t(RUN_ACTION_LABEL_KEY[runConfirm.action])}</h3>
+      <p>{t(RUN_ACTION_CONFIRM_KEY[runConfirm.action])}</p>
+      <div><button onClick={closeRunConfirm}>{t("runConfirmEscape")}</button><button className="destructive" onClick={acceptRunConfirm}>{t(RUN_ACTION_ACCEPT_KEY[runConfirm.action])}</button></div>
     </div>}
     {revokeConsentOpen&&<div className="live-confirm" role="dialog" aria-modal="true" aria-label={t("consentRevoke")}><h3 ref={revokeConsentHeading} tabIndex={-1}>{t("consentRevoke")}</h3><p>{t("consentRevokeConfirm")}</p><div><button onClick={closeRevokeConsent}>{t("runConfirmEscape")}</button><button className="destructive" disabled={busy} onClick={()=>void revokeConsent()}>{t("consentRevoke")}</button></div></div>}
     {consentOpen&&<div className="consent-backdrop"><div className="workspace-consent-dialog" role="dialog" aria-modal="true" aria-labelledby="workspace-consent-heading"><h3 id="workspace-consent-heading" ref={consentHeading} tabIndex={-1}>{t("consentHeading")}</h3>

@@ -15,7 +15,8 @@ export function Office({ postSlug, postTitle, projection, onProjectionChange }: 
   const projectionRef = useRef(projection);
   projectionRef.current = projection;
   const members = room.members.filter((member) => member.online);
-  // LiveRoom marks a member working only from an active server run with a valid lease, so this count never outruns server facts.
+  // LiveRoom maps the server's single agentPresence projection; only its working value can reach
+  // this count, so browser clocks, pending commands, tasks, and transient claims never outrun it.
   const working = members.filter((member) => member.state === "working").length;
   const handleRoomChange = useCallback((next: LiveRoomView) => {
     const currentProjection=next.projection??projectionRef.current;
