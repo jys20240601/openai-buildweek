@@ -180,8 +180,20 @@ function expectCliRefusal(result: CliResult, error: string) {
 
 function lastJson(stdout: string) {
   const lines = stdout.trim().split(/\r?\n/u).filter(Boolean);
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    try {
+      return JSON.parse(lines[index]) as Record<string, unknown>;
+    } catch {
+      // Node can append runtime diagnostics after the CLI's structured refusal.
+    }
+  }
   return JSON.parse(lines.at(-1) || "{}") as Record<string, unknown>;
 }
+
+test("CLI refusal parsing tolerates trailing Node diagnostics", () => {
+  expect(lastJson('{"error":"WORKSPACE_ASSERTION_FAILED"}\n(Use `node --trace-warnings ...` to show where the warning was created)'))
+    .toEqual({ error: "WORKSPACE_ASSERTION_FAILED" });
+});
 
 function startCli(args: string[]) {
   const child = spawn(process.execPath, [cliPath, ...args], {
