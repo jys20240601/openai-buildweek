@@ -117,7 +117,6 @@ function ciEvidence(sourceCommit, overrides = {}) {
     runId: 987654,
     runAttempt: 2,
     conclusion: "success",
-    artifactExpiresAt: new Date(Date.now() + 6 * 24 * 60 * 60_000).toISOString(),
     runner: { os: "Windows", architecture: "X64" },
     nodeVersion: "v22.23.1",
     steps: {
@@ -132,32 +131,49 @@ function ciEvidence(sourceCommit, overrides = {}) {
   };
 }
 
+function sanitizedCiEvidence(sourceCommit, overrides = {}) {
+  return {
+    ...ciEvidence(sourceCommit),
+    artifactId: 44,
+    artifactExpiresAt: new Date(Date.now() + 6 * 24 * 60 * 60_000).toISOString(),
+    ...overrides,
+  };
+}
+
 function fakeGh(cwd) {
   const script = path.join(fixtureRoot, `fake-gh-${randomUUID()}.mjs`);
   writeFileSync(script, `
-import { mkdirSync, writeFileSync } from "node:fs";
-const args=process.argv.slice(2), evidence=JSON.parse(process.env.WEDIG_FAKE_GH_EVIDENCE);
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
+const args=process.argv.slice(2), evidence=JSON.parse(process.env.WEDIG_FAKE_GH_EVIDENCE), expiresAt=process.env.WEDIG_FAKE_GH_EXPIRES_AT;
 if(args[0]==="api"&&args[1].endsWith("/actions/runs/"+evidence.runId)){
   process.stdout.write(JSON.stringify({id:evidence.runId,run_attempt:evidence.runAttempt,event:evidence.eventName,head_branch:evidence.branch,head_sha:evidence.headSha,status:"completed",conclusion:evidence.conclusion,path:evidence.workflowPath}));
 }else if(args[0]==="api"&&args[1].endsWith("/actions/runs/"+evidence.runId+"/artifacts")){
-  process.stdout.write(JSON.stringify({total_count:1,artifacts:[{id:44,name:evidence.artifactName,expired:false,expires_at:evidence.artifactExpiresAt,workflow_run:{id:evidence.runId,head_sha:evidence.headSha}}]}));
-}else if(args[0]==="run"&&args[1]==="download"){
-  const directory=args[args.indexOf("--dir")+1];mkdirSync(directory,{recursive:true});writeFileSync(directory+"/phase5-node22-evidence.json",JSON.stringify(evidence,null,2)+"\\n");
+  process.stdout.write(JSON.stringify({total_count:1,artifacts:[{id:44,name:evidence.artifactName,expired:false,expires_at:expiresAt,workflow_run:{id:evidence.runId,head_sha:evidence.headSha}}]}));
+}else if(args[0]==="api"&&args[1].endsWith("/actions/artifacts/44/zip")){
+  const directory=mkdtempSync(path.join(os.tmpdir(),"phase5-gh-")),source=path.join(directory,"phase5-node22-evidence.json"),archive=path.join(directory,"artifact.zip");
+  writeFileSync(source,JSON.stringify(evidence,null,2)+"\\n");
+  const packed=spawnSync("powershell.exe",["-NoProfile","-NonInteractive","-Command","Compress-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force",source,archive]);
+  if(packed.status!==0)process.exitCode=3;else process.stdout.write(readFileSync(archive));
+  rmSync(directory,{recursive:true,force:true});
 }else process.exitCode=2;
 `, "utf8");
   return script;
 }
 
-function ghEnvironment(script, evidence) {
+function ghEnvironment(script, evidence, expiresAt) {
   return {
     WEDIG_GH_EXECUTABLE: process.execPath,
     WEDIG_GH_PREFIX: script,
     WEDIG_FAKE_GH_EVIDENCE: JSON.stringify(evidence),
+    WEDIG_FAKE_GH_EXPIRES_AT: expiresAt,
   };
 }
 
 function commitEvidence(cwd, prepared) {
-  writeJson(path.join(cwd, ciRelative), ciEvidence(prepared.sourceCommit));
+  writeJson(path.join(cwd, ciRelative), sanitizedCiEvidence(prepared.sourceCommit));
   git(cwd, "add", "-f", manifestRelative, `${manifestRelative}.sha256`, ciRelative);
   git(cwd, "commit", "-m", "fixture candidate evidence");
   const evidenceCommit = git(cwd, "rev-parse", "HEAD");
@@ -252,7 +268,44 @@ function externalEvidence(prepared, tracePath, footagePath, artifactBytes) {
   };
 }
 
-function machineSettings(cwd, prepared) {
+function traceEvidence(artifactBytes) {
+  const firstTimestamp = "2026-07-22T00:00:00.000Z", lastTimestamp = "2026-07-22T00:07:00.000Z";
+  const checksum = sha256(artifactBytes);
+  return {
+    schemaVersion: "wedig.phase5.trace.v1",
+    window: { publicationSequence: 7, firstSequence: 1, lastSequence: 7, firstTimestamp, lastTimestamp },
+    actors: [{ alias: "actor-001", role: "host" }, { alias: "actor-002", role: "member" }, { alias: "actor-003", role: "member" }],
+    requests: [{ alias: "request-001", timestamp: firstTimestamp }],
+    receipts: [{ alias: "receipt-001", capability: "artifact.publish", firstSequence: 1, lastSequence: 7, timestamp: firstTimestamp }],
+    correlations: [{ alias: "correlation-001" }],
+    audits: [{ alias: "audit-001", request: "request-001", actor: "actor-001", action: "publish", targetType: "artifact", target: "artifact-001", outcome: "allowed", sequence: 7, timestamp: lastTimestamp }],
+    events: [
+      { alias: "event-001", type: "task.created", sequence: 1, timestamp: firstTimestamp, actor: "actor-001", targetType: "task", target: "task-001", cause: null, correlation: "correlation-001", receipt: "receipt-001", audit: null },
+      { alias: "event-002", type: "agent.run.claimed", sequence: 2, timestamp: "2026-07-22T00:01:00.000Z", actor: "actor-002", targetType: "agent-run", target: "run-001", cause: "event-001", correlation: "correlation-001", receipt: "receipt-001", audit: null },
+      { alias: "event-003", type: "agent.run.transitioned", sequence: 3, timestamp: "2026-07-22T00:02:00.000Z", actor: "actor-002", targetType: "agent-run", target: "run-001", cause: "event-002", correlation: "correlation-001", receipt: "receipt-001", audit: null },
+      { alias: "event-004", type: "artifact.submitted", sequence: 4, timestamp: "2026-07-22T00:03:00.000Z", actor: "actor-002", targetType: "artifact", target: "artifact-001", cause: "event-003", correlation: "correlation-001", receipt: "receipt-001", audit: null },
+      { alias: "event-005", type: "artifact.revision_submitted", sequence: 5, timestamp: "2026-07-22T00:04:00.000Z", actor: "actor-002", targetType: "artifact", target: "artifact-001", cause: "event-004", correlation: "correlation-001", receipt: "receipt-001", audit: null },
+      { alias: "event-006", type: "artifact.review_recorded", sequence: 6, timestamp: "2026-07-22T00:05:00.000Z", actor: "actor-003", targetType: "artifact", target: "artifact-001", cause: "event-005", correlation: "correlation-001", receipt: "receipt-001", audit: null },
+      { alias: "event-007", type: "artifact.publication_decided", sequence: 7, timestamp: lastTimestamp, actor: "actor-001", targetType: "artifact", target: "artifact-001", cause: "event-006", correlation: "correlation-001", receipt: "receipt-001", audit: "audit-001" },
+    ],
+    runs: [{ alias: "run-001", actor: "actor-002", task: "task-001", trigger: "event-001", cause: "event-001", state: "done", version: 2, timestamp: firstTimestamp, outcomeTimestamp: "2026-07-22T00:02:00.000Z" }],
+    tasks: [{ alias: "task-001", assignee: "actor-002", creator: "actor-001", receipt: "receipt-001", state: "done", version: 2, timestamp: "2026-07-22T00:02:00.000Z" }],
+    lineages: [{ alias: "lineage-001" }],
+    artifacts: [{ alias: "artifact-001", producer: "actor-002", task: "task-001", run: "run-001", lineage: "lineage-001", receipt: "receipt-001", revision: 1, version: 1, state: "approved", checksum, timestamp: "2026-07-22T00:04:00.000Z" }],
+    reviews: [{ alias: "review-001", artifact: "artifact-001", reviewer: "actor-003", producer: "actor-002", receipt: "receipt-001", decision: "approve", version: 1, sequence: 6, timestamp: "2026-07-22T00:05:00.000Z" }],
+    publications: [{ alias: "publication-001", artifact: "artifact-001", host: "actor-001", receipt: "receipt-001", decision: "publish", version: 1, sequence: 7, timestamp: lastTimestamp }],
+    outcome: { state: "published", artifact: "artifact-001", publication: "publication-001", checksum, sequence: 7, timestamp: lastTimestamp },
+  };
+}
+
+function webmBytes() {
+  const bytes = Buffer.alloc(4096);
+  Buffer.from([0x1a, 0x45, 0xdf, 0xa3]).copy(bytes, 0);
+  Buffer.from("webm", "ascii").copy(bytes, 32);
+  return bytes;
+}
+
+function machineSettings(cwd, prepared, nodeExecutable = process.execPath) {
   const machineRoot = path.join(fixtureRoot, `machine-${randomUUID()}`);
   mkdirSync(machineRoot, { recursive: true });
   const databasePath = path.join(machineRoot, "opencollab.sqlite");
@@ -278,7 +331,7 @@ function machineSettings(cwd, prepared) {
     localOrigin: "http://127.0.0.1:3108",
     publicOrigin: "https://wedig.dev",
     server: {
-      executable: process.execPath,
+      executable: nodeExecutable,
       arguments: [nextCli, "start", "--hostname", "0.0.0.0", "--port", "3108"],
     },
     tunnel: {
@@ -292,16 +345,38 @@ function machineSettings(cwd, prepared) {
   return { machineRoot, settingsPath };
 }
 
-function fakePowerShell(cwd) {
+function fakePowerShell(cwd, taskFacts, readiness) {
   const script = path.join(fixtureRoot, `fake-powershell-${randomUUID()}.mjs`);
   writeFileSync(script, `
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
 const args=process.argv.slice(2);
-if(!args.includes("Status")||!args.includes("-SettingsPath")||!args.includes("-Json"))process.exitCode=2;
+if(args.includes("Get-ScheduledTaskInfo"))process.stdout.write(process.env.WEDIG_FAKE_TASK_FACTS+"\\n");
+else if(args.some((entry)=>entry.endsWith("classroom-status.ps1"))){
+  const value=JSON.parse(process.env.WEDIG_FAKE_READINESS),snapshotPath=path.join(process.cwd(),".data","wedig-readiness.json");
+  mkdirSync(path.dirname(snapshotPath),{recursive:true});
+  writeFileSync(snapshotPath,JSON.stringify({schemaVersion:1,releaseId:value.releaseId,observedAt:value.observedAt,checks:Object.fromEntries(value.rows.map((row)=>[row.key,{state:row.state}]))})+"\\n");
+  process.stdout.write(JSON.stringify(value)+"\\n");
+}
+else if(!args.includes("Status")||!args.includes("-SettingsPath")||!args.includes("-Json"))process.exitCode=2;
 else process.stdout.write(JSON.stringify({mode:"status",taskName:"WeDig Production",exact:true,changed:false})+"\\n");
 `, "utf8");
   return {
     WEDIG_POWERSHELL_EXECUTABLE: process.execPath,
     WEDIG_POWERSHELL_PREFIX: script,
+    WEDIG_FAKE_TASK_FACTS: JSON.stringify(taskFacts),
+    WEDIG_FAKE_READINESS: JSON.stringify(readiness),
+  };
+}
+
+function taskFacts(bootSessionId, lastBootAt, lastRunAt) {
+  return {
+    taskXmlBase64: Buffer.from("<Task version=\"1.4\"><Actions><Exec>wedig</Exec></Actions></Task>").toString("base64"),
+    actionBase64: Buffer.from("powershell.exe|start-wedig-production.ps1|production-settings.json").toString("base64"),
+    bootSessionId,
+    lastBootAt,
+    lastRunAt,
+    lastTaskResult: 0,
   };
 }
 
@@ -310,7 +385,7 @@ function proofArgs(tracePath, footagePath) {
 }
 
 function readyOutput(target, mode, releaseId) {
-  writeJson(target, {
+  const value = {
     mode,
     schemaVersion: 1,
     releaseId,
@@ -321,7 +396,9 @@ function readyOutput(target, mode, releaseId) {
       modelPolicy: "codex-room-policy-v1", schema: "14", rubric: "buildweek-evidence-v1",
     },
     rows: ["application", "database", "artifactStorage", "connectorCompatibility", "publicOrigin"].map((key) => ({ key, state: "ready" })),
-  });
+  };
+  writeJson(target, value);
+  return value;
 }
 
 async function asyncController(cwd, command, args) {
@@ -340,11 +417,17 @@ after(() => rmSync(fixtureRoot, { recursive: true, force: true }));
 test("phase5 core gate always includes release safety contracts", () => {
   const scripts = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).scripts;
   assert.match(scripts["test:phase5-core"] ?? "", /tests\/phase5-release-safety\.test\.mjs/);
+  const workflow = readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
+  assert.doesNotMatch(workflow, /artifactExpiresAt\s*=/, "raw CI receipt must not self-assert GitHub retention expiry");
+  const controllerSource = readFileSync(controllerPath, "utf8");
+  assert.match(controllerSource, /actions\/artifacts\/.*\/zip/, "controller must download the verified artifact ID via the artifact API");
+  assert.doesNotMatch(controllerSource, /\["run",\s*"download"/, "controller must not reselect a same-name artifact at download time");
 });
 
 test("authenticated CI ingest downloads one exact nonexpired Windows artifact into a clean directory", () => {
   const cwd = initializeRepository(), prepared = prepare(cwd);
   const evidence = ciEvidence(prepared.sourceCommit), ghScript = fakeGh(cwd);
+  const expiresAt = new Date(Date.now() + 5 * 24 * 60 * 60_000).toISOString();
   const download = path.join(fixtureRoot, `download-${randomUUID()}`);
   mkdirSync(download);
   const ingested = controller(cwd, "ingest-ci-evidence", [
@@ -353,9 +436,13 @@ test("authenticated CI ingest downloads one exact nonexpired Windows artifact in
     "--branch", evidence.branch,
     "--run-id", String(evidence.runId),
     "--run-attempt", String(evidence.runAttempt),
-  ], ghEnvironment(ghScript, evidence));
+  ], ghEnvironment(ghScript, evidence, expiresAt));
   assert.equal(ingested.status, 0, ingested.stderr || ingested.stdout);
-  assert.deepEqual(JSON.parse(readFileSync(path.join(cwd, ciRelative), "utf8")), evidence);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(cwd, ciRelative), "utf8")), {
+    ...evidence,
+    artifactId: 44,
+    artifactExpiresAt: expiresAt,
+  });
 
   const wrongNodeDir = path.join(fixtureRoot, `download-${randomUUID()}`);
   mkdirSync(wrongNodeDir);
@@ -366,7 +453,7 @@ test("authenticated CI ingest downloads one exact nonexpired Windows artifact in
     "--branch", wrongNode.branch,
     "--run-id", String(wrongNode.runId),
     "--run-attempt", String(wrongNode.runAttempt),
-  ], ghEnvironment(ghScript, wrongNode));
+  ], ghEnvironment(ghScript, wrongNode, expiresAt));
   assert.notEqual(rejected.status, 0, "non-exact Node evidence passed");
 });
 
@@ -387,27 +474,65 @@ test("real validator stages and resumes freeze, verifies task identity, and publ
   const artifactBytes = Buffer.from("phase5 representative public artifact", "utf8");
   const tracePath = path.join(fixtureRoot, `trace-${randomUUID()}.json`);
   const footagePath = path.join(fixtureRoot, `footage-${randomUUID()}.webm`);
-  writeFileSync(tracePath, "{\"trace\":\"complete\"}\n");
-  writeFileSync(footagePath, "phase5-footage-proof");
+  writeJson(tracePath, traceEvidence(artifactBytes));
+  writeFileSync(footagePath, webmBytes());
   const uatPath = path.join(cwd, uatRelative);
   const uat = externalEvidence(prepared, tracePath, footagePath, artifactBytes);
   writeJson(uatPath, uat);
-  const { settingsPath } = machineSettings(cwd, prepared);
-  const powershellEnv = fakePowerShell(cwd);
-  const beforeProof = path.join(fixtureRoot, `task-before-${randomUUID()}.json`);
-  const afterProof = path.join(fixtureRoot, `task-after-${randomUUID()}.json`);
-  for (const output of [beforeProof, afterProof]) {
-    const captured = controller(cwd, "capture-task-proof", ["--SettingsPath", settingsPath, "--output", output], powershellEnv);
-    assert.equal(captured.status, 0, captured.stderr || captured.stdout);
-  }
-  const before = JSON.parse(readFileSync(beforeProof, "utf8"));
-  before.observedAt = new Date(Date.parse(uat.timing.rebootEndedAt) - 30_000).toISOString();
-  writeJson(beforeProof, before);
-  const after = JSON.parse(readFileSync(afterProof, "utf8"));
 
+  const fakeTracePath = path.join(fixtureRoot, `fake-trace-${randomUUID()}.json`);
+  writeFileSync(fakeTracePath, "{\"trace\":\"complete\"}\n");
+  const fakeTraceUat = path.join(fixtureRoot, `fake-trace-uat-${randomUUID()}.json`);
+  writeJson(fakeTraceUat, externalEvidence(prepared, fakeTracePath, footagePath, artifactBytes));
+  const fakeTrace = run(process.execPath, [validatorPath, "validate-candidate", "--input", fakeTraceUat, "--manifest", prepared.manifestPath,
+    "--manifest-sha256", prepared.digestPath, "--trace-file", fakeTracePath, "--footage-file", `recording-01=${footagePath}`], cwd);
+  assert.notEqual(fakeTrace.status, 0, "arbitrary trace JSON passed external UAT");
+  const fakeFootagePath = path.join(fixtureRoot, `fake-footage-${randomUUID()}.webm`);
+  writeFileSync(fakeFootagePath, Buffer.alloc(4096, 1));
+  const fakeFootageUat = path.join(fixtureRoot, `fake-footage-uat-${randomUUID()}.json`);
+  writeJson(fakeFootageUat, externalEvidence(prepared, tracePath, fakeFootagePath, artifactBytes));
+  const fakeFootage = run(process.execPath, [validatorPath, "validate-candidate", "--input", fakeFootageUat, "--manifest", prepared.manifestPath,
+    "--manifest-sha256", prepared.digestPath, "--trace-file", tracePath, "--footage-file", `recording-01=${fakeFootagePath}`], cwd);
+  assert.notEqual(fakeFootage.status, 0, "arbitrary footage bytes passed external UAT");
+  const { settingsPath } = machineSettings(cwd, prepared);
   const candidateReadiness = path.join(fixtureRoot, `readiness-${randomUUID()}.candidate`);
   readyOutput(candidateReadiness, "candidate", prepared.manifest.releaseId);
-  const frozenAt = new Date(Math.max(Date.now(), Date.parse(after.observedAt)) + 1_000).toISOString();
+  const beforeObservedAt = new Date(Date.parse(uat.timing.endedAt) - 10_000).toISOString();
+  const postBootAt = new Date(Date.parse(uat.timing.endedAt) + 20_000).toISOString();
+  const afterObservedAt = new Date(Date.parse(uat.timing.rebootEndedAt) + 10_000).toISOString();
+  const frozenAt = new Date(Date.parse(afterObservedAt) + 1_000).toISOString();
+  const frozenReadinessValue = {
+    ...readyOutput(path.join(fixtureRoot, `collector-template-${randomUUID()}.json`), "frozen", prepared.manifest.releaseId),
+    observedAt: afterObservedAt,
+  };
+  const beforeEnv = {
+    ...fakePowerShell(cwd, taskFacts("a".repeat(64), "2026-07-21T20:00:00.000Z", beforeObservedAt), frozenReadinessValue),
+    WEDIG_RELEASE_TEST_NOW: beforeObservedAt,
+  };
+  const afterEnv = {
+    ...fakePowerShell(cwd, taskFacts("b".repeat(64), postBootAt, uat.timing.rebootEndedAt), frozenReadinessValue),
+    WEDIG_RELEASE_TEST_NOW: afterObservedAt,
+  };
+  const systemNode24 = "C:\\Program Files\\nodejs\\node.exe";
+  if (existsSync(systemNode24) && run(systemNode24, ["--version"], cwd).stdout.trim().startsWith("v24.")) {
+    const wrongSettings = machineSettings(cwd, prepared, systemNode24).settingsPath;
+    const wrongNodeProof = path.join(fixtureRoot, `wrong-node-proof-${randomUUID()}.json`);
+    const wrongNode = controller(cwd, "capture-task-proof", ["--SettingsPath", wrongSettings, "--output", wrongNodeProof], beforeEnv);
+    assert.notEqual(wrongNode.status, 0, "SettingsPath accepted a real Node 24 server executable for a Node 22.23.1 manifest");
+  }
+  const beforeProof = path.join(fixtureRoot, `task-before-${randomUUID()}.json`);
+  const afterProof = path.join(fixtureRoot, `task-after-${randomUUID()}.json`);
+  const capturedBefore = controller(cwd, "capture-task-proof", ["--SettingsPath", settingsPath, "--output", beforeProof], beforeEnv);
+  assert.equal(capturedBefore.status, 0, capturedBefore.stderr || capturedBefore.stdout);
+  const capturedAfter = controller(cwd, "capture-task-proof", ["--SettingsPath", settingsPath, "--output", afterProof], afterEnv);
+  assert.equal(capturedAfter.status, 0, capturedAfter.stderr || capturedAfter.stdout);
+  const before = JSON.parse(readFileSync(beforeProof, "utf8"));
+  const after = JSON.parse(readFileSync(afterProof, "utf8"));
+  assert.notEqual(before.bootSessionId, after.bootSessionId, "task proof omitted real boot-session identity");
+  assert.equal(before.taskXmlSha256, after.taskXmlSha256);
+  assert.equal(before.actionSha256, after.actionSha256);
+  assert.equal(after.lastTaskResult, 0);
+
   const freezeArgs = [
     "--input", uatPath,
     "--manifest-sha256", prepared.digestPath,
@@ -418,27 +543,40 @@ test("real validator stages and resumes freeze, verifies task identity, and publ
     "--frozen-at", frozenAt,
     ...proofArgs(tracePath, footagePath),
   ];
-  const interrupted = controller(cwd, "freeze", freezeArgs, { ...powershellEnv, WEDIG_FREEZE_INTERRUPT_AFTER: "manifest" });
+  const interrupted = controller(cwd, "freeze", freezeArgs, { ...afterEnv, WEDIG_FREEZE_INTERRUPT_AFTER: "manifest" });
   assert.notEqual(interrupted.status, 0);
   assert.match(interrupted.stderr, /freeze-interrupted/);
-  assert.equal(existsSync(path.join(cwd, ".data", "phase5-freeze", "transaction.json")), true);
+  const stagedTransactionPath = path.join(cwd, ".data", "phase5-freeze", "transaction.json");
+  assert.equal(existsSync(stagedTransactionPath), true);
+  const stagedTransaction = JSON.parse(readFileSync(stagedTransactionPath, "utf8"));
+  assert.match(stagedTransaction.proofBindingSha256, /^[a-f0-9]{64}$/);
+  assert.match(stagedTransaction.settingsPathSha256, /^[a-f0-9]{64}$/);
+  assert.match(stagedTransaction.traceSha256, /^[a-f0-9]{64}$/);
+  assert.equal(stagedTransaction.footage[0].alias, "recording-01");
   readyOutput(candidateReadiness, "candidate", prepared.manifest.releaseId);
   const staleReadiness = JSON.parse(readFileSync(candidateReadiness, "utf8"));
   staleReadiness.observedAt = "2020-01-01T00:00:00.000Z";
   writeJson(candidateReadiness, staleReadiness);
 
-  const resumed = controller(cwd, "freeze", freezeArgs, powershellEnv);
+  const resumed = controller(cwd, "freeze", freezeArgs, afterEnv);
   assert.equal(resumed.status, 0, `${resumed.stderr || resumed.stdout}\n${git(cwd, "status", "--short")}`);
   const frozenManifest = JSON.parse(readFileSync(prepared.manifestPath, "utf8"));
   assert.equal(frozenManifest.frozen, true);
   assert.equal(frozenManifest.frozenAt, frozenAt);
   assert.match(JSON.parse(readFileSync(uatPath, "utf8")).candidate.frozenManifestSha256, /^[a-f0-9]{64}$/);
 
-  const frozenReadiness = path.join(fixtureRoot, `readiness-${randomUUID()}.frozen`);
-  readyOutput(frozenReadiness, "frozen", prepared.manifest.releaseId);
-  const candidateReuse = controller(cwd, "verify-frozen", ["--frozen-readiness", candidateReadiness, ...proofArgs(tracePath, footagePath)]);
+  const transactionPath = path.join(cwd, ".data", "phase5-freeze", "transaction.json");
+  const transactionBytes = readFileSync(transactionPath);
+  rmSync(transactionPath);
+  const manualReadiness = path.join(fixtureRoot, `manual-readiness-${randomUUID()}.frozen`);
+  readyOutput(manualReadiness, "frozen", prepared.manifest.releaseId);
+  const manualFreeze = controller(cwd, "verify-frozen", ["--frozen-readiness", manualReadiness, ...proofArgs(tracePath, footagePath)]);
+  assert.notEqual(manualFreeze.status, 0, "manual manifest/UAT/readiness passed without a published freeze transaction");
+  writeFileSync(transactionPath, transactionBytes);
+  const frozenReadiness = path.join(cwd, ".data", "wedig-readiness.json");
+  const candidateReuse = controller(cwd, "verify-frozen", ["--SettingsPath", settingsPath, "--frozen-readiness", candidateReadiness, ...proofArgs(tracePath, footagePath)], afterEnv);
   assert.notEqual(candidateReuse.status, 0, "candidate readiness was reused as frozen Ready");
-  const verified = controller(cwd, "verify-frozen", ["--frozen-readiness", frozenReadiness, ...proofArgs(tracePath, footagePath)]);
+  const verified = controller(cwd, "verify-frozen", ["--SettingsPath", settingsPath, "--frozen-readiness", frozenReadiness, ...proofArgs(tracePath, footagePath)], afterEnv);
   assert.equal(verified.status, 0, verified.stderr || verified.stdout);
 
   let corruptDownload = false;
