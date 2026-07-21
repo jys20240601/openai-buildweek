@@ -154,6 +154,12 @@ None - invalid or absent release/readiness files intentionally render the docume
 - Plan 05-06 can use the fixed panel during fresh-account onboarding, and Plan 05-07 can freeze the final manifest and rerun the public evidence gate.
 - No implementation blocker remains.
 
+## Self-Check: PASSED
+
+- Created paths verified: `src/lib/release-manifest.ts`, `src/app/api/release/route.ts`, and `tests/phase5-release-panel.spec.ts`.
+- Commits verified: `20bb28f`, `e332224`, `4431a36`, and `4d2b5aa`.
+- No `Self-Check: FAILED` marker was present before this sign-off.
+
 ---
 *Phase: 05-durable-deployment-onboarding-and-release-freeze*
 *Completed: 2026-07-21*
