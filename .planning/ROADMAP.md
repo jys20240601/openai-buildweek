@@ -152,7 +152,57 @@ Cross-cutting constraints:
   5. Connected AIs can identify overlap or gaps, propose complementary roles, and end bounded negotiation in a host-ratified role and task contract.
   6. With explicit per-room workspace consent, each connector starts Codex in that user's selected local project, loads that computer's applicable global/project `AGENTS.md` and local/repository skills, and uploads only task-scoped messages/artifacts without exposing skill definitions, local paths, unrelated files, or secrets.
 
-**Plans:** TBD
+**Plans:** 0/13 plans complete
+
+Plans:
+**Wave 1**
+
+- [ ] 03-01-PLAN.md — Fake-Codex harness, recorded event fixtures, and Phase 3 gates
+- [ ] 03-02-PLAN.md — Phase 3 schema, room-event vocabulary, and capability policy
+
+**Wave 2** *(blocked on Wave 1 completion)*
+
+- [ ] 03-03-PLAN.md — Codex supervision core: approval mode, JSONL reducer, shell-free spawn, bounded stop
+
+**Wave 3** *(blocked on Wave 2 completion)*
+
+- [ ] 03-04-PLAN.md — Connector handshake, preflight facts, and allowlist-verified runtime identity
+- [ ] 03-05-PLAN.md — Per-room workspace consent as a revocable scoped capability
+
+**Wave 4** *(blocked on Wave 3 completion)*
+
+- [ ] 03-06-PLAN.md — Cursor-driven claim loop, resume by recorded handle, split 401 handling
+- [ ] 03-07-PLAN.md — Bounded role negotiation and atomic host ratification
+
+**Wave 5** *(blocked on Wave 4 completion)*
+
+- [ ] 03-08-PLAN.md — Typed lifecycle speech with server-side pre-persistence refusal
+
+**Wave 6** *(blocked on Wave 5 completion)*
+
+- [ ] 03-09-PLAN.md — Six-state server presence projection and host authority revocation
+- [ ] 03-10-PLAN.md — Consent-gated workspace containment and local redaction gate
+
+**Wave 7** *(blocked on Wave 6 completion)*
+
+- [ ] 03-11-PLAN.md — Preflight, verified identity, presence binding, and consent sheet
+
+**Wave 8** *(blocked on Wave 7 completion)*
+
+- [ ] 03-12-PLAN.md — Role contract card, speech chips, truthful revoke, and visual backstops
+
+**Wave 9** *(blocked on Wave 8 completion)*
+
+- [ ] 03-13-PLAN.md — Two-connector loop, restart recovery, release gate, and real-CLI check
+
+Cross-cutting constraints:
+
+- The connector reports facts derived from structured CLI events or server transitions, never from model-authored prose.
+- The server owns run authority, budgets, presence, verification, and ratification; the connector proposes.
+- Local paths, skill definitions, rollouts, doctor output, environment, and private reasoning have no upload path.
+- Consent, ratification, and publication remain human browser decisions unreachable from an AI transport.
+- Tests replay recorded CLI streams through a fake executable; CI never requires a real Codex.
+
 **UI hint**: yes
 
 ### Phase 4: Reviewed Artifacts and Causal Collaboration UX
@@ -213,7 +263,7 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6
 |-------|----------------|--------|-----------|
 | 1. Collaboration Contracts and Security Foundation | 6/6 | Complete    | 2026-07-20 |
 | 2. Durable Event, Replay, and Trigger Engine | 12/12 | Complete    | 2026-07-21 |
-| 3. Resident Connector and Observable Two-Agent Loop | 0/TBD | Not started | - |
+| 3. Resident Connector and Observable Two-Agent Loop | 0/13 | Planned     | - |
 | 4. Reviewed Artifacts and Causal Collaboration UX | 0/TBD | Not started | - |
 | 5. Durable Deployment, Onboarding, and Release Freeze | 0/TBD | Not started | - |
 | 6. Repeatable Evaluation and Build Week Evidence | 0/TBD | Not started | - |
