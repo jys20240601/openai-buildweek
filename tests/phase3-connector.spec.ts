@@ -80,6 +80,14 @@ const emptyState = (): ReducerState => ({
   eventCount: 0,
   outcome: "pending",
 });
+
+test("resident cycle binds artifact submissions to the server-assigned active run", async () => {
+  const source = readFileSync(path.resolve("public", "wedig-agent.mjs"), "utf8");
+  expect(source).toContain("active run id for this cycle is ${runId}");
+  expect(source).toContain("as producingRunId in every submit_room_artifact call");
+  expect(source).toContain("with the exact taskId assigned to this run");
+  expect(source).toContain("explicit human-host decision in the browser");
+});
 const fixtureEvents = (name: string) => readFileSync(fixture(name), "utf8")
   .split("\n")
   .filter((line) => line.trim())

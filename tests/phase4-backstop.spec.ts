@@ -131,6 +131,19 @@ async function json<T>(response: APIResponse) {
   return response.json() as Promise<T>;
 }
 
+async function mcp(api: APIRequestContext, token: string, name: string, args: Record<string, unknown>) {
+  return api.post("/api/mcp", {
+    headers: { ...bearer(token), Accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18" },
+    data: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+  });
+}
+
+async function mcpResult(response: APIResponse) {
+  const raw = await response.text(), data = raw.split(/\r?\n/).find(line => line.startsWith("data: "));
+  expect(data).toBeTruthy();
+  return JSON.parse(data!.slice(6)).result as { structuredContent?: Record<string, unknown>; isError?: boolean };
+}
+
 async function client() {
   return playwrightRequest.newContext({ baseURL });
 }
@@ -340,6 +353,53 @@ function event(rows: EventRow[], type: string, targetId: string) {
   expect(row, `${type}:${targetId}`).toBeTruthy();
   return row!;
 }
+
+test("WORK-03 WORK-04 resident MCP submission binds the run and queues one independent reviewer", async () => {
+  const room = await fixture("mcp-review-routing");
+  try {
+    const producerResident = await issueResident(room, room.producer, "mcp-producer");
+    const reviewerResident = await issueResident(room, room.reviewer, "mcp-reviewer");
+    const producerTask = await createTask(room, room.producer, "MCP run-bound artifact");
+    const producerRun = await claimRun(room, room.producer, producerResident, producerTask.id, "mcp-producer");
+    const input = {
+      taskId: producerTask.id,
+      producingRunId: producerRun.run.id,
+      fileName: "mcp-run-bound.md",
+      mediaType: "text/markdown",
+      encoding: "utf8",
+      content: "# MCP run-bound evidence\n\nReady for an independent resident review.",
+      idempotencyKey: `mcp-artifact-${randomUUID()}`,
+    };
+    const submitted = await mcp(room.producer.api, producerResident.token, "submit_room_artifact", input);
+    expect(submitted).toBeOK();
+    const first = await mcpResult(submitted);
+    expect(first.isError).not.toBe(true);
+    const artifact = first.structuredContent?.artifact as ArtifactView;
+    expect(artifact).toMatchObject({ taskId: producerTask.id, producingRunId: producerRun.run.id });
+
+    const replay = await mcp(room.producer.api, producerResident.token, "submit_room_artifact", input);
+    expect(replay).toBeOK();
+    expect((await mcpResult(replay)).structuredContent).toMatchObject({ replayed: true, artifact: { id: artifact.id } });
+
+    const database = new DatabaseSync(databasePath);
+    try {
+      expect(database.prepare(`SELECT w.target_member_id targetMemberId,w.wakeup_kind wakeupKind,w.task_id taskId
+        FROM agent_wakeups w JOIN room_events e ON e.id=w.source_event_id
+        WHERE e.event_type='artifact.submitted' AND e.target_id=?`).all(artifact.id)).toEqual([{
+        targetMemberId: room.reviewer.memberId,
+        wakeupKind: "artifact.review_requested",
+        taskId: producerTask.id,
+      }]);
+    } finally { database.close(); }
+    const reviewerWork = await room.reviewer.api.get(`/api/rooms/${room.code}/runs`, { headers: bearer(reviewerResident.token) });
+    expect(reviewerWork).toBeOK();
+    expect((await json<{ wakeups: Array<{ wakeupKind: string; taskId: string }> }>(reviewerWork)).wakeups).toEqual(expect.arrayContaining([
+      expect.objectContaining({ wakeupKind: "artifact.review_requested", taskId: producerTask.id }),
+    ]));
+  } finally {
+    await Promise.all(room.clients.map(api => api.dispose()));
+  }
+});
 
 test("WORK-03 WORK-04 WORK-05 UX-01 UX-02 UX-03 UX-04 UX-05 one held-out two-identity collaboration proves the complete claim", async ({ browser }) => {
   const room = await fixture("causal-journey");

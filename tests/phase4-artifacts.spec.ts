@@ -142,6 +142,7 @@ test("ART4-03 stale and concurrent successors from one head cannot both commit",
 
 test("ART4-04 task, producer, and producing-run ownership are validated before durable writes", async () => {
   const fx = fixture("authority");
+  issueRoomAgentToken(fx.reviewer, `reviewer-agent-${fx.key}`);
   expect(() => submitArtifact(fx.reviewer, input(`${fx.key}-wrong-owner`, fx.task.id, "wrong owner"))).toThrow(/FORBIDDEN_TASK/);
   const { agent, runId } = claimRun(fx.producer, fx.task.id, fx.key);
   expect(() => submitArtifact(agent, input(`${fx.key}-missing-run`, fx.task.id, "missing run"))).toThrow(/PRODUCING_RUN_REQUIRED/);
@@ -155,6 +156,16 @@ test("ART4-04 task, producer, and producing-run ownership are validated before d
 
   const valid = asRevision(submitArtifact(agent, input(`${fx.key}-agent`, fx.task.id, "agent evidence", { producingRunId: runId })));
   expect(valid.artifact.producingRunId).toBe(runId);
+  expect(database().prepare(`SELECT w.target_member_id targetMemberId,w.wakeup_kind wakeupKind,w.task_id taskId
+    FROM agent_wakeups w JOIN room_events e ON e.id=w.source_event_id
+    WHERE e.event_type='artifact.submitted' AND e.target_id=?`).all(valid.artifact.id)).toEqual([{
+    targetMemberId: fx.reviewer.memberId,
+    wakeupKind: "artifact.review_requested",
+    taskId: fx.task.id,
+  }]);
+  expect(asRevision(submitArtifact(agent, input(`${fx.key}-agent`, fx.task.id, "agent evidence", { producingRunId: runId }))).replayed).toBe(true);
+  expect(database().prepare(`SELECT COUNT(*) count FROM agent_wakeups w JOIN room_events e ON e.id=w.source_event_id
+    WHERE e.event_type='artifact.submitted' AND e.target_id=?`).get(valid.artifact.id)).toMatchObject({ count: 1 });
 });
 
 test("ART4-05 revision command replay is stable and changed lineage intent conflicts", async () => {

@@ -202,7 +202,12 @@ function routeWakeups(auth:RoomAuth,input:RouteWakeupsInput){
   return [];
 }
 
-const approvedHostIds=(roomId:string)=>(db().prepare("SELECT id FROM members WHERE room_id=? AND role='host' AND membership_status='approved' AND removed_at IS NULL ORDER BY created_at,id").all(roomId) as Row[]).map((row)=>asString(row.id));
+function eligibleResidentReviewerIds(roomId:string,producerMemberId:string,at:string){
+  return (db().prepare(`SELECT DISTINCT m.id FROM members m JOIN credentials c ON c.room_id=m.room_id AND c.member_id=m.id
+    WHERE m.room_id=? AND m.id<>? AND m.membership_status='approved' AND m.removed_at IS NULL
+      AND c.credential_class='room-agent' AND c.purpose='resident-agent' AND c.revoked_at IS NULL AND c.consumed_at IS NULL AND c.expires_at>?
+    ORDER BY m.created_at,m.id LIMIT 1`).all(roomId,producerMemberId,at) as Row[]).map((row)=>asString(row.id));
+}
 const receiptKey=(auth:Pick<MessageAuth,"roomId"|"memberId"|"credentialId"|"credentialClass">,capability:string,commandId:string)=>({scopeType:"room" as const,scopeId:auth.roomId,actorScope:`member:${auth.memberId}:credential:${auth.credentialId||auth.credentialClass}`,capability,commandId});
 const receiptView=(receipt:CommandReceipt)=>({id:receipt.id,eventStartSequence:receipt.eventStartSequence,eventEndSequence:receipt.eventEndSequence});
 
@@ -1240,7 +1245,8 @@ export function submitArtifact(auth: RoomAuth, input: ArtifactInput) {
     const revisionEvent=roomEvent({roomId:auth.roomId,type:"artifact.revision_submitted",actorMemberId:auth.memberId,targetType:"artifact",targetId:id,targetMemberId:auth.memberId,
       causeEventId:legacyEvent.id,correlationId:`artifact-lineage:${lineageId}`,commandId:requestId,
       payload:{taskId,lineageId,revisionNumber,previousArtifactId,producingRunId:suppliedRunId,mediaType:input.mediaType,byteSize:input.content.length},createdAt});
-    const suppressed=routeWakeups(auth,{sourceEventId:legacyEvent.id,origin:"artifact.submitted",candidateMemberIds:approvedHostIds(auth.roomId),taskId,createdAt});
+    const suppressed=routeWakeups(auth,{sourceEventId:legacyEvent.id,origin:"artifact.submitted",
+      candidateMemberIds:eligibleResidentReviewerIds(auth.roomId,auth.memberId,createdAt),taskId,createdAt});
     const events=[legacyEvent,revisionEvent,...suppressed];
     const receipt=storeCommandReceipt(connection,key,fingerprint,{artifactId:id,lineageId,revisionNumber},{start:legacyEvent.sequence,end:events.at(-1)!.sequence},createdAt);
     connection.prepare("UPDATE artifacts SET command_receipt_id=? WHERE id=?").run(receipt.id,id);
