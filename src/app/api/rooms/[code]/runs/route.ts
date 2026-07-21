@@ -1,11 +1,11 @@
-import { claimAgentRun,listAgentRuns } from "@/lib/agent-run-store";
+import { claimAgentRun,listAgentRuns,listQueuedAgentWakeups } from "@/lib/agent-run-store";
 import { authorize,body,caught,fail,text,writeCommandId } from "../../_shared";
 
 export const runtime="nodejs";
 type Context={params:Promise<{code:string}>};
 
 export async function GET(request:Request,{params}:Context){
-  try{const {code}=await params,auth=authorize(request,code,"room.read");if(auth instanceof Response)return auth;const value=new URL(request.url).searchParams.get("limit"),limit=value===null?100:Number(value);return Response.json({runs:listAgentRuns(auth,limit)});}
+  try{const {code}=await params,auth=authorize(request,code,"room.read");if(auth instanceof Response)return auth;const value=new URL(request.url).searchParams.get("limit"),limit=value===null?100:Number(value);return Response.json({runs:listAgentRuns(auth,limit),...(auth.credentialClass==="room-agent"?{wakeups:listQueuedAgentWakeups(auth,limit)}:{})});}
   catch(error){return caught(error);}
 }
 

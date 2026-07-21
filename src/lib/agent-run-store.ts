@@ -18,7 +18,7 @@ export type AgentRunCommandAuth=AgentRunAuth|RunCredentialAuth;
 export type ClaimAgentRunInput={wakeupId:string;expectedVersion:number;expectedFence:number;commandId:string};
 export type RekeyAgentRunInput={claimCommandId:string;expectedVersion:number;expectedFence:number;commandId:string};
 export type AppendAgentWakeupInput={roomId:string;sourceEventId:string;targetMemberId:string;wakeupKind:string;causeEventId?:string;taskId?:string;createdAt?:string;expiresAt?:string};
-export type AgentRunCommandInput={action:"renew"|"transition"|"complete"|"release"|"cancel"|"retry";toState?:RunState;expectedVersion:number;expectedFence:number;commandId:string;reason?:string;toolActions?:number};
+export type AgentRunCommandInput={action:"renew"|"transition"|"complete"|"release"|"cancel"|"retry";toState?:RunState;expectedVersion:number;expectedFence:number;commandId:string;reason?:string;toolActions?:number;resumeThreadId?:string};
 
 export const RUN_STATES=["queued","claimed","running","blocked","reviewing","done","cancelled","failed","expired","offline"] as const;
 export type RunState=typeof RUN_STATES[number];
@@ -85,7 +85,7 @@ function projectedRunView(row:Row,auth:AgentRunCommandAuth,now:string,connection
   const latest=connection.prepare(`SELECT event_type,sequence,created_at FROM room_events
     WHERE room_id=? AND (target_type='agent-run' AND target_id=? OR id=? AND event_type='agent.run.retried')
     ORDER BY sequence DESC LIMIT 1`).get(auth.roomId,text(row.id),text(row.source_event_id)) as Row|undefined;
-  const source=connection.prepare("SELECT event_type,target_id FROM room_events WHERE id=? AND room_id=?").get(text(row.source_event_id),auth.roomId) as Row|undefined;
+  const source=connection.prepare("SELECT event_type,target_id,sequence FROM room_events WHERE id=? AND room_id=?").get(text(row.source_event_id),auth.roomId) as Row|undefined;
   const member=connection.prepare("SELECT display_name FROM members WHERE id=? AND room_id=?").get(text(row.member_id),auth.roomId) as Row|undefined;
   const state=stateOf(row),expiresAt=text(row.lease_expires_at),health=leaseHealth(row,now),retryOfRunId=text(source?.event_type)==="agent.run.retried"?text(source?.target_id):null;
   const safe={
@@ -97,7 +97,10 @@ function projectedRunView(row:Row,auth:AgentRunCommandAuth,now:string,connection
     lastEvent:latest?{type:text(latest.event_type),sequence:Number(latest.sequence),createdAt:text(latest.created_at)}:null,
     allowedActions:allowedActions(auth,row),...timestamps(row),
   };
-  return auth.role==="host"?{...safe,member:{id:text(row.member_id),displayName:text(member?.display_name)}}:safe;
+  const scoped=auth.credentialClass==="room-agent"&&text(row.member_id)===auth.memberId
+    ?{...safe,claimCommandId:text(row.claim_command_id),resumeThreadId:text(row.resume_thread_id)||null,sourceSequence:Number(source?.sequence||0)}
+    :safe;
+  return auth.role==="host"?{...scoped,member:{id:text(row.member_id),displayName:text(member?.display_name)}}:scoped;
 }
 
 function assertRoomAgent(auth:AgentRunAuth,action:"run.claim"|"run.rekey",now:string,connection:DatabaseSync){
@@ -124,7 +127,7 @@ function assertHost(auth:AgentRunCommandAuth,now:string,connection:DatabaseSync)
 
 function claimReplayResult(receipt:CommandReceipt){
   const result=receipt.result;
-  return {run:{id:String(result.runId),roomId:String(result.roomId),memberId:String(result.memberId),wakeupId:String(result.wakeupId),sourceEventId:String(result.sourceEventId),causeEventId:result.causeEventId?String(result.causeEventId):null,taskId:result.taskId?String(result.taskId):null,claimCommandId:String(result.claimCommandId),state:String(result.state),version:Number(result.version),fenceGeneration:Number(result.fenceGeneration),credentialEpoch:Number(result.credentialEpoch),leaseExpiresAt:String(result.leaseExpiresAt),leaseHealth:String(result.leaseHealth),recoveryCount:Number(result.recoveryCount),replayed:true,receipt:receiptView(receipt)}};
+  return {run:{id:String(result.runId),roomId:String(result.roomId),memberId:String(result.memberId),wakeupId:String(result.wakeupId),sourceEventId:String(result.sourceEventId),causeEventId:result.causeEventId?String(result.causeEventId):null,taskId:result.taskId?String(result.taskId):null,claimCommandId:String(result.claimCommandId),resumeThreadId:result.resumeThreadId?String(result.resumeThreadId):null,state:String(result.state),version:Number(result.version),fenceGeneration:Number(result.fenceGeneration),credentialEpoch:Number(result.credentialEpoch),leaseExpiresAt:String(result.leaseExpiresAt),leaseHealth:String(result.leaseHealth),recoveryCount:Number(result.recoveryCount),replayed:true,receipt:receiptView(receipt)}};
 }
 
 function mutationReplayResult(receipt:CommandReceipt){
@@ -262,7 +265,7 @@ export function claimAgentRun(auth:AgentRunAuth,input:ClaimAgentRunInput,connect
     const wakeupChanged=connection.prepare("UPDATE agent_wakeups SET state='claimed',version=1,fence_generation=1,claimed_run_id=?,claimed_at=? WHERE id=? AND state='queued' AND version=? AND fence_generation=?").run(runId,now,wakeupId,expectedVersion,expectedFence);
     if(Number(wakeupChanged.changes)!==1)throw new Error("WAKEUP_UNAVAILABLE");
     const event=appendRoomEvent(connection,{roomId:auth.roomId,type:"agent.run.claimed",actorMemberId:auth.memberId,targetType:"agent-run",targetId:runId,targetMemberId:auth.memberId,causeEventId:text(wakeup.source_event_id),correlationId:`run:${runId}`,commandId,payload:{state:"claimed",version:1,fenceGeneration:1,credentialEpoch:1,leaseExpiresAt,wakeupKind:text(wakeup.wakeup_kind)},createdAt:now});
-    const stored={runId,roomId:auth.roomId,memberId:auth.memberId,wakeupId,sourceEventId:text(wakeup.source_event_id),causeEventId:text(wakeup.cause_event_id)||null,taskId:text(wakeup.task_id)||null,claimCommandId:commandId,state:"claimed",version:1,fenceGeneration:1,credentialEpoch:1,leaseExpiresAt,leaseHealth:"active",recoveryCount:0,credentialId:issued.credential.id},receipt=storeCommandReceipt(connection,receiptKey,fingerprint,stored,{start:event.sequence,end:event.sequence},now);
+    const stored={runId,roomId:auth.roomId,memberId:auth.memberId,wakeupId,sourceEventId:text(wakeup.source_event_id),causeEventId:text(wakeup.cause_event_id)||null,taskId:text(wakeup.task_id)||null,claimCommandId:commandId,resumeThreadId:null,state:"claimed",version:1,fenceGeneration:1,credentialEpoch:1,leaseExpiresAt,leaseHealth:"active",recoveryCount:0,credentialId:issued.credential.id},receipt=storeCommandReceipt(connection,receiptKey,fingerprint,stored,{start:event.sequence,end:event.sequence},now);
     connection.exec("COMMIT");notifyCommittedRoomEvents(event);
     const {runId:_,...view}=stored;return {token:issued.secret,credentialId:issued.credential.id,run:{id:runId,...view,replayed:false,receipt:receiptView(receipt)}};
   }catch(error){try{connection.exec("ROLLBACK");}catch{}throw error;}
@@ -275,9 +278,12 @@ export function rekeyAgentRunAuthority(auth:AgentRunAuth,runIdInput:string,input
     assertRoomAgent(auth,"run.rekey",now,connection);
     const replay=findCommandReceipt(connection,receiptKey,fingerprint);if(replay){connection.exec("COMMIT");return claimReplayResult(replay);}
     const row=connection.prepare("SELECT * FROM agent_runs WHERE id=? AND room_id=? AND member_id=?").get(runId,auth.roomId,auth.memberId) as Row|undefined;if(!row)throw new Error("RUN_NOT_FOUND");
-    if(text(row.claimed_by_credential_id)!==auth.credentialId)throw new Error("FORBIDDEN");
+    if(text(row.claimed_by_credential_id)!==auth.credentialId){
+      const prior=credentialById(text(row.claimed_by_credential_id),connection);
+      if(!prior||prior.roomId!==auth.roomId||prior.memberId!==auth.memberId||!prior.revokedAt&&prior.expiresAt>now)throw new Error("FORBIDDEN");
+    }
     if(text(row.claim_command_id)!==claimCommandId)throw new Error("CLAIM_COMMAND_MISMATCH");
-    if(text(row.state)!=="claimed")throw new Error("WAKEUP_UNAVAILABLE");
+    const currentState=stateOf(row);if(!ACTIVE_STATES.has(currentState))throw new Error("WAKEUP_UNAVAILABLE");
     if(text(row.lease_expires_at)<=now)throw new Error("LEASE_EXPIRED");
     if(Number(row.version)!==expectedVersion)throw new Error("STALE_VERSION");
     if(Number(row.fence_generation)!==expectedFence)throw new Error("FENCE_MISMATCH");
@@ -287,8 +293,8 @@ export function rekeyAgentRunAuthority(auth:AgentRunAuth,runIdInput:string,input
     const nextVersion=expectedVersion+1,nextFence=expectedFence+1,nextEpoch=Number(row.credential_epoch)+1,nextRecovery=Number(row.recovery_count)+1,leaseExpiresAt=text(row.lease_expires_at),member=connection.prepare("SELECT user_id FROM members WHERE id=? AND room_id=?").get(auth.memberId,auth.roomId) as Row;
     const issued=issueCredential({credentialClass:"run",audience:`run:${runId}`,subjectUserId:text(member.user_id)||undefined,roomId:auth.roomId,memberId:auth.memberId,purpose:"agent-run",scopes:["run.execute"],createdAt:now,expiresAt:leaseExpiresAt,secretPrefix:"ocr_"},connection);
     const changed=connection.prepare("UPDATE agent_runs SET version=?,fence_generation=?,credential_epoch=?,active_credential_id=?,recovery_count=?,updated_at=? WHERE id=? AND version=? AND fence_generation=? AND active_credential_id=?").run(nextVersion,nextFence,nextEpoch,issued.credential.id,nextRecovery,now,runId,expectedVersion,expectedFence,activeId);if(Number(changed.changes)!==1)throw new Error("FENCE_MISMATCH");
-    const event=appendRoomEvent(connection,{roomId:auth.roomId,type:"agent.run.rekeyed",actorMemberId:auth.memberId,targetType:"agent-run",targetId:runId,targetMemberId:auth.memberId,causeEventId:text(row.source_event_id),correlationId:`run:${runId}`,commandId,payload:{state:"claimed",version:nextVersion,fenceGeneration:nextFence,credentialEpoch:nextEpoch,leaseExpiresAt},createdAt:now});
-    const stored={runId,roomId:auth.roomId,memberId:auth.memberId,wakeupId:text(row.wakeup_id),sourceEventId:text(row.source_event_id),causeEventId:text(row.cause_event_id)||null,taskId:text(row.task_id)||null,claimCommandId,state:"claimed",version:nextVersion,fenceGeneration:nextFence,credentialEpoch:nextEpoch,leaseExpiresAt,leaseHealth:"active",recoveryCount:nextRecovery,credentialId:issued.credential.id},receipt=storeCommandReceipt(connection,receiptKey,fingerprint,stored,{start:event.sequence,end:event.sequence},now);
+    const event=appendRoomEvent(connection,{roomId:auth.roomId,type:"agent.run.rekeyed",actorMemberId:auth.memberId,targetType:"agent-run",targetId:runId,targetMemberId:auth.memberId,causeEventId:text(row.source_event_id),correlationId:`run:${runId}`,commandId,payload:{state:currentState,version:nextVersion,fenceGeneration:nextFence,credentialEpoch:nextEpoch,leaseExpiresAt},createdAt:now});
+    const stored={runId,roomId:auth.roomId,memberId:auth.memberId,wakeupId:text(row.wakeup_id),sourceEventId:text(row.source_event_id),causeEventId:text(row.cause_event_id)||null,taskId:text(row.task_id)||null,claimCommandId,resumeThreadId:text(row.resume_thread_id)||null,state:currentState,version:nextVersion,fenceGeneration:nextFence,credentialEpoch:nextEpoch,leaseExpiresAt,leaseHealth:"active",recoveryCount:nextRecovery,credentialId:issued.credential.id},receipt=storeCommandReceipt(connection,receiptKey,fingerprint,stored,{start:event.sequence,end:event.sequence},now);
     connection.exec("COMMIT");notifyCommittedRoomEvents(event);
     const {runId:_,...view}=stored;return {token:issued.secret,credentialId:issued.credential.id,run:{id:runId,...view,replayed:false,receipt:receiptView(receipt)}};
   }catch(error){try{connection.exec("ROLLBACK");}catch{}throw error;}
@@ -309,9 +315,9 @@ export function authenticateAgentRunRequest(request:Request,expectedCode?:string
 }
 
 export function commandAgentRun(auth:AgentRunCommandAuth,runIdInput:string,input:AgentRunCommandInput,connection:DatabaseSync=database()){
-  const runId=identifier(runIdInput),commandId=command(input.commandId),expectedVersion=integer(input.expectedVersion),expectedFence=integer(input.expectedFence),requestedAction=input.action,action=requestedAction==="complete"?"transition":requestedAction,toState=input.toState,reason=input.reason?.normalize("NFC").trim(),toolActions=integer(input.toolActions??0);
-  if(!["renew","transition","complete","release","cancel","retry"].includes(requestedAction)||toState!==undefined&&!RUN_STATES.includes(toState)||reason&&[...reason].length>200||toolActions>MAX_TOOL_ACTIONS_PER_COMMAND)throw new Error("INVALID_INPUT");
-  const targetState=requestedAction==="complete"?"done":toState,capability=`agent.run.${action}`,fingerprint=commandFingerprint({runId,action,toState:targetState||null,expectedVersion,expectedFence,reason:reason||null,toolActions}),receiptKey=key(auth,capability,commandId),now=new Date().toISOString();
+  const runId=identifier(runIdInput),commandId=command(input.commandId),expectedVersion=integer(input.expectedVersion),expectedFence=integer(input.expectedFence),requestedAction=input.action,action=requestedAction==="complete"?"transition":requestedAction,toState=input.toState,reason=input.reason?.normalize("NFC").trim(),toolActions=integer(input.toolActions??0),resumeThreadId=input.resumeThreadId===undefined?undefined:identifier(input.resumeThreadId);
+  if(!["renew","transition","complete","release","cancel","retry"].includes(requestedAction)||toState!==undefined&&!RUN_STATES.includes(toState)||reason&&[...reason].length>200||toolActions>MAX_TOOL_ACTIONS_PER_COMMAND||resumeThreadId&&!(["transition","complete"] as string[]).includes(requestedAction))throw new Error("INVALID_INPUT");
+  const targetState=requestedAction==="complete"?"done":toState,capability=`agent.run.${action}`,fingerprint=commandFingerprint({runId,action,toState:targetState||null,expectedVersion,expectedFence,reason:reason||null,toolActions,resumeThreadId:resumeThreadId||null}),receiptKey=key(auth,capability,commandId),now=new Date().toISOString();
   connection.exec("BEGIN IMMEDIATE");
   try{
     if(auth.credentialClass==="run"&&auth.revokedAt)throw new Error("UNAUTHORIZED");
@@ -382,8 +388,8 @@ export function commandAgentRun(auth:AgentRunCommandAuth,runIdInput:string,input
     enforceBudgets(connection,row,{turns:1,toolActions},now);
     const terminalReason=terminalReasonFor(targetState,reason),terminal=terminalReason!==null,nextVersion=expectedVersion+1,nextFence=terminal?expectedFence+1:expectedFence,activeId=text(row.active_credential_id),column=timestampColumn(targetState);
     if(!column)throw new Error("INVALID_TRANSITION");
-    const changed=connection.prepare(`UPDATE agent_runs SET state=?,version=?,fence_generation=?,active_credential_id=?,terminal_reason=?,turns_used=turns_used+1,tool_actions_used=tool_actions_used+?,updated_at=?,${column}=COALESCE(${column},?) WHERE id=? AND state=? AND version=? AND fence_generation=? AND active_credential_id=? AND lease_expires_at>?`)
-      .run(targetState,nextVersion,nextFence,terminal?null:activeId,terminalReason,toolActions,now,now,runId,fromState,expectedVersion,expectedFence,activeId,now);
+    const changed=connection.prepare(`UPDATE agent_runs SET state=?,version=?,fence_generation=?,active_credential_id=?,terminal_reason=?,resume_thread_id=COALESCE(?,resume_thread_id),turns_used=turns_used+1,tool_actions_used=tool_actions_used+?,updated_at=?,${column}=COALESCE(${column},?) WHERE id=? AND state=? AND version=? AND fence_generation=? AND active_credential_id=? AND lease_expires_at>?`)
+      .run(targetState,nextVersion,nextFence,terminal?null:activeId,terminalReason,resumeThreadId||null,toolActions,now,now,runId,fromState,expectedVersion,expectedFence,activeId,now);
     if(Number(changed.changes)!==1)throw new Error("FENCE_MISMATCH");if(terminal)revokeCredential(activeId,{roomId:auth.roomId,memberId:auth.memberId},now,connection);
     const event=appendRoomEvent(connection,{roomId:auth.roomId,type:"agent.run.transitioned",actorMemberId:auth.memberId,targetType:"agent-run",targetId:runId,targetMemberId:auth.memberId,causeEventId:text(row.source_event_id),correlationId:`run:${runId}`,commandId,payload:{fromState,toState:targetState,version:nextVersion,fenceGeneration:nextFence,leaseExpiresAt:text(row.lease_expires_at),terminalReason},createdAt:now});
     const updated=connection.prepare("SELECT * FROM agent_runs WHERE id=?").get(runId) as Row;return finishMutation(connection,event,receiptKey,fingerprint,updated,auth,now);
@@ -398,6 +404,19 @@ export function listAgentRuns(auth:AgentRunAuth,limit=100,connection:DatabaseSyn
     const rows=(auth.role==="host"?connection.prepare("SELECT * FROM agent_runs WHERE room_id=? ORDER BY created_at DESC,id DESC LIMIT ?").all(auth.roomId,limit):connection.prepare("SELECT * FROM agent_runs WHERE room_id=? AND member_id=? ORDER BY created_at DESC,id DESC LIMIT ?").all(auth.roomId,auth.memberId,limit)) as Row[],now=new Date().toISOString();
     const runs=rows.map(row=>projectedRunView(row,auth,now,connection));connection.exec("COMMIT");if(events.length)notifyCommittedRoomEvents(events);return runs;
   }catch(error){try{connection.exec("ROLLBACK");}catch{}throw error;}
+}
+
+export function listQueuedAgentWakeups(auth:AgentRunAuth,limit=100,connection:DatabaseSync=database()){
+  const now=new Date().toISOString();
+  if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw new Error("INVALID_INPUT");
+  assertRoomAgent(auth,"run.claim",now,connection);
+  const rows=connection.prepare(`SELECT w.*,e.sequence source_sequence FROM agent_wakeups w JOIN room_events e ON e.id=w.source_event_id
+    WHERE w.room_id=? AND w.target_member_id=? AND w.state='queued' AND (w.expires_at IS NULL OR w.expires_at>?)
+    ORDER BY e.sequence,w.created_at,w.id LIMIT ?`).all(auth.roomId,auth.memberId,now,limit) as Row[];
+  return rows.map(row=>({
+    id:text(row.id),sourceEventId:text(row.source_event_id),sourceSequence:Number(row.source_sequence),wakeupKind:text(row.wakeup_kind),
+    taskId:text(row.task_id)||null,expectedVersion:Number(row.version),expectedFence:Number(row.fence_generation),createdAt:text(row.created_at),
+  }));
 }
 
 export function listOwnAgentRuns(auth:AgentRunAuth,limit=100,connection:DatabaseSync=database()){

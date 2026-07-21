@@ -139,15 +139,19 @@ export function reportConnectorSession(auth: ConnectorAuth, rawInput: ReportConn
     const replay = findCommandReceipt(connection, key, fingerprint);
     if (replay) { connection.exec("COMMIT"); return replayReport(replay); }
     const existing = connection.prepare("SELECT * FROM connector_sessions WHERE credential_id=?").get(auth.credentialId!) as Row | undefined;
+    const prior = existing ? undefined : connection.prepare(`SELECT acked_event_sequence FROM connector_sessions
+      WHERE room_id=? AND member_id=? AND acked_event_sequence IS NOT NULL ORDER BY last_activity_at DESC,rowid DESC LIMIT 1`)
+      .get(auth.roomId, auth.memberId) as Row | undefined;
+    const inheritedAck = prior?.acked_event_sequence === null || prior?.acked_event_sequence === undefined ? null : Number(prior.acked_event_sequence);
     const id = text(existing?.id) || randomUUID(), version = existing ? Number(existing.version) + 1 : 1;
     const runtimeName = matched?.name ?? "", runtimeVersion = matched ? input.runtimeVersion : "";
     if (existing) connection.prepare(`UPDATE connector_sessions SET connector_version=?,runtime_name=?,runtime_version=?,runtime_verified=?,
       codex_available=?,node_supported=?,login_present=?,version=?,started_at=?,last_activity_at=?,ended_at=NULL,end_reason=NULL WHERE id=?`)
       .run(input.connectorVersion, runtimeName, runtimeVersion, matched ? 1 : 0, input.codexAvailable ? 1 : 0, input.nodeSupported ? 1 : 0, input.loginPresent ? 1 : 0, version, now, now, id);
     else connection.prepare(`INSERT INTO connector_sessions(id,room_id,member_id,credential_id,connector_version,runtime_name,runtime_version,runtime_verified,
-      codex_available,node_supported,login_present,version,started_at,last_activity_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      codex_available,node_supported,login_present,version,started_at,last_activity_at,acked_event_sequence) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(id, auth.roomId, auth.memberId, auth.credentialId!, input.connectorVersion, runtimeName, runtimeVersion, matched ? 1 : 0,
-        input.codexAvailable ? 1 : 0, input.nodeSupported ? 1 : 0, input.loginPresent ? 1 : 0, version, now, now);
+        input.codexAvailable ? 1 : 0, input.nodeSupported ? 1 : 0, input.loginPresent ? 1 : 0, version, now, now, inheritedAck);
     const started = appendRoomEvent(connection, { roomId: auth.roomId, type: "connector.session.started", actorMemberId: auth.memberId,
       targetType: "connector-session", targetId: id, targetMemberId: auth.memberId, commandId: input.commandId,
       payload: { connectorVersion: input.connectorVersion, runtimeVerified: !!matched, ...(matched ? { runtimeName, runtimeVersion } : {}) }, createdAt: now });

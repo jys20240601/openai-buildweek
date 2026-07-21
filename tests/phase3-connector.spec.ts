@@ -483,6 +483,55 @@ test("one wakeup runs once, cursor restart skips it, and the next cycle resumes 
   } finally { await Promise.all([room.api.dispose(), member.api.dispose()]); }
 });
 
+test("a replacement connector rekeys one in-flight run and commits no duplicate effect", async () => {
+  const room = await roomFixture("in-flight"), member = await loopMember(room, "in-flight-owner");
+  try {
+    await assign(room, member.memberId, "in-flight-task");
+    const exchange = await member.api.post("/api/agent-launch/exchange", {
+      data: { launchCode: await launch(member, room.code, "in-flight-first-launch"), commandId: "in-flight-exchange" },
+    });
+    expect(exchange).toBeOK();
+    const firstAgent = await exchange.json() as { token: string };
+    const reported = await member.api.post(`/api/rooms/${room.code}/connector`, {
+      headers: bearer(firstAgent.token),
+      data: { connectorVersion: "1.0.0", runtimeName: "codex", runtimeVersion: "1.0.0-test", codexAvailable: true, nodeSupported: true, loginPresent: true, commandId: "in-flight-report" },
+    });
+    expect(reported.status()).toBe(201);
+    const work = await member.api.get(`/api/rooms/${room.code}/runs?limit=100`, { headers: bearer(firstAgent.token) });
+    expect(work).toBeOK();
+    const wakeup = ((await work.json()) as { wakeups: Array<{ id: string; expectedVersion: number; expectedFence: number }> }).wakeups[0];
+    const claimed = await member.api.post(`/api/rooms/${room.code}/runs`, {
+      headers: bearer(firstAgent.token),
+      data: { wakeupId: wakeup.id, expectedVersion: wakeup.expectedVersion, expectedFence: wakeup.expectedFence, commandId: "in-flight-claim" },
+    });
+    expect(claimed.status()).toBe(201);
+    const authority = await claimed.json() as { token: string; run: { id: string; version: number; fenceGeneration: number } };
+    const running = await member.api.patch(`/api/rooms/${room.code}/runs/${authority.run.id}`, {
+      headers: bearer(authority.token),
+      data: { action: "transition", toState: "running", expectedVersion: authority.run.version, expectedFence: authority.run.fenceGeneration, commandId: "in-flight-running", toolActions: 0 },
+    });
+    expect(running).toBeOK();
+    expect(await member.api.delete(`/api/rooms/${room.code}/agent-token`, {
+      headers: bearer(firstAgent.token), data: { commandId: "in-flight-disconnect" },
+    })).toBeOK();
+
+    const replacement = await runConnectorProcess({
+      launchCode: await launch(member, room.code, "in-flight-replacement-launch"),
+      code: room.code,
+      maxMs: 1_000,
+    });
+    expect((await replacement.closed).code).toBe(0);
+    const database = new DatabaseSync(databasePath);
+    try {
+      expect(database.prepare("SELECT COUNT(*) count FROM agent_runs WHERE member_id=?").get(member.memberId)).toMatchObject({ count: 1 });
+      expect(database.prepare("SELECT state,recovery_count,resume_thread_id FROM agent_runs WHERE member_id=?").get(member.memberId))
+        .toMatchObject({ state: "done", recovery_count: 1, resume_thread_id: "019f8208-3610-79a1-a77a-5fba6b0d7557" });
+      expect(database.prepare("SELECT COUNT(*) count FROM room_events e JOIN agent_runs r ON r.id=e.target_id WHERE r.member_id=? AND e.event_type='agent.run.transitioned' AND json_extract(e.payload_json,'$.toState')='done'").get(member.memberId))
+        .toMatchObject({ count: 1 });
+    } finally { database.close(); }
+  } finally { await Promise.all([room.api.dispose(), member.api.dispose()]); }
+});
+
 test("an unresumable explicit handle degrades to one fresh cursor-driven run", async () => {
   const room = await roomFixture("degrade"), member = await loopMember(room, "degrade-owner");
   try {

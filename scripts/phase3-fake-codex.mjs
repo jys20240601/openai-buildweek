@@ -84,7 +84,10 @@ function streamFixture() {
   const fixture = env.WEDIG_FAKE_CODEX_FIXTURE;
   // No fixture, or an empty one, models the required-MCP startup failure: exit non-zero with a
   // completely silent stdout and a diagnostic on stderr only (Pitfall 4).
-  const text = fixture ? readFileSync(fixture, "utf8") : "";
+  let text = fixture ? readFileSync(fixture, "utf8") : "";
+  if (env.WEDIG_FAKE_CODEX_THREAD_ID) {
+    text = text.replaceAll("019f8208-3610-79a1-a77a-5fba6b0d7557", env.WEDIG_FAKE_CODEX_THREAD_ID);
+  }
   if (text.length === 0) {
     finish();
     return;
@@ -120,6 +123,11 @@ async function exec() {
     if (rejected) {
       process.stderr.write(`error: unexpected argument '${rejected}' found\n\nUsage: codex exec resume [OPTIONS] [SESSION_ID]\n`);
       process.exitCode = 2;
+      return;
+    }
+    if (env.WEDIG_FAKE_CODEX_REJECT_RESUME === "1") {
+      process.stderr.write("rollout not found for explicit session id\n");
+      process.exitCode = 1;
       return;
     }
   }

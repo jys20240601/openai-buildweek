@@ -1,4 +1,4 @@
-import { endConnectorSession, listRoomAgents, reportConnectorSession } from "@/lib/connector-session-store";
+import { endConnectorSession, listRoomAgents, reportConnectorSession, touchConnectorSession } from "@/lib/connector-session-store";
 import { authorize, body, caught, text, writeCommandId } from "../../_shared";
 
 export const runtime = "nodejs";
@@ -37,6 +37,21 @@ export async function POST(request: Request, { params }: Context) {
       commandId: writeCommandId(request, input, undefined, true),
     });
     return Response.json(result, { status: result.replayed ? 200 : 201, headers: { "Cache-Control": "no-store" } });
+  } catch (error) {
+    return caught(error);
+  }
+}
+
+export async function PATCH(request: Request, { params }: Context) {
+  try {
+    const { code } = await params, auth = authorize(request, code, "connector.report");
+    if (auth instanceof Response) return auth;
+    const input = await body(request, 2048);
+    if (Object.keys(input).some((key) => key !== "ackedEventSequence")) throw new Error("INVALID_INPUT");
+    const ackedEventSequence = input.ackedEventSequence;
+    if (ackedEventSequence !== undefined && (!Number.isSafeInteger(ackedEventSequence) || Number(ackedEventSequence) < 0)) throw new Error("INVALID_INPUT");
+    return Response.json({ session: touchConnectorSession(auth, ackedEventSequence === undefined ? {} : { ackedEventSequence: Number(ackedEventSequence) }) },
+      { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return caught(error);
   }
