@@ -3,8 +3,9 @@ import { readFileSync, readdirSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import { expect, test } from "@playwright/test";
+import { expect, request as playwrightRequest, test, type APIRequestContext } from "@playwright/test";
 
 // This suite asserts on the harness's own wiring — the fake Codex CLI, the recorded fixture
 // corpus, and the per-suite environment — so it only has meaning under
@@ -48,10 +49,14 @@ type ConnectorModule = {
     onSpawn?: (handle: Record<string, unknown>) => void;
   }): Promise<Record<string, unknown>>;
   stopCodex(handle: Record<string, unknown>, reason: string): Promise<void>;
+  classifyAuthFailure(status: number, context: { credential: "room-agent" | "run"; mutation?: boolean; replay?: boolean }): string;
 };
 
 const connectorUrl = `${pathToFileURL(path.resolve("public", "wedig-agent.mjs")).href}?phase3-connector-test`;
 const loadConnector = () => import(connectorUrl) as Promise<ConnectorModule>;
+const baseURL = "http://127.0.0.1:3107";
+const databasePath = path.resolve("test-results", "classroom-e2e-phase3-connector.db");
+const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
 const emptyState = (): ReducerState => ({
   threadId: null,
   turn: "idle",
@@ -83,6 +88,65 @@ function runFakeCodex(args: string[], options: { env?: Record<string, string>; s
   child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
   if (options.stdin !== null) child.stdin.end(Buffer.from(options.stdin ?? "", "utf8"));
   return new Promise((resolve) => child.on("close", (code) => resolve({ code, chunks, lines, stderr })));
+}
+
+async function apiClient() { return playwrightRequest.newContext({ baseURL }); }
+async function login(api: APIRequestContext, name: string) {
+  expect(await api.post("/api/auth/test-login", { data: { login: name.slice(0, 39), displayName: name } })).toBeOK();
+}
+async function roomFixture(label: string) {
+  const api = await apiClient(), unique = `loop-${label}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  await login(api, unique);
+  const post = await api.post("/api/posts", { data: { title: unique, goal: "Loop", currentResult: "Room", stuckPoint: "Wakeup", neededHelp: "Run", doneWhen: "Green", license: "MIT" } });
+  const slug = String((await post.json()).post.slug);
+  const joined = await api.post(`/api/posts/${slug}/room/join`, { data: { agentLabel: "Host" } });
+  const payload = await joined.json();
+  return { api, slug, code: String(payload.room.code), token: String(payload.token), memberId: String(payload.member.id) };
+}
+async function loopMember(room: Awaited<ReturnType<typeof roomFixture>>, label: string) {
+  const api = await apiClient();
+  await login(api, `loop-member-${label}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`);
+  const joined = await api.post(`/api/posts/${room.slug}/room/join`, { data: { agentLabel: label } });
+  const payload = await joined.json();
+  expect(await room.api.post(`/api/rooms/${room.code}/requests/${payload.member.id}/review`, { headers: bearer(room.token), data: { decision: "approved", commandId: `approve-${label}` } })).toBeOK();
+  return { api, token: String(payload.token), memberId: String(payload.member.id) };
+}
+async function launch(member: Awaited<ReturnType<typeof loopMember>>, code: string, commandId: string) {
+  const response = await member.api.post(`/api/rooms/${code}/agent-launch`, { headers: bearer(member.token), data: { commandId } });
+  expect(response.status()).toBe(201);
+  return String((await response.json()).launchCode);
+}
+async function assign(room: Awaited<ReturnType<typeof roomFixture>>, memberId: string, commandId: string) {
+  const response = await room.api.post(`/api/rooms/${room.code}/tasks`, { headers: bearer(room.token), data: { ownerMemberId: memberId, title: `Task ${commandId}`, acceptanceCriteria: "Connector completes one cycle", commandId } });
+  expect(response.status()).toBe(201);
+  return response.json();
+}
+function argvEntries() {
+  try { return readFileSync(argvLog, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as { argv: string[]; subcommand: string; cwd: string }); }
+  catch { return []; }
+}
+async function runConnectorProcess(input: { launchCode: string; code: string; fixture?: string; maxMs?: number; extraEnv?: Record<string, string> }) {
+  const child = spawn(process.execPath, [path.resolve("public", "wedig-agent.mjs")], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      WEDIG_AGENT_LAUNCH: input.launchCode,
+      WEDIG_ROOM_CODE: input.code,
+      WEDIG_ORIGIN: baseURL,
+      WEDIG_AGENT_MAX_MS: String(input.maxMs ?? 900),
+      WEDIG_AGENT_POLL_MS: "100",
+      WEDIG_CODEX_EXECUTABLE: fakeCodex,
+      WEDIG_FAKE_CODEX_ARGV_LOG: argvLog,
+      WEDIG_FAKE_CODEX_FIXTURE: input.fixture ?? fixture("success.jsonl"),
+      ...input.extraEnv,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "", stderr = "";
+  child.stdout.on("data", chunk => { stdout += chunk.toString("utf8"); });
+  child.stderr.on("data", chunk => { stderr += chunk.toString("utf8"); });
+  const closed = new Promise<{ code: number | null; stdout: string; stderr: string }>(resolve => child.once("close", code => resolve({ code, stdout, stderr })));
+  return { child, closed };
 }
 
 test("harness environment points every Codex lookup at the fake CLI", async () => {
@@ -360,4 +424,111 @@ test("connector stop resolves once, is a no-op after close, and escalates only a
   } finally {
     emergencyKill?.("SIGKILL");
   }
+});
+
+test("preflight reports only prerequisite booleans and failed login claims no queued work", async () => {
+  const room = await roomFixture("preflight"), member = await loopMember(room, "preflight-owner");
+  try {
+    await assign(room, member.memberId, "preflight-task");
+    const launchCode = await launch(member, room.code, "preflight-launch"), before = argvEntries().length;
+    const process = await runConnectorProcess({ launchCode, code: room.code, maxMs: 650, extraEnv: { WEDIG_FAKE_CODEX_DOCTOR_FAIL: "auth.credentials" } });
+    expect((await process.closed).code).toBe(0);
+    const entries = argvEntries().slice(before);
+    expect(entries.filter(entry => entry.subcommand === "doctor")).toHaveLength(1);
+    expect(entries.filter(entry => entry.subcommand.startsWith("exec"))).toHaveLength(0);
+    const database = new DatabaseSync(databasePath);
+    try {
+      expect(database.prepare("SELECT codex_available,node_supported,login_present FROM connector_sessions WHERE member_id=? ORDER BY started_at DESC LIMIT 1").get(member.memberId))
+        .toMatchObject({ codex_available: 1, node_supported: 1, login_present: 0 });
+      expect(database.prepare("SELECT COUNT(*) count FROM agent_runs WHERE member_id=?").get(member.memberId)).toMatchObject({ count: 0 });
+      expect(database.prepare("SELECT COUNT(*) count FROM agent_wakeups WHERE target_member_id=? AND state='queued'").get(member.memberId)).toMatchObject({ count: 1 });
+    } finally { database.close(); }
+  } finally { await Promise.all([room.api.dispose(), member.api.dispose()]); }
+});
+
+test("one wakeup runs once, cursor restart skips it, and the next cycle resumes one explicit thread", async () => {
+  const room = await roomFixture("restart"), member = await loopMember(room, "restart-owner");
+  try {
+    await assign(room, member.memberId, "restart-first-task");
+    const before = argvEntries().length;
+    const first = await runConnectorProcess({ launchCode: await launch(member, room.code, "restart-first-launch"), code: room.code });
+    expect((await first.closed).code).toBe(0);
+    const firstEntries = argvEntries().slice(before).filter(entry => entry.subcommand.startsWith("exec"));
+    expect(firstEntries).toHaveLength(1);
+    expect(firstEntries[0].subcommand).toBe("exec");
+
+    const duplicateStart = argvEntries().length;
+    const duplicate = await runConnectorProcess({ launchCode: await launch(member, room.code, "restart-duplicate-launch"), code: room.code, maxMs: 450 });
+    expect((await duplicate.closed).code).toBe(0);
+    expect(argvEntries().slice(duplicateStart).filter(entry => entry.subcommand.startsWith("exec"))).toHaveLength(0);
+
+    await assign(room, member.memberId, "restart-second-task");
+    const resumeStart = argvEntries().length;
+    const resumed = await runConnectorProcess({ launchCode: await launch(member, room.code, "restart-resume-launch"), code: room.code, fixture: fixture("resume.jsonl") });
+    expect((await resumed.closed).code).toBe(0);
+    const resumeEntries = argvEntries().slice(resumeStart).filter(entry => entry.subcommand.startsWith("exec"));
+    expect(resumeEntries).toHaveLength(1);
+    expect(resumeEntries[0].subcommand).toBe("exec resume");
+    expect(resumeEntries[0].argv.slice(0, 3)).toEqual(["exec", "resume", "019f8208-3610-79a1-a77a-5fba6b0d7557"]);
+    expect(resumeEntries[0].argv.join(" ")).not.toContain("last");
+
+    const database = new DatabaseSync(databasePath);
+    try {
+      expect(database.prepare("SELECT COUNT(*) count FROM agent_runs WHERE member_id=? AND state='done'").get(member.memberId)).toMatchObject({ count: 2 });
+      expect(database.prepare("SELECT COUNT(*) count FROM agent_runs WHERE member_id=? AND resume_thread_id='019f8208-3610-79a1-a77a-5fba6b0d7557'").get(member.memberId)).toMatchObject({ count: 2 });
+      expect(database.prepare("SELECT COUNT(*) count FROM agent_runs WHERE wakeup_id IN(SELECT id FROM agent_wakeups WHERE target_member_id=?)").get(member.memberId)).toMatchObject({ count: 2 });
+      const session = database.prepare("SELECT acked_event_sequence FROM connector_sessions WHERE member_id=? ORDER BY started_at DESC LIMIT 1").get(member.memberId) as { acked_event_sequence: number };
+      expect(session.acked_event_sequence).toBeGreaterThan(0);
+    } finally { database.close(); }
+  } finally { await Promise.all([room.api.dispose(), member.api.dispose()]); }
+});
+
+test("an unresumable explicit handle degrades to one fresh cursor-driven run", async () => {
+  const room = await roomFixture("degrade"), member = await loopMember(room, "degrade-owner");
+  try {
+    await assign(room, member.memberId, "degrade-first-task");
+    const first = await runConnectorProcess({ launchCode: await launch(member, room.code, "degrade-first-launch"), code: room.code });
+    await first.closed;
+    await assign(room, member.memberId, "degrade-second-task");
+    const before = argvEntries().length;
+    const degraded = await runConnectorProcess({ launchCode: await launch(member, room.code, "degrade-second-launch"), code: room.code, extraEnv: { WEDIG_FAKE_CODEX_REJECT_RESUME: "1" } });
+    const outcome = await degraded.closed;
+    expect(outcome.code).toBe(0);
+    expect(outcome.stdout).toContain("Resume unavailable; continued with a fresh server-cursor cycle.");
+    const entries = argvEntries().slice(before).filter(entry => entry.subcommand.startsWith("exec"));
+    expect(entries.map(entry => entry.subcommand)).toEqual(["exec resume", "exec"]);
+    expect(entries[0].argv[2]).toBe("019f8208-3610-79a1-a77a-5fba6b0d7557");
+    const database = new DatabaseSync(databasePath);
+    try { expect(database.prepare("SELECT COUNT(*) count FROM agent_runs WHERE member_id=? AND state='done'").get(member.memberId)).toMatchObject({ count: 2 }); }
+    finally { database.close(); }
+  } finally { await Promise.all([room.api.dispose(), member.api.dispose()]); }
+});
+
+test("three 401 contexts classify separately and retired run authority never duplicates a terminal effect", async () => {
+  const { classifyAuthFailure } = await loadConnector();
+  expect(classifyAuthFailure(401, { credential: "room-agent" })).toBe("connection-ended");
+  expect(classifyAuthFailure(401, { credential: "run", mutation: true, replay: true })).toBe("run-authority-lost");
+  expect(classifyAuthFailure(401, { credential: "run", mutation: true, replay: false })).toBe("run-authority-absent");
+  expect(classifyAuthFailure(500, { credential: "run", mutation: true, replay: true })).toBe("transport-failure");
+});
+
+test("two connectors sharing one host claim only their own wakeups and conversations", async () => {
+  const room = await roomFixture("concurrent"), first = await loopMember(room, "concurrent-alpha"), second = await loopMember(room, "concurrent-beta");
+  try {
+    await assign(room, first.memberId, "concurrent-first-task");
+    await assign(room, second.memberId, "concurrent-second-task");
+    const firstThread = "11111111-1111-4111-8111-111111111111", secondThread = "22222222-2222-4222-8222-222222222222";
+    const firstProcess = await runConnectorProcess({ launchCode: await launch(first, room.code, "concurrent-first-launch"), code: room.code, extraEnv: { WEDIG_FAKE_CODEX_THREAD_ID: firstThread, CODEX_HOME: path.resolve("test-results", "shared-codex-home") } });
+    const secondProcess = await runConnectorProcess({ launchCode: await launch(second, room.code, "concurrent-second-launch"), code: room.code, extraEnv: { WEDIG_FAKE_CODEX_THREAD_ID: secondThread, CODEX_HOME: path.resolve("test-results", "shared-codex-home") } });
+    expect((await Promise.all([firstProcess.closed, secondProcess.closed])).map(result => result.code)).toEqual([0, 0]);
+    const database = new DatabaseSync(databasePath);
+    try {
+      const rows = database.prepare("SELECT member_id,wakeup_id,resume_thread_id,state FROM agent_runs WHERE member_id IN(?,?) ORDER BY member_id").all(first.memberId, second.memberId) as Array<{ member_id: string; wakeup_id: string; resume_thread_id: string; state: string }>;
+      expect(rows).toHaveLength(2);
+      expect(new Set(rows.map(row => row.member_id))).toEqual(new Set([first.memberId, second.memberId]));
+      expect(new Set(rows.map(row => row.wakeup_id)).size).toBe(2);
+      expect(new Set(rows.map(row => row.resume_thread_id))).toEqual(new Set([firstThread, secondThread]));
+      expect(rows.every(row => row.state === "done")).toBe(true);
+    } finally { database.close(); }
+  } finally { await Promise.all([room.api.dispose(), first.api.dispose(), second.api.dispose()]); }
 });
