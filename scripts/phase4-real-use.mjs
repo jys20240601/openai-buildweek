@@ -330,12 +330,13 @@ async function inspectPublicResult(origin, slug, artifact) {
     if ((await context.cookies()).length !== 0) throw new Error("Public browser context unexpectedly has cookies");
     const page = await context.newPage();
     const resultUrl = `${origin}/posts/${encodeURIComponent(slug)}/result`;
-    const response = await page.goto(resultUrl, { waitUntil: "networkidle", timeout: 30_000 });
+    const response = await page.goto(resultUrl, { waitUntil: "domcontentloaded", timeout: 30_000 });
     if (!response?.ok()) throw new Error(`Public Results route failed (${response?.status() || 0})`);
     const final = new URL(page.url());
     if (final.origin !== origin || final.pathname !== `/posts/${slug}/result`) throw new Error("Public Results route redirected unexpectedly");
     const dossiers = page.locator('[data-testid="public-artifact-dossier"]');
     const dossier = dossiers.filter({ hasText: String(artifact.fileName) });
+    await dossier.waitFor({ state: "visible", timeout: 30_000 });
     if (await dossier.count() !== 1) throw new Error("Expected public dossier was not rendered exactly once");
     const textContent = await dossier.innerText();
     const expectedText = [artifact.fileName, artifact.sha256, artifact.authorName, `r${artifact.revisionNumber}`];
