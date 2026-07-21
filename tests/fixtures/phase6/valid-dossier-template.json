@@ -3,8 +3,10 @@
   "scenarioId": "TYP-SW-WEDIG",
   "scenarioVersion": 1,
   "scenarioManifestSha256": "__SCENARIO_SHA256__",
+  "issuedContractSha256": "__ISSUED_SHA256__",
   "rubricSha256": "__RUBRIC_SHA256__",
   "status": "completed",
+  "claimStatus": "approved",
   "identities": {
     "host": {
       "personAlias": "person-host-001",
@@ -37,21 +39,35 @@
     "eventType": "artifact.publication_decided",
     "eventRef": "event:terminal-001",
     "eventSequence": 42,
-    "occurredAt": "2026-07-22T00:12:00.000Z"
+    "occurredAt": "2026-07-22T00:12:00.000Z",
+    "stopCondition": "published",
+    "humanDecisionRef": "publication:publication-001"
   },
   "attempts": {
     "denominator": 1,
+    "registeredDenominator": 1,
     "succeeded": 1,
     "failed": 0,
+    "blocked": 0,
+    "interrupted": 0,
+    "rejected": 0,
+    "ledgerEvidenceRef": "ledger:TYP-SW-WEDIG",
+    "ledgerSha256": "__LEDGER_SHA256__",
     "records": [
       {
         "attemptId": "attempt-001",
+        "sequence": 1,
         "status": "succeeded",
         "startedAt": "2026-07-22T00:01:00.000Z",
         "endedAt": "2026-07-22T00:12:00.000Z",
         "terminalEventType": "artifact.publication_decided",
+        "stopCondition": "published",
         "allowedHumanInterventions": ["start-or-stop-recorder", "approve-governed-room-action"],
-        "failureClass": null
+        "failureClass": null,
+        "previousDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "recordDigest": "__RECORD_SHA256__",
+        "taskAlias": "task-001",
+        "runAlias": "run-001"
       }
     ]
   },
@@ -73,7 +89,8 @@
     "evidenceRef": "review:review-001"
   },
   "versionBinding": {
-    "state": "frozen",
+    "state": "issued",
+    "issuedAt": "2026-07-22T01:00:00.000Z",
     "releaseId": "release-phase5-001",
     "sourceCommit": "1111111111111111111111111111111111111111",
     "evidenceCommit": "2222222222222222222222222222222222222222",
@@ -187,6 +204,12 @@
       "rejected": 0,
       "accepted": 0
     }
+  },
+  "injections": {
+    "seededDefect": null,
+    "permission": null,
+    "forgery": null,
+    "recovery": null
   },
   "claims": [
     {

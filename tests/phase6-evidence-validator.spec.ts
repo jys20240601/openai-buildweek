@@ -1,9 +1,8 @@
-import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
+import { createPhase6Fixture } from "./fixtures/phase6/dossier-fixture";
 
 test.describe.configure({ mode: "serial" });
 
@@ -12,9 +11,10 @@ const validatorPath = path.join(repositoryRoot, "scripts", "phase6-evidence-vali
 const scenariosPath = path.join(repositoryRoot, "evaluation", "scenarios-v1.json");
 const rubricPath = path.join(repositoryRoot, "evaluation", "rubric-v1.json");
 const dossierTemplatePath = path.join(repositoryRoot, "tests", "fixtures", "phase6", "valid-dossier-template.json");
-const testRoot = mkdtempSync(path.join(tmpdir(), "wedig-phase6-validator-"));
+mkdirSync(path.join(repositoryRoot, "test-results"), { recursive: true });
+const testRoot = mkdtempSync(path.join(repositoryRoot, "test-results", "wedig-phase6-validator-"));
 
-type RunResult = ReturnType<typeof spawnSync>;
+type RunResult = SpawnSyncReturns<string>;
 type Scenario = {
   id: string;
   category: string;
@@ -43,12 +43,17 @@ type Dossier = {
   claims: Array<{ kind: string; statement: string; observed: unknown }>;
 };
 
-function sha256(file: string) {
-  return createHash("sha256").update(readFileSync(file)).digest("hex");
-}
+const fixture = createPhase6Fixture({
+  root: repositoryRoot,
+  outputRoot: testRoot,
+  templatePath: dossierTemplatePath,
+  scenariosPath,
+  rubricPath,
+});
 
 function run(args: string[]): RunResult {
-  return spawnSync(process.execPath, [validatorPath, ...args], {
+  const resolved = args[0] === "dossier" && !args.includes("--issued") ? [...args, "--issued", fixture.issuedPath] : args;
+  return spawnSync(process.execPath, [validatorPath, ...resolved], {
     cwd: repositoryRoot,
     encoding: "utf8",
     maxBuffer: 2 * 1024 * 1024,
@@ -66,10 +71,7 @@ function scenarioManifest() {
 }
 
 function dossier() {
-  const source = readFileSync(dossierTemplatePath, "utf8")
-    .replaceAll("__SCENARIO_SHA256__", sha256(scenariosPath))
-    .replaceAll("__RUBRIC_SHA256__", sha256(rubricPath));
-  return JSON.parse(source) as Dossier;
+  return fixture.dossier() as unknown as Dossier;
 }
 
 function expectRejected(result: RunResult, code: string) {
@@ -152,7 +154,7 @@ test("dossier rejects unfrozen versions, incomplete denominator, missing uncerta
   const cases: Array<{ name: string; code: string; mutate: (value: Dossier) => void }> = [
     { name: "not-frozen", code: "DOSSIER_VERSION_STATE", mutate: (value) => { value.versionBinding.state = "candidate"; } },
     { name: "rubric-drift", code: "DOSSIER_RUBRIC_BINDING", mutate: (value) => { value.versionBinding.versions.rubric = "post-hoc-rubric"; } },
-    { name: "attempt-denominator", code: "DOSSIER_ATTEMPT_DENOMINATOR", mutate: (value) => { value.attempts.denominator = 2; } },
+    { name: "attempt-denominator", code: "DOSSIER_ATTEMPT_LEDGER", mutate: (value) => { value.attempts.denominator = 2; } },
     { name: "uncertainty", code: "DOSSIER_UNCERTAINTY_REASON", mutate: (value) => { value.evaluation.criteria[0].uncertainty.reason = ""; } },
     { name: "confirmation", code: "DOSSIER_HUMAN_CONFIRMATION", mutate: (value) => { value.evaluation.humanConfirmation.decision = "rejected"; } },
     { name: "limitations", code: "DOSSIER_LIMITATIONS", mutate: (value) => { value.evaluation.humanConfirmation.limitations = []; } },
@@ -194,6 +196,8 @@ test("multiplier gate accepts only the exact matched baseline with both attempt 
     unit: "milliseconds",
     baselineAttemptDenominator: 1,
     wedigAttemptDenominator: 1,
+    baselineEvidenceRef: "metric:baseline-sw",
+    wedigEvidenceRef: "metric:wedig-sw",
   };
   const accepted = run(["dossier", "--input", writeJson("claim-supported-multiplier", value)]);
   expect(accepted.status, accepted.stderr).toBe(0);

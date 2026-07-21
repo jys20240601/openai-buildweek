@@ -1,9 +1,9 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
+import { createPhase6Fixture } from "./fixtures/phase6/dossier-fixture";
 
 test.describe.configure({ mode: "serial" });
 
@@ -12,7 +12,8 @@ const validator = path.join(root, "scripts", "phase6-evidence-validator.mjs");
 const scenariosFile = path.join(root, "evaluation", "scenarios-v1.json");
 const rubricFile = path.join(root, "evaluation", "rubric-v1.json");
 const dossierTemplate = path.join(root, "tests", "fixtures", "phase6", "valid-dossier-template.json");
-const outputRoot = mkdtempSync(path.join(tmpdir(), "phase6-remediation-red-"));
+mkdirSync(path.join(root, "test-results"), { recursive: true });
+const outputRoot = mkdtempSync(path.join(root, "test-results", "phase6-remediation-"));
 
 type Json = Record<string, unknown>;
 type Result = SpawnSyncReturns<string>;
@@ -32,19 +33,24 @@ function write(name: string, value: unknown) {
 }
 
 function run(args: string[]): Result {
-  return spawnSync(process.execPath, [validator, ...args], {
+  const resolved = args[0] === "dossier" && !args.includes("--issued") ? [...args, "--issued", fixture.issuedPath] : args;
+  return spawnSync(process.execPath, [validator, ...resolved], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 2 * 1024 * 1024,
   });
 }
 
+const fixture = createPhase6Fixture({
+  root,
+  outputRoot,
+  templatePath: dossierTemplate,
+  scenariosPath: scenariosFile,
+  rubricPath: rubricFile,
+});
+
 function dossier() {
-  return JSON.parse(
-    readFileSync(dossierTemplate, "utf8")
-      .replaceAll("__SCENARIO_SHA256__", hash(scenariosFile))
-      .replaceAll("__RUBRIC_SHA256__", hash(rubricFile)),
-  ) as Json;
+  return fixture.dossier();
 }
 
 function nested(value: Json, key: string) {
@@ -62,7 +68,7 @@ function expectRejected(result: Result, code: string) {
 
 test.afterAll(() => rmSync(outputRoot, { recursive: true, force: true }));
 
-test("RED issued contract mode binds an exact frozen release and draft digest", () => {
+test("issued contract mode binds an exact frozen release and draft digest", () => {
   const issued = structuredClone(json(scenariosFile));
   issued.schemaVersion = "wedig.phase6.scenarios-issued.v1";
   issued.status = "issued";
@@ -84,7 +90,7 @@ test("RED issued contract mode binds an exact frozen release and draft digest", 
   expect(result.status, result.stderr).toBe(0);
 });
 
-test("RED matched fairness rejects stop-condition drift and requires executable fairness fields", () => {
+test("matched fairness rejects stop-condition drift and requires executable fairness fields", () => {
   const manifest = json(scenariosFile);
   const scenarios = list(manifest, "scenarios");
   for (const scenario of scenarios) {
@@ -101,7 +107,7 @@ test("RED matched fairness rejects stop-condition drift and requires executable 
   expectRejected(run(["contract", "--scenarios", write("fairness-drift", manifest)]), "CONTRACT_MATCHED_PAIR_DRIFT");
 });
 
-test("RED dossier rejects self-reported evidence and simultaneous failed-record denominator deletion", () => {
+test("dossier rejects self-reported evidence and simultaneous failed-record denominator deletion", () => {
   const selfReported = dossier();
   nested(selfReported, "artifact").sha256 = "9".repeat(64);
   const artifactEntry = list(selfReported, "evidenceIndex").find((entry) => entry.kind === "artifact");
@@ -109,32 +115,94 @@ test("RED dossier rejects self-reported evidence and simultaneous failed-record 
   artifactEntry!.sha256 = "9".repeat(64);
   expectRejected(run(["dossier", "--input", write("self-reported", selfReported)]), "DOSSIER_EVIDENCE_SOURCE");
 
+  const simultaneousForge = dossier();
+  const forgedArtifact = nested(simultaneousForge, "artifact");
+  const forgedEntry = list(simultaneousForge, "evidenceIndex").find((entry) => entry.kind === "artifact");
+  expect(forgedEntry).toBeDefined();
+  const forgedPath = path.resolve(root, nested(forgedEntry!, "source").path as string);
+  const forgedBytes = Buffer.from("forged artifact bytes\n");
+  writeFileSync(forgedPath, forgedBytes);
+  forgedArtifact.sha256 = hash(forgedPath);
+  forgedArtifact.byteSize = forgedBytes.byteLength;
+  forgedEntry!.sha256 = forgedArtifact.sha256;
+  forgedEntry!.byteSize = forgedBytes.byteLength;
+  expectRejected(run(["dossier", "--input", write("simultaneous-forge", simultaneousForge)]), "DOSSIER_TERMINAL_EVENT");
+
+  const fakeCitation = dossier();
+  const fakeTaskPath = path.join(outputRoot, "evidence", "fake-task.json");
+  const fakeTaskBytes = Buffer.from("{\"unrelated\":true}\n");
+  writeFileSync(fakeTaskPath, fakeTaskBytes);
+  list(fakeCitation, "evidenceIndex").push({
+    ref: "task:unrelated",
+    kind: "task",
+    sha256: hash(fakeTaskPath),
+    byteSize: fakeTaskBytes.byteLength,
+    revision: 1,
+    source: { type: "local", path: path.relative(root, fakeTaskPath).replaceAll(path.sep, "/") },
+  });
+  const processCriterion = (nested(fakeCitation, "evaluation").criteria as Json[])[0];
+  const taskCitation = (processCriterion.citations as Json[]).find((citation) => citation.kind === "task");
+  expect(taskCitation).toBeDefined();
+  taskCitation!.ref = "task:unrelated";
+  expectRejected(run(["dossier", "--input", write("fake-citation", fakeCitation)]), "DOSSIER_CITATION_SEMANTICS");
+
   const deletedFailure = dossier();
   const attempts = nested(deletedFailure, "attempts");
+  (attempts.records as Json[]).push({
+    attemptId: "attempt-002",
+    sequence: 2,
+    status: "failed",
+    startedAt: "2026-07-22T00:13:00.000Z",
+    endedAt: "2026-07-22T00:14:00.000Z",
+    terminalEventType: "run.failed",
+    stopCondition: "failed",
+    allowedHumanInterventions: [],
+    failureClass: "preregistered-stop",
+    previousDigest: "0".repeat(64),
+    recordDigest: "0".repeat(64),
+    taskAlias: "task-001",
+    runAlias: "run-002",
+  });
+  attempts.denominator = 2;
+  attempts.registeredDenominator = 2;
+  attempts.failed = 1;
+  fixture.syncAttemptLedger(deletedFailure);
+  (attempts.records as Json[]).pop();
   attempts.denominator = 1;
+  attempts.registeredDenominator = 1;
   attempts.succeeded = 1;
   attempts.failed = 0;
   expectRejected(run(["dossier", "--input", write("deleted-failure", deletedFailure)]), "DOSSIER_ATTEMPT_LEDGER");
 });
 
-test("RED failure observations remain valid but are not claim-approved", () => {
+test("failure observations remain valid but are not claim-approved", () => {
   const value = dossier();
   nested(value, "terminalOutcome").state = "failed";
   nested(value, "terminalOutcome").eventType = "run.failed";
+  nested(value, "terminalOutcome").stopCondition = "failed";
+  nested(value, "terminalOutcome").humanDecisionRef = null;
   value.claimStatus = "observed-failure";
+  value.claims = [];
   const attempts = nested(value, "attempts");
   attempts.succeeded = 0;
   attempts.failed = 1;
   const record = (attempts.records as Json[])[0];
   record.status = "failed";
   record.terminalEventType = "run.failed";
+  record.stopCondition = "failed";
   record.failureClass = "preregistered-stop";
+  const evaluation = nested(value, "evaluation");
+  nested(evaluation, "humanConfirmation").decision = "rejected";
+  const firstCriterion = (evaluation.criteria as Json[])[0];
+  ((firstCriterion.checks as Json[])[0]).status = "failed";
+  fixture.syncAttemptLedger(value);
+  fixture.syncTerminalEvidence(value);
   const result = run(["dossier", "--input", write("failure-observation", value)]);
   expect(result.status, result.stderr).toBe(0);
   expect(JSON.parse(result.stdout)).toMatchObject({ claimStatus: "observed-failure" });
 });
 
-test("RED role axes, terminal semantics, human publication, and ten-times wording fail closed", () => {
+test("role axes, terminal semantics, human publication, and ten-times wording fail closed", () => {
   const role = dossier();
   const identities = nested(role, "identities");
   nested(identities, "evaluator").githubAlias = nested(identities, "producer").githubAlias;
@@ -150,7 +218,7 @@ test("RED role axes, terminal semantics, human publication, and ten-times wordin
   expectRejected(run(["dossier", "--input", write("ten-times", wording)]), "UNSUPPORTED_MULTIPLIER_CLAIM");
 });
 
-test("RED adversarial and recovery contracts require exact proof variants", () => {
+test("adversarial and recovery contracts require exact proof variants", () => {
   const manifest = json(scenariosFile);
   const scenarios = list(manifest, "scenarios");
   const seeded = scenarios.find((scenario) => scenario.id === "ADV-GSFORGE-SEEDED");
@@ -165,7 +233,7 @@ test("RED adversarial and recovery contracts require exact proof variants", () =
   expect(recovery).toEqual(expect.objectContaining({ requiredProofs: ["interrupted-at", "recovered-at", "same-task-identity", "failure-record", "recovery-record"] }));
 });
 
-test("RED Phase 6 is part of test:release and adversarial plan waits for interruption evidence", () => {
+test("Phase 6 is part of test:release and adversarial plan waits for interruption evidence", () => {
   const packageJson = json(path.join(root, "package.json"));
   const scripts = nested(packageJson, "scripts");
   expect(scripts["test:phase6"]).toContain("phase6-evidence");

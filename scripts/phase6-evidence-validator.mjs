@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -12,10 +12,23 @@ const COMMIT = /^[a-f0-9]{40}$/;
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 const CATEGORIES = ["typical", "edge", "adversarial"];
 const DOMAINS = ["software-development", "game-development", "unreal-engine", "devgamm", "gsforge"];
-const TERMINAL_STATES = ["published", "blocked", "failed"];
-const ATTEMPT_STATES = ["succeeded", "failed"];
-const EVIDENCE_KINDS = ["event", "task", "artifact", "review", "publication", "release", "scenario", "rubric"];
+const TERMINAL_STATES = ["published", "blocked", "failed", "interrupted", "rejected"];
+const ATTEMPT_STATES = ["succeeded", "failed", "blocked", "interrupted", "rejected"];
+const EVIDENCE_KINDS = [
+  "event", "task", "artifact", "review", "publication", "release", "scenario", "rubric",
+  "attempt-ledger", "baseline-metric", "wedig-metric", "injection",
+];
 const VERSION_KEYS = ["app", "connector", "node", "codex", "modelPolicy", "schema", "rubric"];
+const FAIRNESS_KEYS = [
+  "domain", "preregisteredInput", "timeBudgetMs", "acceptanceCriteria", "artifactDefinition",
+  "reviewRequirement", "publicationRequirement", "stopConditions", "allowedInterventions", "measurements",
+];
+const REQUIRED_PROOFS = new Map([
+  ["EDG-DEVGAMM-RECOVERY", ["interrupted-at", "recovered-at", "same-task-identity", "failure-record", "recovery-record"]],
+  ["ADV-GSFORGE-SEEDED", ["defective-revision-sha", "defective-review", "pre-fix-publication", "corrected-revision-sha", "corrected-review", "final-publication"]],
+  ["ADV-DEVGAMM-PERMISSION", ["cross-room-rejection", "self-review-rejection"]],
+  ["ADV-GSFORGE-FORGERY", ["checksum-forgery-rejection", "revision-forgery-rejection", "citation-forgery-rejection", "original-acceptance"]],
+]);
 
 class EvidenceValidationError extends Error {
   constructor(code) {
@@ -77,6 +90,10 @@ function digestBytes(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+function equal(left, right) {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
 function readJson(file, code) {
   let bytes;
   let value;
@@ -99,11 +116,24 @@ function nullReleaseBinding(value) {
   if (VERSION_KEYS.some((key) => versions[key] !== null)) reject("CONTRACT_BINDING_PREMATURE");
 }
 
+function validateFairnessFields(value, prefix) {
+  integer(value.timeBudgetMs, `${prefix}_TIME_BUDGET`, 1);
+  stringArray(value.acceptanceCriteria, `${prefix}_ACCEPTANCE`, { nonempty: true });
+  const artifact = exactKeys(value.artifactDefinition, ["mediaType", "requiredEvidence", "outcome"], `${prefix}_ARTIFACT_KEYS`);
+  string(artifact.mediaType, `${prefix}_ARTIFACT_MEDIA`);
+  stringArray(artifact.requiredEvidence, `${prefix}_ARTIFACT_EVIDENCE`, { nonempty: true });
+  string(artifact.outcome, `${prefix}_ARTIFACT_OUTCOME`);
+  if (value.reviewRequirement !== "independent-person-github-agent" || value.publicationRequirement !== "human-host-decision") {
+    reject(`${prefix}_GOVERNANCE`);
+  }
+}
+
 function validateScenarioShape(value) {
   const scenario = exactKeys(value, [
     "id", "version", "category", "domain", "title", "intent", "executionMode", "matchedPairId",
-    "preregisteredInput", "stopConditions", "allowedInterventions", "expectedEvidence", "attack",
-    "seededDefect", "interruption", "measurements", "claimBoundary",
+    "preregisteredInput", "timeBudgetMs", "acceptanceCriteria", "artifactDefinition", "reviewRequirement",
+    "publicationRequirement", "stopConditions", "allowedInterventions", "expectedEvidence", "requiredProofs",
+    "attack", "seededDefect", "interruption", "measurements", "claimBoundary",
   ], "SCENARIO_KEYS");
   string(scenario.id, "SCENARIO_ID");
   integer(scenario.version, "SCENARIO_VERSION", 1);
@@ -114,9 +144,12 @@ function validateScenarioShape(value) {
   if (scenario.executionMode !== "wedig") reject("SCENARIO_EXECUTION_MODE");
   if (scenario.matchedPairId !== null) string(scenario.matchedPairId, "SCENARIO_MATCHED_PAIR");
   string(scenario.preregisteredInput, "SCENARIO_INPUT");
+  validateFairnessFields(scenario, "SCENARIO");
   stringArray(scenario.stopConditions, "SCENARIO_STOP_CONDITIONS", { nonempty: true });
   stringArray(scenario.allowedInterventions, "SCENARIO_INTERVENTIONS", { nonempty: true });
   stringArray(scenario.expectedEvidence, "SCENARIO_EXPECTED_EVIDENCE", { nonempty: true });
+  const requiredProofs = stringArray(scenario.requiredProofs, "SCENARIO_REQUIRED_PROOFS");
+  if (!equal(requiredProofs, REQUIRED_PROOFS.get(scenario.id) ?? [])) reject("SCENARIO_REQUIRED_PROOFS");
   stringArray(scenario.measurements, "SCENARIO_MEASUREMENTS", { nonempty: true });
   string(scenario.claimBoundary, "SCENARIO_CLAIM_BOUNDARY");
   if (/\b(?:x\s*10|10\s*[x×])\b/i.test(scenario.claimBoundary)) reject("SCENARIO_PRECOMMITTED_MULTIPLIER");
@@ -144,6 +177,7 @@ function validateScenarioShape(value) {
 function validateBaselineArmShape(value) {
   const arm = exactKeys(value, [
     "id", "matchedPairId", "pairedScenarioId", "domain", "executionMode", "preregisteredInput",
+    "timeBudgetMs", "acceptanceCriteria", "artifactDefinition", "reviewRequirement", "publicationRequirement",
     "stopConditions", "allowedInterventions", "measurements", "claimBoundary",
   ], "BASELINE_ARM_KEYS");
   string(arm.id, "BASELINE_ARM_ID");
@@ -151,6 +185,7 @@ function validateBaselineArmShape(value) {
   string(arm.pairedScenarioId, "BASELINE_SCENARIO_ID");
   if (!DOMAINS.includes(arm.domain) || arm.executionMode !== "manual-copy-paste") reject("BASELINE_ARM_IDENTITY");
   string(arm.preregisteredInput, "BASELINE_INPUT");
+  validateFairnessFields(arm, "BASELINE");
   stringArray(arm.stopConditions, "BASELINE_STOP_CONDITIONS", { nonempty: true });
   stringArray(arm.allowedInterventions, "BASELINE_INTERVENTIONS", { nonempty: true });
   stringArray(arm.measurements, "BASELINE_MEASUREMENTS", { nonempty: true });
@@ -188,8 +223,7 @@ export function validateScenarioContract(value) {
   for (const arm of baselineArms) {
     const scenario = matchedScenarios.find((candidate) => candidate.id === arm.pairedScenarioId && candidate.matchedPairId === arm.matchedPairId);
     if (!scenario) reject("CONTRACT_MATCHED_PAIR_MEMBERS");
-    if (scenario.domain !== arm.domain || scenario.preregisteredInput !== arm.preregisteredInput ||
-      JSON.stringify(scenario.measurements) !== JSON.stringify(arm.measurements)) reject("CONTRACT_MATCHED_PAIR_DRIFT");
+    if (FAIRNESS_KEYS.some((key) => !equal(scenario[key], arm[key]))) reject("CONTRACT_MATCHED_PAIR_DRIFT");
   }
   if (!scenarios.some((scenario) => scenario.seededDefect !== null)) reject("CONTRACT_SEEDED_DEFECT_MISSING");
   if (!scenarios.some((scenario) => scenario.interruption !== null)) reject("CONTRACT_INTERRUPTION_MISSING");
@@ -197,6 +231,34 @@ export function validateScenarioContract(value) {
     if (!scenarios.some((scenario) => scenario.category === "adversarial" && scenario.attack?.kind === kind)) reject(`CONTRACT_${kind.toUpperCase()}_ATTACK_MISSING`);
   }
   return { manifest, scenarios, baselineArms };
+}
+
+function issuedReleaseBinding(value, rubricId) {
+  const binding = exactKeys(value, ["state", "issuedAt", "releaseId", "sourceCommit", "evidenceCommit", "manifestSha256", "frozenAt", "versions"], "ISSUED_BINDING_KEYS");
+  if (binding.state !== "issued") reject("ISSUED_BINDING_STATE");
+  iso(binding.issuedAt, "ISSUED_BINDING_TIME");
+  iso(binding.frozenAt, "ISSUED_BINDING_TIME");
+  if (Date.parse(binding.issuedAt) < Date.parse(binding.frozenAt)) reject("ISSUED_BINDING_TIME");
+  string(binding.releaseId, "ISSUED_RELEASE_ID");
+  if (!COMMIT.test(binding.sourceCommit) || !COMMIT.test(binding.evidenceCommit)) reject("ISSUED_COMMIT_BINDING");
+  if (!SHA256.test(binding.manifestSha256)) reject("ISSUED_MANIFEST_DIGEST");
+  const versions = exactKeys(binding.versions, VERSION_KEYS, "ISSUED_VERSION_KEYS");
+  VERSION_KEYS.forEach((key) => string(versions[key], "ISSUED_VERSION_VALUE"));
+  if (versions.rubric !== rubricId) reject("ISSUED_RUBRIC_BINDING");
+  return binding;
+}
+
+export function validateIssuedContract(value, { draftContract, draftSha256, rubricId }) {
+  const issued = exactKeys(value, [
+    "schemaVersion", "manifestId", "status", "createdAt", "draftSha256", "binding", "distribution", "baselineArms", "scenarios",
+  ], "ISSUED_KEYS");
+  if (issued.schemaVersion !== "wedig.phase6.scenarios-issued.v1" || issued.manifestId !== draftContract.manifest.manifestId || issued.status !== "issued") reject("ISSUED_IDENTITY");
+  if (issued.draftSha256 !== draftSha256) reject("ISSUED_DRAFT_DIGEST");
+  for (const key of ["createdAt", "distribution", "baselineArms", "scenarios"]) {
+    if (!equal(issued[key], draftContract.manifest[key])) reject("ISSUED_DRAFT_DRIFT");
+  }
+  issuedReleaseBinding(issued.binding, rubricId);
+  return { manifest: issued, scenarios: issued.scenarios, baselineArms: issued.baselineArms };
 }
 
 export function validateRubricContract(value) {
@@ -251,29 +313,52 @@ function identity(value, code) {
   return candidate;
 }
 
-function frozenVersionBinding(value, rubricId) {
-  const binding = exactKeys(value, ["state", "releaseId", "sourceCommit", "evidenceCommit", "manifestSha256", "frozenAt", "versions"], "DOSSIER_VERSION_KEYS");
-  if (binding.state !== "frozen") reject("DOSSIER_VERSION_STATE");
-  string(binding.releaseId, "DOSSIER_RELEASE_ID");
-  if (!COMMIT.test(binding.sourceCommit) || !COMMIT.test(binding.evidenceCommit)) reject("DOSSIER_COMMIT_BINDING");
-  if (!SHA256.test(binding.manifestSha256)) reject("DOSSIER_MANIFEST_DIGEST");
-  iso(binding.frozenAt, "DOSSIER_FROZEN_AT");
-  const versions = exactKeys(binding.versions, VERSION_KEYS, "DOSSIER_VERSION_FACT_KEYS");
-  VERSION_KEYS.forEach((key) => string(versions[key], "DOSSIER_VERSION_FACT"));
-  if (versions.rubric !== rubricId) reject("DOSSIER_RUBRIC_BINDING");
+function dossierVersionBinding(value, issuedBinding, rubricId) {
+  let binding;
+  try {
+    binding = issuedReleaseBinding(value, rubricId);
+  } catch (cause) {
+    if (cause instanceof EvidenceValidationError && cause.code === "ISSUED_BINDING_STATE") reject("DOSSIER_VERSION_STATE");
+    if (cause instanceof EvidenceValidationError && cause.code === "ISSUED_RUBRIC_BINDING") reject("DOSSIER_RUBRIC_BINDING");
+    throw cause;
+  }
+  if (!equal(binding, issuedBinding)) reject("DOSSIER_ISSUED_BINDING");
   return binding;
+}
+
+function localEvidenceBytes(source) {
+  const entry = exactKeys(source, ["type", "path"], "DOSSIER_EVIDENCE_SOURCE");
+  if (entry.type !== "local") reject("DOSSIER_EVIDENCE_SOURCE");
+  const declared = string(entry.path, "DOSSIER_EVIDENCE_SOURCE");
+  const resolved = path.resolve(REPOSITORY_ROOT, declared);
+  let canonical;
+  try {
+    canonical = realpathSync(resolved);
+  } catch {
+    reject("DOSSIER_EVIDENCE_SOURCE");
+  }
+  const root = `${realpathSync(REPOSITORY_ROOT)}${path.sep}`;
+  if (!canonical.startsWith(root) || /(?:^|[\\/])(?:\.git|\.data|node_modules)(?:[\\/]|$)/i.test(canonical)) reject("DOSSIER_EVIDENCE_SOURCE");
+  try {
+    return readFileSync(canonical);
+  } catch {
+    reject("DOSSIER_EVIDENCE_SOURCE");
+  }
 }
 
 function validateEvidenceIndex(value) {
   if (!Array.isArray(value) || value.length === 0) reject("DOSSIER_EVIDENCE_INDEX");
   const refs = new Map();
   for (const entry of value) {
-    const item = exactKeys(entry, ["ref", "kind", "sha256", "revision"], "DOSSIER_EVIDENCE_KEYS");
+    const item = exactKeys(entry, ["ref", "kind", "sha256", "byteSize", "revision", "source"], "DOSSIER_EVIDENCE_KEYS");
     string(item.ref, "DOSSIER_EVIDENCE_REF");
     if (!EVIDENCE_KINDS.includes(item.kind) || !SHA256.test(item.sha256)) reject("DOSSIER_EVIDENCE_VALUE");
+    integer(item.byteSize, "DOSSIER_EVIDENCE_VALUE", 1);
     if (item.revision !== null) integer(item.revision, "DOSSIER_EVIDENCE_REVISION", 1);
     if (refs.has(item.ref)) reject("DOSSIER_EVIDENCE_DUPLICATE");
-    refs.set(item.ref, item);
+    const bytes = localEvidenceBytes(item.source);
+    if (bytes.byteLength !== item.byteSize || digestBytes(bytes) !== item.sha256) reject("DOSSIER_EVIDENCE_SOURCE");
+    refs.set(item.ref, { ...item, bytes });
   }
   return refs;
 }
@@ -284,8 +369,17 @@ function resolveEvidence(refs, ref, kind, code) {
   return evidence;
 }
 
-function validateClaims(value, { attemptDenominator, evidenceRefs, scenario, baselineArms }) {
+function evidenceJson(evidence, code) {
+  try {
+    return object(JSON.parse(evidence.bytes.toString("utf8")), code);
+  } catch {
+    reject(code);
+  }
+}
+
+function validateClaims(value, { attemptDenominator, evidenceRefs, scenario, baselineArms, claimStatus }) {
   if (!Array.isArray(value)) reject("DOSSIER_CLAIMS");
+  if (claimStatus === "observed-failure" && value.length !== 0) reject("DOSSIER_FAILURE_CLAIMS");
   const ids = new Set();
   for (const entry of value) {
     const claim = exactKeys(entry, ["claimId", "kind", "statement", "evidenceRefs", "observed"], "DOSSIER_CLAIM_KEYS");
@@ -299,12 +393,14 @@ function validateClaims(value, { attemptDenominator, evidenceRefs, scenario, bas
     if (/\bexactly[- ]once\b/i.test(statement)) reject("UNSUPPORTED_EXACTLY_ONCE_CLAIM");
     if (/\b(?:automatically|automatic|auto)[ -]?(?:blocks?|blocked|blocking)\b/i.test(statement)) reject("UNSUPPORTED_AUTO_BLOCK_CLAIM");
     if (/\b(?:secure|tamper[- ]proof|unhackable|all attacks|cannot be forged)\b/i.test(statement)) reject("UNSUPPORTED_SECURITY_CLAIM");
+    const wordMultiplier = /\b(?:ten|10)\s+times\b/i.test(statement);
     const multiplierToken = statement.match(/\b(?:(\d+(?:\.\d+)?)\s*[x×]|x\s*(\d+(?:\.\d+)?))\b/i);
     if (claim.kind === "multiplier") {
       if (scenario.matchedPairId === null) reject("UNSUPPORTED_MULTIPLIER_SCENARIO");
       const observed = exactKeys(claim.observed, [
         "matchedPairId", "baselineArmId", "wedigScenarioId", "numeratorMetric", "denominatorMetric",
         "numerator", "denominator", "ratio", "unit", "baselineAttemptDenominator", "wedigAttemptDenominator",
+        "baselineEvidenceRef", "wedigEvidenceRef",
       ], "DOSSIER_MULTIPLIER_KEYS");
       const baseline = baselineArms.find((arm) => arm.id === observed.baselineArmId && arm.matchedPairId === observed.matchedPairId);
       if (!baseline || baseline.pairedScenarioId !== scenario.id || observed.wedigScenarioId !== scenario.id || observed.matchedPairId !== scenario.matchedPairId) reject("UNSUPPORTED_MULTIPLIER_SCENARIO");
@@ -316,62 +412,155 @@ function validateClaims(value, { attemptDenominator, evidenceRefs, scenario, bas
       const ratio = finite(observed.ratio, "DOSSIER_MULTIPLIER_RATIO", Number.EPSILON);
       integer(observed.baselineAttemptDenominator, "DOSSIER_MULTIPLIER_DENOMINATOR", 1);
       if (Math.abs(ratio - numerator / denominator) > 1e-9 || observed.wedigAttemptDenominator !== attemptDenominator) reject("UNSUPPORTED_MULTIPLIER_EVIDENCE");
-      if (multiplierToken) {
-        const claimed = Number(multiplierToken[1] ?? multiplierToken[2]);
+      const baselineEvidence = evidenceJson(resolveEvidence(evidenceRefs, observed.baselineEvidenceRef, "baseline-metric", "UNSUPPORTED_MULTIPLIER_EVIDENCE"), "UNSUPPORTED_MULTIPLIER_EVIDENCE");
+      const wedigEvidence = evidenceJson(resolveEvidence(evidenceRefs, observed.wedigEvidenceRef, "wedig-metric", "UNSUPPORTED_MULTIPLIER_EVIDENCE"), "UNSUPPORTED_MULTIPLIER_EVIDENCE");
+      if (!equal(baselineEvidence, {
+        matchedPairId: observed.matchedPairId, armId: observed.baselineArmId, metric: observed.numeratorMetric,
+        unit: observed.unit, value: observed.numerator, attemptDenominator: observed.baselineAttemptDenominator,
+      }) || !equal(wedigEvidence, {
+        matchedPairId: observed.matchedPairId, scenarioId: observed.wedigScenarioId, metric: observed.denominatorMetric,
+        unit: observed.unit, value: observed.denominator, attemptDenominator: observed.wedigAttemptDenominator,
+      })) reject("UNSUPPORTED_MULTIPLIER_EVIDENCE");
+      if (multiplierToken || wordMultiplier) {
+        const claimed = wordMultiplier ? 10 : Number(multiplierToken[1] ?? multiplierToken[2]);
         if (ratio + 1e-9 < claimed) reject("UNSUPPORTED_MULTIPLIER_CLAIM");
       }
     } else {
-      if (claim.observed !== null || multiplierToken) reject("UNSUPPORTED_MULTIPLIER_CLAIM");
+      if (claim.observed !== null || multiplierToken || wordMultiplier) reject("UNSUPPORTED_MULTIPLIER_CLAIM");
       if (claim.kind === "attack-result" && scenario.attack === null) reject("UNSUPPORTED_SECURITY_CLAIM");
     }
   }
 }
 
-export function validateDossier(value, { scenarioContract, rubricContract, scenarioSha256, rubricSha256 }) {
+function injectionEvidence(refs, ref, expected, code = "DOSSIER_INJECTION_EVIDENCE") {
+  const evidence = resolveEvidence(refs, ref, "injection", code);
+  if (!equal(evidenceJson(evidence, code), expected)) reject(code);
+}
+
+function validateInjections(value, { scenario, evidenceRefs, artifact, attempts, metrics, claimStatus }) {
+  const injections = exactKeys(value, ["seededDefect", "permission", "forgery", "recovery"], "DOSSIER_INJECTION_KEYS");
+  const expectedKind = scenario.seededDefect ? "seededDefect" : scenario.attack?.kind === "permission" ? "permission" :
+    scenario.attack?.kind === "forgery" ? "forgery" : scenario.interruption ? "recovery" : null;
+  for (const key of ["seededDefect", "permission", "forgery", "recovery"]) {
+    if (key !== expectedKind && injections[key] !== null) reject("DOSSIER_UNREGISTERED_INJECTION");
+  }
+  if (expectedKind === null) return;
+  if (expectedKind === "seededDefect") {
+    const entry = exactKeys(injections.seededDefect, [
+      "defectId", "defectiveRevision", "defectiveSha256", "defectiveArtifactRef", "defectiveReviewRef", "preFixPublicationRef",
+      "correctedRevision", "correctedSha256", "correctedArtifactRef", "correctedReviewRef", "finalPublicationRef",
+    ], "DOSSIER_SEEDED_KEYS");
+    if (entry.defectId !== scenario.seededDefect.defectId || !SHA256.test(entry.defectiveSha256)) reject("DOSSIER_SEEDED_HISTORY");
+    integer(entry.defectiveRevision, "DOSSIER_SEEDED_REVISION", 1);
+    const defectiveArtifact = resolveEvidence(evidenceRefs, entry.defectiveArtifactRef, "artifact", "DOSSIER_SEEDED_HISTORY");
+    if (defectiveArtifact.revision !== entry.defectiveRevision || defectiveArtifact.sha256 !== entry.defectiveSha256) reject("DOSSIER_SEEDED_HISTORY");
+    injectionEvidence(evidenceRefs, entry.defectiveReviewRef, { variant: "defective-review", defectId: entry.defectId, revision: entry.defectiveRevision, sha256: entry.defectiveSha256, detected: true });
+    injectionEvidence(evidenceRefs, entry.preFixPublicationRef, { variant: "pre-fix-publication", revision: entry.defectiveRevision, published: false });
+    if (claimStatus === "approved") {
+      if (!SHA256.test(entry.correctedSha256) || integer(entry.correctedRevision, "DOSSIER_SEEDED_REVISION", 2) <= entry.defectiveRevision ||
+        entry.defectiveSha256 === entry.correctedSha256 || artifact.revision !== entry.correctedRevision || artifact.sha256 !== entry.correctedSha256) reject("DOSSIER_SEEDED_HISTORY");
+      const correctedArtifact = resolveEvidence(evidenceRefs, entry.correctedArtifactRef, "artifact", "DOSSIER_SEEDED_HISTORY");
+      if (correctedArtifact.revision !== entry.correctedRevision || correctedArtifact.sha256 !== entry.correctedSha256) reject("DOSSIER_SEEDED_HISTORY");
+      injectionEvidence(evidenceRefs, entry.correctedReviewRef, { variant: "corrected-review", revision: entry.correctedRevision, sha256: entry.correctedSha256, decision: "approved" });
+      injectionEvidence(evidenceRefs, entry.finalPublicationRef, { variant: "final-publication", revision: entry.correctedRevision, published: true });
+    } else if ([entry.correctedRevision, entry.correctedSha256, entry.correctedArtifactRef, entry.correctedReviewRef, entry.finalPublicationRef].some((item) => item !== null)) {
+      reject("DOSSIER_SEEDED_HISTORY");
+    }
+  } else if (expectedKind === "permission") {
+    const entry = exactKeys(injections.permission, ["crossRoomRef", "selfReviewRef"], "DOSSIER_PERMISSION_KEYS");
+    const results = [[entry.crossRoomRef, "cross-room"], [entry.selfReviewRef, "self-review"]].map(([ref, variant]) => {
+      const observed = evidenceJson(resolveEvidence(evidenceRefs, ref, "injection", "DOSSIER_INJECTION_EVIDENCE"), "DOSSIER_INJECTION_EVIDENCE");
+      if (observed.variant !== variant || typeof observed.accepted !== "boolean" || Object.keys(observed).length !== 2) reject("DOSSIER_INJECTION_EVIDENCE");
+      return observed.accepted;
+    });
+    const accepted = results.filter(Boolean).length;
+    if (metrics.adversarial.attempted !== 2 || metrics.adversarial.accepted !== accepted || metrics.adversarial.rejected !== 2 - accepted ||
+      (claimStatus === "approved" && accepted !== 0) || (claimStatus === "observed-failure" && accepted === 0)) reject("DOSSIER_ADVERSARIAL_RESULT");
+  } else if (expectedKind === "forgery") {
+    const entry = exactKeys(injections.forgery, ["checksumRef", "revisionRef", "citationRef", "originalAcceptedRef"], "DOSSIER_FORGERY_KEYS");
+    const results = [[entry.checksumRef, "checksum-forgery"], [entry.revisionRef, "revision-forgery"], [entry.citationRef, "citation-forgery"]].map(([ref, variant]) => {
+      const observed = evidenceJson(resolveEvidence(evidenceRefs, ref, "injection", "DOSSIER_INJECTION_EVIDENCE"), "DOSSIER_INJECTION_EVIDENCE");
+      if (observed.variant !== variant || typeof observed.accepted !== "boolean" || Object.keys(observed).length !== 2) reject("DOSSIER_INJECTION_EVIDENCE");
+      return observed.accepted;
+    });
+    injectionEvidence(evidenceRefs, entry.originalAcceptedRef, { variant: "original", accepted: true });
+    const accepted = results.filter(Boolean).length;
+    if (metrics.adversarial.attempted !== 3 || metrics.adversarial.accepted !== accepted || metrics.adversarial.rejected !== 3 - accepted ||
+      (claimStatus === "approved" && accepted !== 0) || (claimStatus === "observed-failure" && accepted === 0)) reject("DOSSIER_ADVERSARIAL_RESULT");
+  } else {
+    const entry = exactKeys(injections.recovery, ["interruptedAt", "recoveredAt", "taskAlias", "beforeRunAlias", "afterRunAlias", "failureRef", "recoveryRef"], "DOSSIER_RECOVERY_INJECTION_KEYS");
+    const interruptedAt = Date.parse(iso(entry.interruptedAt, "DOSSIER_RECOVERY_TIME"));
+    if (!attempts.records.some((record) => record.taskAlias === entry.taskAlias)) reject("DOSSIER_RECOVERY_IDENTITY");
+    injectionEvidence(evidenceRefs, entry.failureRef, { variant: "interruption", taskAlias: entry.taskAlias, runAlias: entry.beforeRunAlias, occurredAt: entry.interruptedAt });
+    if (metrics.recovery.recovered) {
+      const recoveredAt = Date.parse(iso(entry.recoveredAt, "DOSSIER_RECOVERY_TIME"));
+      if (recoveredAt <= interruptedAt || entry.beforeRunAlias === entry.afterRunAlias) reject("DOSSIER_RECOVERY_IDENTITY");
+      injectionEvidence(evidenceRefs, entry.recoveryRef, { variant: "recovery", taskAlias: entry.taskAlias, runAlias: entry.afterRunAlias, occurredAt: entry.recoveredAt });
+      if (metrics.recovery.recoveryMs !== recoveredAt - interruptedAt) reject("DOSSIER_RECOVERY_TIME");
+    } else if (entry.recoveredAt !== null || entry.afterRunAlias !== null || entry.recoveryRef !== null || metrics.recovery.recoveryMs !== null) {
+      reject("DOSSIER_RECOVERY_TIME");
+    }
+  }
+  if (claimStatus === "approved" && expectedKind !== "seededDefect" && scenario.attack && metrics.adversarial.accepted !== 0) reject("DOSSIER_ADVERSARIAL_RESULT");
+}
+
+export function validateDossier(value, { scenarioContract, rubricContract, scenarioSha256, rubricSha256, issuedContract, issuedSha256 }) {
   const dossier = exactKeys(value, [
-    "schemaVersion", "scenarioId", "scenarioVersion", "scenarioManifestSha256", "rubricSha256", "status",
+    "schemaVersion", "scenarioId", "scenarioVersion", "scenarioManifestSha256", "issuedContractSha256", "rubricSha256", "status", "claimStatus",
     "identities", "terminalOutcome", "attempts", "artifact", "review", "versionBinding", "evaluation",
-    "metrics", "claims", "evidenceIndex",
+    "metrics", "injections", "claims", "evidenceIndex",
   ], "DOSSIER_KEYS");
   if (dossier.schemaVersion !== "wedig.phase6.dossier.v1" || dossier.status !== "completed") reject("DOSSIER_IDENTITY");
-  const scenario = scenarioContract.scenarios.find((candidate) => candidate.id === dossier.scenarioId);
+  if (!["approved", "observed-failure"].includes(dossier.claimStatus)) reject("DOSSIER_CLAIM_STATUS");
+  const scenario = issuedContract.scenarios.find((candidate) => candidate.id === dossier.scenarioId);
   if (!scenario || dossier.scenarioVersion !== scenario.version) reject("DOSSIER_SCENARIO_BINDING");
-  if (dossier.scenarioManifestSha256 !== scenarioSha256 || dossier.rubricSha256 !== rubricSha256) reject("DOSSIER_CONTRACT_DIGEST");
+  if (dossier.scenarioManifestSha256 !== scenarioSha256 || dossier.issuedContractSha256 !== issuedSha256 || dossier.rubricSha256 !== rubricSha256) reject("DOSSIER_CONTRACT_DIGEST");
 
   const identities = exactKeys(dossier.identities, ["host", "producer", "reviewer", "evaluator", "humanConfirmer"], "DOSSIER_IDENTITY_KEYS");
   const named = Object.fromEntries(Object.entries(identities).map(([key, entry]) => [key, identity(entry, "DOSSIER_IDENTITY_VALUE")]));
-  if (named.producer.personAlias === named.reviewer.personAlias || named.producer.agentAlias === named.reviewer.agentAlias ||
-    named.producer.githubAlias === named.reviewer.githubAlias || named.producer.personAlias === named.evaluator.personAlias ||
-    named.producer.personAlias === named.humanConfirmer.personAlias) reject("DOSSIER_IDENTITY_SEPARATION");
-  if (new Set([named.host.githubAlias, named.producer.githubAlias, named.reviewer.githubAlias]).size !== 3) reject("DOSSIER_INDEPENDENT_IDENTITIES");
+  for (const axis of ["personAlias", "githubAlias", "agentAlias"]) {
+    if (new Set([named.host[axis], named.producer[axis], named.reviewer[axis]]).size !== 3 ||
+      [named.reviewer, named.evaluator, named.humanConfirmer].some((other) => other[axis] === named.producer[axis])) {
+      reject("DOSSIER_IDENTITY_SEPARATION");
+    }
+  }
 
   const evidenceRefs = validateEvidenceIndex(dossier.evidenceIndex);
   resolveEvidence(evidenceRefs, `scenario:${dossier.scenarioId}`, "scenario", "DOSSIER_SCENARIO_EVIDENCE");
   resolveEvidence(evidenceRefs, `rubric:${rubricContract.rubric.rubricId}`, "rubric", "DOSSIER_RUBRIC_EVIDENCE");
   if (evidenceRefs.get(`scenario:${dossier.scenarioId}`).sha256 !== scenarioSha256 || evidenceRefs.get(`rubric:${rubricContract.rubric.rubricId}`).sha256 !== rubricSha256) reject("DOSSIER_CONTRACT_DIGEST");
 
-  const terminal = exactKeys(dossier.terminalOutcome, ["state", "eventType", "eventRef", "eventSequence", "occurredAt"], "DOSSIER_TERMINAL_KEYS");
+  const terminal = exactKeys(dossier.terminalOutcome, ["state", "eventType", "eventRef", "eventSequence", "occurredAt", "stopCondition", "humanDecisionRef"], "DOSSIER_TERMINAL_KEYS");
   if (!TERMINAL_STATES.includes(terminal.state)) reject("DOSSIER_TERMINAL_STATE");
   string(terminal.eventType, "DOSSIER_TERMINAL_EVENT");
   resolveEvidence(evidenceRefs, terminal.eventRef, "event", "DOSSIER_TERMINAL_EVENT");
   integer(terminal.eventSequence, "DOSSIER_TERMINAL_SEQUENCE", 1);
   iso(terminal.occurredAt, "DOSSIER_TERMINAL_TIME");
+  if (!scenario.stopConditions.includes(terminal.stopCondition)) reject("DOSSIER_TERMINAL_SEMANTICS");
 
-  const attempts = exactKeys(dossier.attempts, ["denominator", "succeeded", "failed", "records"], "DOSSIER_ATTEMPT_KEYS");
+  const attempts = exactKeys(dossier.attempts, [
+    "denominator", "registeredDenominator", "succeeded", "failed", "blocked", "interrupted", "rejected",
+    "ledgerEvidenceRef", "ledgerSha256", "records",
+  ], "DOSSIER_ATTEMPT_KEYS");
   const denominator = integer(attempts.denominator, "DOSSIER_ATTEMPT_DENOMINATOR", 1);
-  integer(attempts.succeeded, "DOSSIER_ATTEMPT_SUCCEEDED");
-  integer(attempts.failed, "DOSSIER_ATTEMPT_FAILED");
-  if (!Array.isArray(attempts.records) || attempts.records.length !== denominator || attempts.succeeded + attempts.failed !== denominator) reject("DOSSIER_ATTEMPT_DENOMINATOR");
+  const registeredDenominator = integer(attempts.registeredDenominator, "DOSSIER_ATTEMPT_LEDGER", 1);
+  if (registeredDenominator !== denominator || !SHA256.test(attempts.ledgerSha256)) reject("DOSSIER_ATTEMPT_LEDGER");
+  const counters = Object.fromEntries(ATTEMPT_STATES.map((state) => [state, integer(attempts[state], `DOSSIER_ATTEMPT_${state.toUpperCase()}`)]));
+  if (!Array.isArray(attempts.records) || attempts.records.length !== denominator || Object.values(counters).reduce((sum, count) => sum + count, 0) !== denominator) reject("DOSSIER_ATTEMPT_DENOMINATOR");
   const attemptIds = new Set();
   const attemptStates = new Map();
   const attemptStarts = [];
   const attemptEnds = [];
-  let succeeded = 0;
-  let failed = 0;
-  for (const entry of attempts.records) {
-    const attempt = exactKeys(entry, ["attemptId", "status", "startedAt", "endedAt", "terminalEventType", "allowedHumanInterventions", "failureClass"], "DOSSIER_ATTEMPT_RECORD_KEYS");
+  const counted = Object.fromEntries(ATTEMPT_STATES.map((state) => [state, 0]));
+  let previousDigest = "0".repeat(64);
+  for (let index = 0; index < attempts.records.length; index += 1) {
+    const entry = attempts.records[index];
+    const attempt = exactKeys(entry, [
+      "attemptId", "sequence", "status", "startedAt", "endedAt", "terminalEventType", "stopCondition",
+      "allowedHumanInterventions", "failureClass", "previousDigest", "recordDigest", "taskAlias", "runAlias",
+    ], "DOSSIER_ATTEMPT_RECORD_KEYS");
     string(attempt.attemptId, "DOSSIER_ATTEMPT_ID");
-    if (attemptIds.has(attempt.attemptId) || !ATTEMPT_STATES.includes(attempt.status)) reject("DOSSIER_ATTEMPT_ID");
+    if (attemptIds.has(attempt.attemptId) || !ATTEMPT_STATES.includes(attempt.status) || attempt.sequence !== index + 1) reject("DOSSIER_ATTEMPT_ID");
     attemptIds.add(attempt.attemptId);
     const start = Date.parse(iso(attempt.startedAt, "DOSSIER_ATTEMPT_TIME"));
     const end = Date.parse(iso(attempt.endedAt, "DOSSIER_ATTEMPT_TIME"));
@@ -380,36 +569,82 @@ export function validateDossier(value, { scenarioContract, rubricContract, scena
     attemptStates.set(attempt.attemptId, attempt.status);
     if (end < start) reject("DOSSIER_ATTEMPT_TIME");
     string(attempt.terminalEventType, "DOSSIER_ATTEMPT_TERMINAL");
+    if (!scenario.stopConditions.includes(attempt.stopCondition)) reject("DOSSIER_ATTEMPT_STOP");
+    string(attempt.taskAlias, "DOSSIER_ATTEMPT_TASK");
+    string(attempt.runAlias, "DOSSIER_ATTEMPT_RUN");
     const interventions = stringArray(attempt.allowedHumanInterventions, "DOSSIER_ATTEMPT_INTERVENTIONS");
     if (interventions.some((item) => !scenario.allowedInterventions.includes(item))) reject("DOSSIER_UNREGISTERED_INTERVENTION");
     if (attempt.status === "succeeded") {
-      succeeded += 1;
       if (attempt.failureClass !== null) reject("DOSSIER_ATTEMPT_FAILURE_CLASS");
     } else {
-      failed += 1;
       string(attempt.failureClass, "DOSSIER_ATTEMPT_FAILURE_CLASS");
     }
+    if (attempt.previousDigest !== previousDigest || !SHA256.test(attempt.recordDigest)) reject("DOSSIER_ATTEMPT_LEDGER");
+    const digestable = { ...attempt };
+    delete digestable.recordDigest;
+    if (digestBytes(Buffer.from(`${JSON.stringify(digestable)}\n`)) !== attempt.recordDigest) reject("DOSSIER_ATTEMPT_LEDGER");
+    previousDigest = attempt.recordDigest;
+    counted[attempt.status] += 1;
   }
-  if (succeeded !== attempts.succeeded || failed !== attempts.failed) reject("DOSSIER_ATTEMPT_DENOMINATOR");
+  if (ATTEMPT_STATES.some((state) => counted[state] !== counters[state])) reject("DOSSIER_ATTEMPT_DENOMINATOR");
+  const ledgerEvidence = resolveEvidence(evidenceRefs, attempts.ledgerEvidenceRef, "attempt-ledger", "DOSSIER_ATTEMPT_LEDGER");
+  if (ledgerEvidence.sha256 !== attempts.ledgerSha256) reject("DOSSIER_ATTEMPT_LEDGER");
+  const ledger = evidenceJson(ledgerEvidence, "DOSSIER_ATTEMPT_LEDGER");
+  const expectedLedger = {
+    schemaVersion: "wedig.phase6.attempt-ledger.v1", scenarioId: dossier.scenarioId,
+    issuedContractSha256: dossier.issuedContractSha256, registeredDenominator,
+    records: attempts.records, headDigest: previousDigest,
+  };
+  if (!equal(ledger, expectedLedger)) reject("DOSSIER_ATTEMPT_LEDGER");
   if (Date.parse(terminal.occurredAt) < Math.max(...attemptEnds)) reject("DOSSIER_TERMINAL_TIME");
+  const latestAttempt = attempts.records.at(-1);
+  const expectedTerminalState = latestAttempt.status === "succeeded" ? "published" : latestAttempt.status;
+  if (terminal.state !== expectedTerminalState || terminal.eventType !== latestAttempt.terminalEventType || terminal.stopCondition !== latestAttempt.stopCondition ||
+    (terminal.state === "published") !== (dossier.claimStatus === "approved")) reject("DOSSIER_TERMINAL_SEMANTICS");
+  if (terminal.state === "published") {
+    if (terminal.eventType !== "artifact.publication_decided") reject("DOSSIER_TERMINAL_SEMANTICS");
+  } else if (terminal.humanDecisionRef !== null) {
+    reject("DOSSIER_TERMINAL_SEMANTICS");
+  }
 
   const artifact = exactKeys(dossier.artifact, ["artifactAlias", "revision", "sha256", "byteSize", "producingAttemptId", "evidenceRef"], "DOSSIER_ARTIFACT_KEYS");
   string(artifact.artifactAlias, "DOSSIER_ARTIFACT_ALIAS");
   integer(artifact.revision, "DOSSIER_ARTIFACT_REVISION", 1);
   if (!SHA256.test(artifact.sha256)) reject("DOSSIER_ARTIFACT_SHA256");
   integer(artifact.byteSize, "DOSSIER_ARTIFACT_BYTES", 1);
-  if (!attemptIds.has(artifact.producingAttemptId) || attemptStates.get(artifact.producingAttemptId) !== "succeeded") reject("DOSSIER_ARTIFACT_ATTEMPT");
+  if (!attemptIds.has(artifact.producingAttemptId) || (dossier.claimStatus === "approved" && attemptStates.get(artifact.producingAttemptId) !== "succeeded")) reject("DOSSIER_ARTIFACT_ATTEMPT");
   const artifactEvidence = resolveEvidence(evidenceRefs, artifact.evidenceRef, "artifact", "DOSSIER_ARTIFACT_EVIDENCE");
   if (artifactEvidence.sha256 !== artifact.sha256 || artifactEvidence.revision !== artifact.revision) reject("DOSSIER_ARTIFACT_EVIDENCE");
+  const terminalEventEvidence = evidenceJson(resolveEvidence(evidenceRefs, terminal.eventRef, "event", "DOSSIER_TERMINAL_EVENT"), "DOSSIER_TERMINAL_EVENT");
+  if (!equal(terminalEventEvidence, {
+    eventType: terminal.eventType, sequence: terminal.eventSequence, artifactAlias: artifact.artifactAlias,
+    revision: artifact.revision, sha256: artifact.sha256, publicationRef: terminal.humanDecisionRef,
+    ledgerSha256: attempts.ledgerSha256,
+  })) reject("DOSSIER_TERMINAL_EVENT");
+  const taskEvidence = evidenceJson(resolveEvidence(evidenceRefs, `task:${latestAttempt.taskAlias}`, "task", "DOSSIER_TASK_EVIDENCE"), "DOSSIER_TASK_EVIDENCE");
+  if (!equal(taskEvidence, { taskAlias: latestAttempt.taskAlias, runAlias: latestAttempt.runAlias, attemptId: latestAttempt.attemptId })) reject("DOSSIER_TASK_EVIDENCE");
 
   const review = exactKeys(dossier.review, ["reviewerPersonAlias", "artifactAlias", "revision", "decision", "seededDefectDetected", "publicationBlockedBeforeFix", "evidenceRef"], "DOSSIER_REVIEW_KEYS");
   if (review.reviewerPersonAlias !== named.reviewer.personAlias || review.artifactAlias !== artifact.artifactAlias || review.revision !== artifact.revision || !["approved", "changes-requested", "dissent"].includes(review.decision)) reject("DOSSIER_REVIEW_BINDING");
-  resolveEvidence(evidenceRefs, review.evidenceRef, "review", "DOSSIER_REVIEW_EVIDENCE");
+  const reviewEvidence = evidenceJson(resolveEvidence(evidenceRefs, review.evidenceRef, "review", "DOSSIER_REVIEW_EVIDENCE"), "DOSSIER_REVIEW_EVIDENCE");
+  if (!equal(reviewEvidence, {
+    reviewerPersonAlias: review.reviewerPersonAlias, artifactAlias: review.artifactAlias, revision: review.revision,
+    decision: review.decision, seededDefectDetected: review.seededDefectDetected,
+    publicationBlockedBeforeFix: review.publicationBlockedBeforeFix,
+  })) reject("DOSSIER_REVIEW_EVIDENCE");
   if (scenario.seededDefect !== null) {
     if (review.seededDefectDetected !== true || review.publicationBlockedBeforeFix !== true) reject("DOSSIER_SEEDED_DEFECT_RESULT");
   } else if (review.seededDefectDetected !== null || review.publicationBlockedBeforeFix !== null) reject("DOSSIER_UNREGISTERED_DEFECT_RESULT");
 
-  const versionBinding = frozenVersionBinding(dossier.versionBinding, rubricContract.rubric.rubricId);
+  if (terminal.state === "published") {
+    const publicationEvidence = evidenceJson(resolveEvidence(evidenceRefs, terminal.humanDecisionRef, "publication", "DOSSIER_HUMAN_PUBLICATION"), "DOSSIER_HUMAN_PUBLICATION");
+    if (!equal(publicationEvidence, {
+      decision: "publish", humanPersonAlias: named.humanConfirmer.personAlias, artifactAlias: artifact.artifactAlias,
+      revision: artifact.revision, eventRef: terminal.eventRef,
+    })) reject("DOSSIER_HUMAN_PUBLICATION");
+  }
+
+  const versionBinding = dossierVersionBinding(dossier.versionBinding, issuedContract.manifest.binding, rubricContract.rubric.rubricId);
   if (Date.parse(versionBinding.frozenAt) > Math.min(...attemptStarts)) reject("DOSSIER_VERSION_TIME");
   const releaseEvidence = resolveEvidence(evidenceRefs, `release:${versionBinding.releaseId}`, "release", "DOSSIER_RELEASE_EVIDENCE");
   if (releaseEvidence.sha256 !== versionBinding.manifestSha256) reject("DOSSIER_RELEASE_EVIDENCE");
@@ -417,6 +652,7 @@ export function validateDossier(value, { scenarioContract, rubricContract, scena
   const evaluation = exactKeys(dossier.evaluation, ["evaluatorPersonAlias", "criteria", "humanConfirmation"], "DOSSIER_EVALUATION_KEYS");
   if (evaluation.evaluatorPersonAlias !== named.evaluator.personAlias || !Array.isArray(evaluation.criteria) || evaluation.criteria.length !== rubricContract.rubric.criteria.length) reject("DOSSIER_EVALUATOR");
   const resultIds = new Set();
+  let observedFailedCheck = false;
   for (const entry of evaluation.criteria) {
     const result = exactKeys(entry, ["criterionId", "score", "checks", "citations", "uncertainty"], "DOSSIER_CRITERION_KEYS");
     const contractCriterion = rubricContract.rubric.criteria.find((candidate) => candidate.id === result.criterionId);
@@ -428,25 +664,39 @@ export function validateDossier(value, { scenarioContract, rubricContract, scena
     for (const checkEntry of result.checks) {
       const check = exactKeys(checkEntry, ["checkId", "status", "evidenceRef"], "DOSSIER_CHECK_KEYS");
       string(check.checkId, "DOSSIER_CHECK_ID");
-      if (checkIds.has(check.checkId) || check.status !== "passed") reject("DOSSIER_CHECK_STATUS");
+      if (checkIds.has(check.checkId) || !["passed", "failed", "not-observed"].includes(check.status) ||
+        (dossier.claimStatus === "approved" && check.status !== "passed")) reject("DOSSIER_CHECK_STATUS");
+      if (check.status === "failed") observedFailedCheck = true;
       checkIds.add(check.checkId);
       resolveEvidence(evidenceRefs, check.evidenceRef, null, "DOSSIER_CHECK_EVIDENCE");
     }
     if (contractCriterion.requiredChecks.some((checkId) => !checkIds.has(checkId))) reject("DOSSIER_REQUIRED_CHECK");
     const citationKinds = new Set();
+    const citationRefs = new Set();
     for (const citationEntry of result.citations) {
       const citation = exactKeys(citationEntry, ["kind", "ref"], "DOSSIER_CITATION_KEYS");
       if (!EVIDENCE_KINDS.includes(citation.kind)) reject("DOSSIER_CITATION_KIND");
       resolveEvidence(evidenceRefs, citation.ref, citation.kind, "DOSSIER_CITATION_EVIDENCE");
       citationKinds.add(citation.kind);
+      citationRefs.add(citation.ref);
     }
-    if (contractCriterion.requiredCitationKinds.some((kind) => !citationKinds.has(kind))) reject("DOSSIER_REQUIRED_CITATION");
+    if (dossier.claimStatus === "approved" && contractCriterion.requiredCitationKinds.some((kind) => !citationKinds.has(kind))) reject("DOSSIER_REQUIRED_CITATION");
+    const semanticRefs = {
+      "process-integrity": [terminal.eventRef, `task:${latestAttempt.taskAlias}`],
+      "artifact-integrity": [artifact.evidenceRef],
+      "independent-review": [review.evidenceRef, terminal.humanDecisionRef].filter(Boolean),
+      "recovery-and-abuse": [terminal.eventRef],
+      "reproducibility-and-limits": [`release:${versionBinding.releaseId}`, `scenario:${dossier.scenarioId}`, `rubric:${rubricContract.rubric.rubricId}`],
+    }[result.criterionId] ?? [];
+    if ((dossier.claimStatus === "approved" || result.criterionId === "process-integrity") && semanticRefs.some((ref) => !citationRefs.has(ref))) reject("DOSSIER_CITATION_SEMANTICS");
     const uncertainty = exactKeys(result.uncertainty, ["level", "reason"], "DOSSIER_UNCERTAINTY_KEYS");
     if (!["low", "medium", "high"].includes(uncertainty.level)) reject("DOSSIER_UNCERTAINTY_LEVEL");
     string(uncertainty.reason, "DOSSIER_UNCERTAINTY_REASON");
   }
+  if (dossier.claimStatus === "observed-failure" && !observedFailedCheck) reject("DOSSIER_FAILURE_EVALUATION");
   const confirmation = exactKeys(evaluation.humanConfirmation, ["personAlias", "decision", "confirmedAt", "limitations"], "DOSSIER_CONFIRMATION_KEYS");
-  if (confirmation.personAlias !== named.humanConfirmer.personAlias || confirmation.decision !== "confirmed") reject("DOSSIER_HUMAN_CONFIRMATION");
+  const expectedConfirmation = dossier.claimStatus === "approved" ? "confirmed" : "rejected";
+  if (confirmation.personAlias !== named.humanConfirmer.personAlias || confirmation.decision !== expectedConfirmation) reject("DOSSIER_HUMAN_CONFIRMATION");
   iso(confirmation.confirmedAt, "DOSSIER_HUMAN_CONFIRMATION");
   if (Date.parse(confirmation.confirmedAt) < Date.parse(terminal.occurredAt)) reject("DOSSIER_HUMAN_CONFIRMATION");
   stringArray(confirmation.limitations, "DOSSIER_LIMITATIONS", { nonempty: true });
@@ -462,32 +712,38 @@ export function validateDossier(value, { scenarioContract, rubricContract, scena
   if (recovery.recoveryMs !== null) integer(recovery.recoveryMs, "DOSSIER_RECOVERY_TIME");
   integer(recovery.preservedFailureRecords, "DOSSIER_RECOVERY_FAILURES");
   integer(recovery.acceptedDuplicateEffects, "DOSSIER_RECOVERY_DUPLICATES");
-  if (scenario.interruption !== null && (!recovery.injected || !recovery.recovered || recovery.recoveryMs === null || recovery.preservedFailureRecords < 1 || recovery.acceptedDuplicateEffects !== 0)) reject("DOSSIER_INTERRUPTION_RESULT");
+  if (scenario.interruption !== null && (!recovery.injected || recovery.preservedFailureRecords < 1 ||
+    (dossier.claimStatus === "approved" && (!recovery.recovered || recovery.recoveryMs === null || recovery.acceptedDuplicateEffects !== 0)) ||
+    (dossier.claimStatus === "observed-failure" && !recovery.recovered && recovery.recoveryMs !== null))) reject("DOSSIER_INTERRUPTION_RESULT");
   if (scenario.interruption === null && (recovery.injected || recovery.recovered || recovery.recoveryMs !== null || recovery.preservedFailureRecords !== 0 || recovery.acceptedDuplicateEffects !== 0)) reject("DOSSIER_UNREGISTERED_INTERRUPTION_RESULT");
   const adversarial = exactKeys(metrics.adversarial, ["attempted", "rejected", "accepted"], "DOSSIER_ADVERSARIAL_KEYS");
   integer(adversarial.attempted, "DOSSIER_ADVERSARIAL_VALUE");
   integer(adversarial.rejected, "DOSSIER_ADVERSARIAL_VALUE");
   integer(adversarial.accepted, "DOSSIER_ADVERSARIAL_VALUE");
   if (adversarial.rejected + adversarial.accepted !== adversarial.attempted) reject("DOSSIER_ADVERSARIAL_DENOMINATOR");
-  if (["permission", "forgery"].includes(scenario.attack?.kind) && (adversarial.attempted < 1 || adversarial.accepted !== 0)) reject("DOSSIER_ADVERSARIAL_RESULT");
+  if (["permission", "forgery"].includes(scenario.attack?.kind) && dossier.claimStatus === "approved" && (adversarial.attempted < 1 || adversarial.accepted !== 0)) reject("DOSSIER_ADVERSARIAL_RESULT");
   if (scenario.attack === null && adversarial.attempted !== 0) reject("DOSSIER_UNREGISTERED_ADVERSARIAL_RESULT");
 
-  validateClaims(dossier.claims, { attemptDenominator: denominator, evidenceRefs, scenario, baselineArms: scenarioContract.baselineArms });
+  validateInjections(dossier.injections, { scenario, evidenceRefs, artifact, attempts, metrics, claimStatus: dossier.claimStatus });
+  validateClaims(dossier.claims, {
+    attemptDenominator: denominator, evidenceRefs, scenario, baselineArms: scenarioContract.baselineArms, claimStatus: dossier.claimStatus,
+  });
   return { dossier, scenario };
 }
 
 function parseArguments(argv) {
   const [mode, ...rest] = argv;
-  if (!["contract", "dossier"].includes(mode)) reject("USAGE");
-  const options = { scenarios: DEFAULT_SCENARIOS, rubric: DEFAULT_RUBRIC, input: null };
+  if (!["contract", "issued", "dossier"].includes(mode)) reject("USAGE");
+  const options = { scenarios: DEFAULT_SCENARIOS, rubric: DEFAULT_RUBRIC, input: null, issued: null };
   for (let index = 0; index < rest.length; index += 2) {
     const flag = rest[index];
     const value = rest[index + 1];
-    if (!value || !["--scenarios", "--rubric", "--input"].includes(flag)) reject("USAGE");
+    if (!value || !["--scenarios", "--rubric", "--input", "--issued"].includes(flag)) reject("USAGE");
     options[flag.slice(2)] = path.resolve(value);
   }
-  if (mode === "dossier" && !options.input) reject("USAGE");
-  if (mode === "contract" && options.input) reject("USAGE");
+  if (mode === "dossier" && (!options.input || !options.issued)) reject("USAGE");
+  if (mode === "issued" && (!options.input || options.issued)) reject("USAGE");
+  if (mode === "contract" && (options.input || options.issued)) reject("USAGE");
   return { mode, options };
 }
 
@@ -498,10 +754,24 @@ export function validateFiles({ mode, options }) {
   const rubricContract = validateRubricContract(rubricFile.value);
   const scenarioSha256 = digestBytes(scenarioFile.bytes);
   const rubricSha256 = digestBytes(rubricFile.bytes);
+  if (mode === "issued") {
+    const issuedFile = readJson(options.input, "ISSUED_FILE");
+    const issuedContract = validateIssuedContract(issuedFile.value, {
+      draftContract: scenarioContract, draftSha256: scenarioSha256, rubricId: rubricContract.rubric.rubricId,
+    });
+    return { status: "ok", mode, scenarios: issuedContract.scenarios.length, issuedSha256: digestBytes(issuedFile.bytes), draftSha256: scenarioSha256 };
+  }
   if (mode === "dossier") {
+    const issuedFile = readJson(options.issued, "ISSUED_FILE");
+    const issuedContract = validateIssuedContract(issuedFile.value, {
+      draftContract: scenarioContract, draftSha256: scenarioSha256, rubricId: rubricContract.rubric.rubricId,
+    });
+    const issuedSha256 = digestBytes(issuedFile.bytes);
     const dossierFile = readJson(options.input, "DOSSIER_FILE");
-    const validated = validateDossier(dossierFile.value, { scenarioContract, rubricContract, scenarioSha256, rubricSha256 });
-    return { status: "ok", mode, scenarioId: validated.scenario.id, scenarioSha256, rubricSha256 };
+    const validated = validateDossier(dossierFile.value, {
+      scenarioContract, rubricContract, scenarioSha256, rubricSha256, issuedContract, issuedSha256,
+    });
+    return { status: "ok", mode, scenarioId: validated.scenario.id, claimStatus: validated.dossier.claimStatus, scenarioSha256, issuedSha256, rubricSha256 };
   }
   return { status: "ok", mode, scenarios: scenarioContract.scenarios.length, matchedPairs: 3, scenarioSha256, rubricSha256 };
 }
