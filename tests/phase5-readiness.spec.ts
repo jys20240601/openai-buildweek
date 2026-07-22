@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  copyFileSync,
   existsSync,
   closeSync,
   mkdirSync,
@@ -612,7 +613,10 @@ test("readiness always emits five safe rows and atomically retains the last comp
   writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(manifestSource).digest("hex")}\n`);
   const snapshotPath = path.join(fixtureRoot, "readiness.json");
   const configPath = path.join(fixtureRoot, "readiness-config.json");
-  const exactNodeExecutable = realpathSync.native(process.execPath);
+  const exactNodeExecutable = path.join(fixtureRoot, "node.exe");
+  // GitHub's Windows toolcache can deny a second process access to the running
+  // image. Copy the exact bytes so PowerShell still performs an independent hash.
+  copyFileSync(realpathSync.native(process.execPath), exactNodeExecutable);
   const exactNodeSha256 = createHash("sha256").update(readFileSync(exactNodeExecutable)).digest("hex");
   expect(path.basename(exactNodeExecutable).toLowerCase()).toBe("node.exe");
   const readinessSettings = {
