@@ -153,13 +153,13 @@ const MARKDOWN_PREFIX = `# Phase 5 External UAT Evidence
 7. Use a clean unauthenticated browser to view and download the published bytes; verify SHA-256.
 8. Stop the timer and record every attempt, failure, retry, blocked step, and intervention. For external validation, supply the actual trace and footage files whose aliases, byte sizes, SHA-256 values, and timestamps appear below.
 
-\`validate\` requires \`--manifest\`, \`--manifest-sha256\`, \`--trace-file\`, and one \`--footage-file alias=path\` per footage reference. The validator hashes those files; file paths are never emitted.
+\`validate-candidate\` requires the unfrozen candidate through \`--manifest\` and \`--manifest-sha256\`. Final \`validate\` requires the frozen manifest through those arguments plus the original unfrozen candidate through \`--candidate-manifest\` and \`--candidate-manifest-sha256\`. Both external commands also require \`--trace-file\` and one \`--footage-file alias=path\` per footage reference. The validator hashes those files; file paths are never emitted.
 
 The trace file must be the alias-only \`wedig.phase5.trace.v1\` JSON exported by \`phase5-trace-export\`. Its event window must fall within the recorded UAT window with at most 60 seconds of clock skew. Actor roles are limited to \`host\` and \`member\`. Allowed receipt capabilities are \`task.create\`, \`task.write\`, \`run.claim\`, \`run.rekey\`, \`run.transition\`, \`agent.run.claim\`, \`agent.run.renew\`, \`agent.run.transition\`, \`agent.run.release\`, \`agent.run.cancel\`, \`agent.run.retry\`, \`artifact.submit\`, \`artifact.write\`, \`artifact.review\`, and \`artifact.publish\`. Review and publication rows must bind the same actor, artifact, receipt, event, audit, timestamp, and decision chain, and the final checksum must match this evidence.
 
 Each footage path must end in \`.webm\` or \`.mp4\` and contain parseable duration metadata plus a media track/block (WebM) or track/media-data boxes (MP4), not renamed text, JSON, or marker-only bytes. Parsed duration must be at least one second, and every declared timestamp must fit inside it with at most 0.5 seconds of container-rounding tolerance.
 
-\`validate-rehearsal\` accepts only the manifest inputs. Machine/fresh-GitHub, trace, and footage proof must remain explicitly pending and not claimable; rehearsal never closes OPS-05.
+\`validate-rehearsal\` accepts only the frozen and unfrozen manifest inputs. Machine/fresh-GitHub, trace, and footage proof must remain explicitly pending and not claimable; rehearsal never closes OPS-05.
 
 ## Evidence JSON
 

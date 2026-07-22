@@ -445,15 +445,22 @@ test("AGNT-01..09 two independent connectors complete the negotiated room loop",
       expect(new Set(sessions.map((row) => String(row.member_id)))).toEqual(new Set([alpha.memberId, beta.memberId]));
       expect(new Set(sessions.map((row) => String(row.credential_id))).size).toBe(2);
       expect(sessions.every((row) => [row.runtime_verified, row.codex_available, row.node_supported, row.login_present].every((value) => Number(value) === 1))).toBe(true);
-      const runs = database.prepare("SELECT id,member_id,wakeup_id,claimed_by_credential_id,resume_thread_id,state,terminal_reason FROM agent_runs WHERE room_id=? ORDER BY member_id").all(roomId) as Array<Record<string, string>>;
-      expect(runs).toHaveLength(2);
-      expect(new Set(runs.map((row) => row.wakeup_id)).size).toBe(2);
+      const runs = database.prepare(`SELECT r.id,r.member_id,r.wakeup_id,r.claimed_by_credential_id,r.resume_thread_id,r.state,r.terminal_reason,w.wakeup_kind
+        FROM agent_runs r JOIN agent_wakeups w ON w.id=r.wakeup_id WHERE r.room_id=? ORDER BY r.member_id,r.created_at,r.id`).all(roomId) as Array<Record<string, string>>;
+      expect(runs).toHaveLength(4);
+      expect(new Set(runs.map((row) => row.wakeup_id)).size).toBe(4);
       expect(new Set(runs.map((row) => row.claimed_by_credential_id)).size).toBe(2);
       expect(new Set(runs.map((row) => row.claimed_by_credential_id))).toEqual(new Set(sessions.map((row) => String(row.credential_id))));
       expect(new Set(runs.map((row) => row.resume_thread_id))).toEqual(new Set([
         "11111111-1111-4111-8111-111111111111",
         "22222222-2222-4222-8222-222222222222",
       ]));
+      expect(runs.filter((row) => row.wakeup_kind === "task.assigned")).toHaveLength(2);
+      expect(runs.filter((row) => row.wakeup_kind === "artifact.review_requested")).toHaveLength(2);
+      for (const memberId of [alpha.memberId, beta.memberId]) {
+        expect(runs.filter((row) => row.member_id === memberId).map((row) => row.wakeup_kind).sort())
+          .toEqual(["artifact.review_requested", "task.assigned"]);
+      }
       expect(runs.every((row) => row.state === "done" && row.terminal_reason === "completed")).toBe(true);
       expect(database.prepare("SELECT COUNT(*) count FROM tasks WHERE room_id=?").get(roomId)).toMatchObject({ count: 2 });
       expect(database.prepare("SELECT COUNT(*) count FROM artifacts WHERE room_id=?").get(roomId)).toMatchObject({ count: 2 });
@@ -487,10 +494,10 @@ test("AGNT-01..09 two independent connectors complete the negotiated room loop",
     }
     const alphaExec = readArgv(alphaLog).filter((entry) => entry.subcommand.startsWith("exec") && entry.cwd === path.resolve(alphaWorkspace));
     const betaExec = readArgv(betaLog).filter((entry) => entry.subcommand.startsWith("exec") && entry.cwd === path.resolve(betaWorkspace));
-    expect(alphaExec).toHaveLength(1);
-    expect(betaExec).toHaveLength(1);
-    expect(alphaExec[0].cwd).toBe(path.resolve(alphaWorkspace));
-    expect(betaExec[0].cwd).toBe(path.resolve(betaWorkspace));
+    expect(alphaExec.map((entry) => entry.subcommand)).toEqual(["exec", "exec resume"]);
+    expect(betaExec.map((entry) => entry.subcommand)).toEqual(["exec", "exec resume"]);
+    expect(alphaExec.every((entry) => entry.cwd === path.resolve(alphaWorkspace))).toBe(true);
+    expect(betaExec.every((entry) => entry.cwd === path.resolve(betaWorkspace))).toBe(true);
   } finally {
     await Promise.all(processes.map((process) => terminate(process)));
     await Promise.all([alphaProxy.close(), betaProxy.close()]);
@@ -637,7 +644,11 @@ test("AGNT-06 retired authority, host cancellation, and connector revocation fai
       expect(database.prepare("SELECT COUNT(*) count FROM connector_sessions WHERE member_id=? AND ended_at IS NULL").get(second.memberId)).toMatchObject({ count: 0 });
       expect(database.prepare("SELECT COUNT(*) count FROM agent_runs WHERE room_id=(SELECT id FROM rooms WHERE code=?) AND state IN('claimed','running','blocked','reviewing')").get(room.code)).toMatchObject({ count: 0 });
       expect(database.prepare("SELECT COUNT(*) count FROM credentials WHERE room_id=(SELECT id FROM rooms WHERE code=?) AND credential_class='run' AND revoked_at IS NULL AND expires_at>?").get(room.code, new Date().toISOString())).toMatchObject({ count: 0 });
-      expect(database.prepare("SELECT COUNT(*) count FROM agent_runs WHERE member_id=? AND state='done'").get(first.memberId)).toMatchObject({ count: 2 });
+      const firstRuns = database.prepare(`SELECT r.state,w.wakeup_kind FROM agent_runs r JOIN agent_wakeups w ON w.id=r.wakeup_id
+        WHERE r.member_id=? ORDER BY r.created_at,r.id`).all(first.memberId) as Array<{ state: string; wakeup_kind: string }>;
+      expect(firstRuns).toHaveLength(3);
+      expect(firstRuns.every((run) => run.state === "done")).toBe(true);
+      expect(firstRuns.map((run) => run.wakeup_kind).sort()).toEqual(["role.contract.kickoff", "task.assigned", "task.assigned"]);
     });
   } finally {
     await Promise.all(processes.map((process) => terminate(process)));

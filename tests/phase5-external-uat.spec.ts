@@ -937,6 +937,12 @@ test("RED phase5 UAT requires missing validator implementation", async ({ browse
 
     expect(existsSync(validatorPath), "PHASE5_RED_UAT_EXPECTED: strict validator is intentionally absent").toBe(true);
     expect(existsSync(templatePath), "external UAT capture template must accompany the validator").toBe(true);
+    const templateJson = readFileSync(templatePath, "utf8").match(/```json\s+([\s\S]*?)\s+```/);
+    expect(templateJson, "external UAT template must contain one parseable evidence block").not.toBeNull();
+    expect(JSON.parse(templateJson![1])).toMatchObject({
+      candidate: { frozenManifestSha256: expect.stringMatching(/^[a-f0-9]{64}$/) },
+      timing: { rebootEndedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) },
+    });
     const evidence = rehearsalEvidence({
       candidate: candidate.candidate,
       sha256: artifact.sha256,

@@ -116,10 +116,10 @@ test("두 컴퓨터가 명령과 작업물을 중앙 방에서 공유한다", as
     expect(runnerText).toContain("submit_room_artifact");
     expect(runnerText).toContain("shell_environment_policy.exclude");
     expect(runnerText).toContain("mole speech");
-    expect(runnerText).toContain("score against the post completion criteria");
+    expect(runnerText).toContain("Score reviewed work against the post completion criteria");
     expect(runnerText).toContain("independent of the claimant");
-    expect(runnerText).toContain("Never approve or reject an artifact");
-    expect(runnerText).toContain("explicit human-host decision in the browser");
+    expect(runnerText).toContain("An artifact review is evidence, not publication");
+    expect(runnerText).toContain("only a human host may publish or reject in the browser");
     expect(runnerText).toContain("ACTIVE_RUN_STATES");
     expect(runnerText).toContain("claimWakeup");
     expect(runnerText).toContain("sourceSequence");

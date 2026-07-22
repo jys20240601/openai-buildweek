@@ -38,7 +38,7 @@
     "test:phase4-backstop": "node scripts/phase4-artifact-fixtures.cjs test backstop",
     "test:phase4-core": "npm run test:phase4-schema && npm run test:phase4-artifacts && npm run test:phase4-review && npm run test:phase4-causal && npm run test:phase4-ui && npm run test:phase4-results",
     "test:phase4": "npm run test:phase4-core && npm run test:phase4-backstop",
-    "test:phase5-core": "node --test tests/phase5-release-core.test.mjs tests/phase5-release-safety.test.mjs",
+    "test:phase5-core": "node --test tests/phase5-release-core.test.mjs tests/phase5-release-safety.test.mjs tests/phase5-cutover.test.mjs",
     "test:phase5-ops": "npm run test:phase5-core && node scripts/phase5-ops-fixtures.cjs test ops",
     "test:phase5-ui": "node scripts/phase5-ops-fixtures.cjs test ui && node scripts/phase5-ops-fixtures.cjs test onboarding",
     "test:phase5-load": "node scripts/phase5-ops-fixtures.cjs test load",
