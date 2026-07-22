@@ -7,7 +7,9 @@ import test from "node:test";
 
 const root = process.cwd();
 const script = path.join(root, "scripts", "phase5-candidate-cutover.ps1");
-const shell = `${process.env.SystemRoot || "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+const shell = process.platform === "win32"
+  ? `${process.env.SystemRoot || "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
+  : "pwsh";
 
 function fixture(input) {
   const directory = mkdtempSync(path.join(tmpdir(), "wedig-cutover-"));
@@ -34,6 +36,7 @@ function fixture(input) {
     windowsHide: true,
   });
   rmSync(directory, { recursive: true, force: true });
+  assert.equal(result.error, undefined, result.error?.message);
   return { ...result, json: JSON.parse(result.stdout.trim()) };
 }
 
