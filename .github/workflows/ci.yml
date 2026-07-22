@@ -54,7 +54,7 @@ jobs:
             throw "The real Windows Scheduler round-trip did not pass."
           }
       - name: Preflight exact readiness Node contract
-        run: npx playwright test tests/phase5-readiness.spec.ts --workers=1 --grep "readiness always emits five safe rows" --output=test-results/playwright-phase5-readiness-preflight
+        run: npm run build && npx playwright test tests/phase5-readiness.spec.ts --workers=1 --grep "readiness always emits five safe rows" --output=test-results/playwright-phase5-readiness-preflight
       - name: Run exact release graph
         env:
           WEDIG_REQUIRE_SCHEDULER_PROOF: "1"
