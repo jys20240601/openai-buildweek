@@ -61,7 +61,7 @@ jobs:
         shell: pwsh
         run: |
           $completedAt = (Get-Date).ToUniversalTime()
-          $nodeExecutable = [string](Get-Command node -CommandType Application -ErrorAction Stop).Source
+          $nodeExecutable = [string]((Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source)
           $nodeVersion = (& $nodeExecutable --version).Trim()
           if ($nodeVersion -cne "${{ env.WEDIG_EXACT_NODE_VERSION }}") {
             throw "The evidence runtime does not match the pinned Node contract."

@@ -139,6 +139,29 @@ test("dispatcher rejects standalone reports and requires exact zero-failure coun
   assert.notEqual(validate().status, 0, "standalone report validation must remain unavailable");
 });
 
+test("dispatcher isolates release and readiness files from prepared workspace evidence", () => {
+  const dispatcher = require(dispatcherPath);
+  const paths = dispatcher.pathsFor("onboarding");
+  for (const target of [paths.releaseManifestPath, paths.readinessPath]) {
+    const relative = path.relative(path.join(root, "test-results"), target);
+    assert.equal(path.isAbsolute(target), true);
+    assert.equal(relative.startsWith("..") || path.isAbsolute(relative), false);
+  }
+  assert.notEqual(paths.releaseManifestPath, path.join(root, "release", "wedig-release.json"));
+  assert.notEqual(paths.readinessPath, path.join(root, ".data", "wedig-readiness.json"));
+  const source = {
+    WEDIG_RELEASE_MANIFEST_PATH: path.join(root, "release", "wedig-release.json"),
+    WEDIG_READINESS_PATH: path.join(root, ".data", "wedig-readiness.json"),
+    SENTINEL: "preserved",
+  };
+  const environment = dispatcher.fixtureEnvironment(paths, "http://127.0.0.1:49152", source);
+  assert.equal(environment.WEDIG_RELEASE_MANIFEST_PATH, paths.releaseManifestPath);
+  assert.equal(environment.WEDIG_READINESS_PATH, paths.readinessPath);
+  assert.equal(environment.SENTINEL, "preserved");
+  assert.equal(source.WEDIG_RELEASE_MANIFEST_PATH, path.join(root, "release", "wedig-release.json"));
+  assert.equal(source.WEDIG_READINESS_PATH, path.join(root, ".data", "wedig-readiness.json"));
+});
+
 test("dispatcher rejects forged or partial Playwright provenance", () => {
   const provenance = dispatcherProvenance();
   const reportPath = path.join(fixtureRoot, "bound-report.json");

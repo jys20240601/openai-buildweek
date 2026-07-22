@@ -39,9 +39,27 @@ function pathsFor(suite) {
     inventoryOutputPath: path.join(testRoot, `${runId}-inventory-playwright`),
     inventoryPath: path.join(testRoot, `${runId}-inventory.json`),
     configPath: path.join(testRoot, `${runId}-playwright.config.ts`),
+    releaseManifestPath: path.join(testRoot, `${runId}-release`, "wedig-release.json"),
+    readinessPath: path.join(testRoot, `${runId}-readiness`, "wedig-readiness.json"),
   };
   Object.values(paths).filter((value) => typeof value === "string" && path.isAbsolute(value)).forEach(assertInsideTestRoot);
   return paths;
+}
+
+function fixtureEnvironment(paths, origin, source = process.env) {
+  return {
+    ...source,
+    CI: "1",
+    NEXT_DIST_DIR: path.relative(root, paths.distPath).split(path.sep).join("/"),
+    OPENCOLLAB_TEST_AUTH: "1",
+    OPENCOLLAB_TEST_RUN_ID: paths.runId,
+    OPENCOLLAB_DB_PATH: paths.databasePath,
+    OPENCOLLAB_ARTIFACT_DIR: paths.artifactPath,
+    PLAYWRIGHT_BASE_URL: origin,
+    PLAYWRIGHT_JSON_OUTPUT_FILE: paths.reportPath,
+    WEDIG_RELEASE_MANIFEST_PATH: paths.releaseManifestPath,
+    WEDIG_READINESS_PATH: paths.readinessPath,
+  };
 }
 
 function containsAnnotation(value, type) {
@@ -379,17 +397,7 @@ async function runSuite(suite, extraArgs = []) {
   mkdirSync(paths.artifactPath, { recursive: true });
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
-  const env = {
-    ...process.env,
-    CI: "1",
-    NEXT_DIST_DIR: path.relative(root, paths.distPath).split(path.sep).join("/"),
-    OPENCOLLAB_TEST_AUTH: "1",
-    OPENCOLLAB_TEST_RUN_ID: paths.runId,
-    OPENCOLLAB_DB_PATH: paths.databasePath,
-    OPENCOLLAB_ARTIFACT_DIR: paths.artifactPath,
-    PLAYWRIGHT_BASE_URL: origin,
-    PLAYWRIGHT_JSON_OUTPUT_FILE: paths.reportPath,
-  };
+  const env = fixtureEnvironment(paths, origin);
   const metadata = snapshotMetadata();
   let server;
   try {
@@ -445,7 +453,8 @@ async function runSuite(suite, extraArgs = []) {
     process.stdout.write(`${JSON.stringify(summary)}\n`);
   } finally {
     const cleanupTargets = [paths.databasePath, `${paths.databasePath}-wal`, `${paths.databasePath}-shm`, paths.artifactPath, paths.distPath,
-      paths.outputPath, paths.reportPath, paths.inventoryOutputPath, paths.inventoryPath, paths.configPath];
+      paths.outputPath, paths.reportPath, paths.inventoryOutputPath, paths.inventoryPath, paths.configPath,
+      path.dirname(paths.releaseManifestPath), path.dirname(paths.readinessPath)];
     await settleCleanup([
       { label: "stop-server", run: () => stopChild(server) },
       ...metadata.map((snapshot) => ({ label: `restore-${path.basename(snapshot.target)}`, run: () => restoreMetadata([snapshot]) })),
@@ -482,4 +491,4 @@ if (require.main === module) main().catch((error) => {
   process.exitCode = 1;
 });
 
-module.exports = { GROUPS, SUITES, captureInventory, childExited, pathsFor, playwrightEnvironment, settleCleanup, validateReport };
+module.exports = { GROUPS, SUITES, captureInventory, childExited, fixtureEnvironment, pathsFor, playwrightEnvironment, settleCleanup, validateReport };
