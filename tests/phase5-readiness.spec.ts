@@ -5,6 +5,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -116,22 +117,6 @@ function runPowerShell(file: string, args: string[], env: Partial<NodeJS.Process
     stdout: stdoutText,
     stderr: stderrText || result.error?.message || "",
   };
-}
-
-function powerShellNodeIdentity() {
-  const command = [
-    "$nodeExecutable = [string]((Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source)",
-    "$canonical = [string](Resolve-Path -LiteralPath $nodeExecutable).Path",
-    "$sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $canonical).Hash.ToLowerInvariant()",
-    "$version = (& $canonical '--version').Trim()",
-    "[ordered]@{ executable = $canonical; sha256 = $sha256; version = $version } | ConvertTo-Json -Compress",
-  ].join("; ");
-  const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", command], {
-    cwd: root,
-    encoding: "utf8",
-  });
-  expect(result.status, result.stderr || result.stdout || result.error?.message).toBe(0);
-  return JSON.parse(result.stdout.trim()) as { executable: string; sha256: string; version: string };
 }
 
 function parseJson(result: CommandResult) {
@@ -627,9 +612,8 @@ test("readiness always emits five safe rows and atomically retains the last comp
   writeFileSync(`${manifestPath}.sha256`, `${createHash("sha256").update(manifestSource).digest("hex")}\n`);
   const snapshotPath = path.join(fixtureRoot, "readiness.json");
   const configPath = path.join(fixtureRoot, "readiness-config.json");
-  const exactNode = powerShellNodeIdentity();
-  const exactNodeExecutable = exactNode.executable;
-  expect(exactNode.version).toBe(`v${process.versions.node}`);
+  const exactNodeExecutable = realpathSync.native(process.execPath);
+  const exactNodeSha256 = createHash("sha256").update(readFileSync(exactNodeExecutable)).digest("hex");
   expect(path.basename(exactNodeExecutable).toLowerCase()).toBe("node.exe");
   const readinessSettings = {
     baseUrl: `http://127.0.0.1:${port}`,
@@ -640,7 +624,7 @@ test("readiness always emits five safe rows and atomically retains the last comp
     readinessPath: snapshotPath,
     tunnelMetricsUrl: `http://127.0.0.1:${metricsPort}/metrics`,
     nodeExecutable: exactNodeExecutable,
-    nodeExecutableSha256: exactNode.sha256,
+    nodeExecutableSha256: exactNodeSha256,
     observedNodeVersion: process.versions.node,
     observedCodexVersion: "0.144.6",
     observedConnectorVersion: "1.0.0",
