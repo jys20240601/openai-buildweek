@@ -49,17 +49,24 @@ if ($SettingsPath) {
   $ObservedConnectorVersion = [string]$settings.observedConnectorVersion
 }
 
-if ([string]::IsNullOrWhiteSpace($NodeExecutable)) { throw "The readiness Node executable is invalid." }
+if ([string]::IsNullOrWhiteSpace($NodeExecutable)) { throw "The readiness Node executable is invalid (missing)." }
 try {
-  if ($NodeExecutable -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+[\\/])') { throw "invalid" }
+  if ($NodeExecutable -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+[\\/])') { throw "node-validation:abs" }
   $NodeExecutable = Full-Path $NodeExecutable
-  if (-not (Test-Path -LiteralPath $NodeExecutable -PathType Leaf) -or
-      [IO.Path]::GetExtension($NodeExecutable) -ine ".exe" -or
-      [IO.Path]::GetFileName($NodeExecutable) -ine "node.exe") { throw "invalid" }
+  if (-not (Test-Path -LiteralPath $NodeExecutable -PathType Leaf)) { throw "node-validation:leaf" }
+  if ([IO.Path]::GetExtension($NodeExecutable) -ine ".exe" -or
+      [IO.Path]::GetFileName($NodeExecutable) -ine "node.exe") { throw "node-validation:name" }
   $NodeExecutable = [string](Resolve-Path -LiteralPath $NodeExecutable).Path
-  $actualNodeExecutableSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $NodeExecutable).Hash.ToLowerInvariant()
-  if ($NodeExecutableSha256 -notmatch '^[a-f0-9]{64}$' -or $actualNodeExecutableSha256 -cne $NodeExecutableSha256) { throw "invalid" }
-} catch { throw "The readiness Node executable is invalid." }
+  try {
+    $actualNodeExecutableSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $NodeExecutable).Hash.ToLowerInvariant()
+  } catch { throw "node-validation:hash-read" }
+  if ($NodeExecutableSha256 -notmatch '^[a-f0-9]{64}$') { throw "node-validation:hash-format" }
+  if ($actualNodeExecutableSha256 -cne $NodeExecutableSha256) { throw "node-validation:hash-mismatch" }
+} catch {
+  $match = [regex]::Match([string]$_.Exception.Message, '^node-validation:(abs|leaf|name|hash-read|hash-format|hash-mismatch)$')
+  $reason = if ($match.Success) { $match.Groups[1].Value } else { "path" }
+  throw "The readiness Node executable is invalid ($reason)."
+}
 
 $BaseUrl = $BaseUrl.TrimEnd("/")
 $PublicOrigin = $PublicOrigin.TrimEnd("/")

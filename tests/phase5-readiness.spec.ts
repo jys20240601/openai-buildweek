@@ -658,13 +658,13 @@ test("readiness always emits five safe rows and atomically retains the last comp
   writeFileSync(relativeNodeConfigPath, `${JSON.stringify({ ...readinessSettings, nodeExecutable: "node" }, null, 2)}\n`);
   const relativeNode = runPowerShell(readinessPath, ["-SettingsPath", relativeNodeConfigPath, "-Json"]);
   expect(relativeNode.status, "readiness resolved Node through PATH instead of requiring a canonical absolute executable").not.toBe(0);
-  expect(`${relativeNode.stdout}${relativeNode.stderr}`).toContain("The readiness Node executable is invalid.");
+  expect(`${relativeNode.stdout}${relativeNode.stderr}`).toContain("The readiness Node executable is invalid (abs).");
 
   const mismatchedNodeHashConfigPath = path.join(fixtureRoot, "readiness-mismatched-node-hash.json");
   writeFileSync(mismatchedNodeHashConfigPath, `${JSON.stringify({ ...readinessSettings, nodeExecutableSha256: "f".repeat(64) }, null, 2)}\n`);
   const mismatchedNodeHash = runPowerShell(readinessPath, ["-SettingsPath", mismatchedNodeHashConfigPath, "-Json"]);
   expect(mismatchedNodeHash.status, "same-version Node bytes passed a mismatched SHA-256 contract").not.toBe(0);
-  expect(`${mismatchedNodeHash.stdout}${mismatchedNodeHash.stderr}`).toContain("The readiness Node executable is invalid.");
+  expect(`${mismatchedNodeHash.stdout}${mismatchedNodeHash.stderr}`).toContain("The readiness Node executable is invalid (hash-mismatch).");
 
   const forgedNodePath = path.join(fixtureRoot, "forged-node.cmd");
   writeFileSync(forgedNodePath, `@echo off\r\necho release-v${process.versions.node}-canary\r\n`);
@@ -672,7 +672,7 @@ test("readiness always emits five safe rows and atomically retains the last comp
   writeFileSync(forgedNodeConfigPath, `${JSON.stringify({ ...readinessSettings, nodeExecutable: forgedNodePath }, null, 2)}\n`);
   const forgedNode = runPowerShell(readinessPath, ["-SettingsPath", forgedNodeConfigPath, "-Json"]);
   expect(forgedNode.status).not.toBe(0);
-  expect(`${forgedNode.stdout}${forgedNode.stderr}`).toContain("The readiness Node executable is invalid.");
+  expect(`${forgedNode.stdout}${forgedNode.stderr}`).toContain("The readiness Node executable is invalid (name).");
 
   const previous = readFileSync(snapshotPath, "utf8");
   const interrupted = runPowerShell(readinessPath, ["-SettingsPath", configPath, "-Json", "-SimulatePublishFailure"]);
@@ -711,6 +711,7 @@ test("readiness always emits five safe rows and atomically retains the last comp
   writeFileSync(missingNodeConfigPath, `${JSON.stringify(missingNodeSettings, null, 2)}\n`);
   const missingNode = runPowerShell(readinessPath, ["-SettingsPath", missingNodeConfigPath, "-Candidate", "-Json"]);
   expect(missingNode.status).not.toBe(0);
+  expect(`${missingNode.stdout}${missingNode.stderr}`).toContain("The readiness Node executable is invalid (missing).");
   expect(`${missingNode.stdout}${missingNode.stderr}`).not.toContain(configPath);
   expect(readFileSync(snapshotPath, "utf8")).toBe(previous);
 
